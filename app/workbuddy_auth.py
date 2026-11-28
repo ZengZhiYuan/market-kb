@@ -1,0 +1,458 @@
+import base64
+import hashlib
+import hmac
+import logging
+import os
+import re
+import secrets
+from dataclasses import dataclass, field
+from html import escape
+from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit, urlunsplit
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from psycopg import Connection
+from psycopg.types.json import Jsonb
+
+from app.audit import append_audit
+from app.config import ORG_SNAPSHOT_MAX_SECONDS
+from app.dingtalk import DingTalkClient
+from app.web_auth import (
+    PRIVATE_HEADERS, SESSION_COOKIE, AuthError, auth_connection, begin_dingtalk, csrf_token, digest_token,
+    lock_web_session, read_web_session, require_oauth, token_matches_format,
+)
+
+
+LOGGER = logging.getLogger(__name__)
+MCP_PATH = "/mcp"
+RESOURCE_METADATA = "/.well-known/oauth-protected-resource/mcp"
+SCOPE = "knowledge.read"
+FLOW_COOKIE = "kb_mcp_flow"
+FLOW_TTL = 900
+CODE_TTL = 120
+ACCESS_TTL = 900
+REFRESH_TTL = 7 * 24 * 60 * 60
+VERIFIER = re.compile(r"[a-zA-Z0-9._~-]{43,128}")
+ORIGIN_AUTHORITY = re.compile(r"(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::[0-9]+)?", re.IGNORECASE)
+
+
+def is_redirect(url: str) -> bool:
+    address = urlsplit(url)
+    return (bool(address.hostname) and address.username is None and not address.fragment
+            and (address.scheme == "https" or address.scheme == "http" and address.hostname in {"127.0.0.1", "::1", "localhost"})
+            and all(32 < ord(character) < 127 for character in url)
+            and not any(key in {"code", "state", "error", "iss"} for key, _ in parse_qsl(address.query)))
+
+
+@dataclass(frozen=True)
+class WorkBuddyConfig:
+    client_id: str
+    client_secret: str = field(repr=False)
+    redirect_uri: str
+    issuer: str
+    require_pkce: bool = True
+
+    def __post_init__(self):
+        issuer = urlsplit(self.issuer)
+        if (not self.client_id or len(self.client_secret) < 24 or not is_redirect(self.redirect_uri)
+                or not is_redirect(self.issuer) or issuer.path or issuer.query or "\\" in self.redirect_uri
+                or not ORIGIN_AUTHORITY.fullmatch(issuer.netloc) or not ORIGIN_AUTHORITY.fullmatch(urlsplit(self.redirect_uri).netloc)):
+            raise ValueError("Invalid WorkBuddy OAuth configuration")
+
+    @property
+    def audience(self) -> str:
+        return self.issuer + MCP_PATH
+
+    @classmethod
+    def from_env(cls):
+        names = ("WORKBUDDY_CLIENT_ID", "WORKBUDDY_CLIENT_SECRET", "WORKBUDDY_REDIRECT_URI", "KB_PUBLIC_ORIGIN")
+        values = tuple(os.environ.get(name, "").strip() for name in names)
+        if not any(values[:3]):
+            return None
+        if not all(values):
+            raise RuntimeError("Configure all WorkBuddy OAuth variables and the knowledge base public origin")
+        pkce = os.environ.get("WORKBUDDY_REQUIRE_PKCE", "true").lower()
+        if pkce not in {"true", "false"}:
+            raise RuntimeError("WORKBUDDY_REQUIRE_PKCE must be true or false")
+        return cls(*values, require_pkce=(pkce == "true"))
+
+
+class OAuthFailure(ValueError):
+    def __init__(self, trace: str, error: str, reason: str, *, status: int = 400, bearer: str | None = None):
+        super().__init__(reason)
+        self.trace, self.error, self.reason, self.status, self.bearer = trace, error, reason, status, bearer
+
+
+def oauth_error(_: Request, error: OAuthFailure) -> JSONResponse:
+    LOGGER.log(logging.ERROR if error.status >= 500 else logging.WARNING,
+               "workbuddy_oauth_failed trace_id=%s error=%s reason=%s status=%s", error.trace, error.error, error.reason, error.status)
+    headers = {**PRIVATE_HEADERS, "X-Trace-Id": error.trace}
+    if error.bearer is not None:
+        headers["WWW-Authenticate"] = error.bearer
+    return JSONResponse({"error": error.error, "traceId": error.trace}, status_code=error.status, headers=headers)
+
+
+def required(config: WorkBuddyConfig | None, trace: str) -> WorkBuddyConfig:
+    if config is None:
+        raise OAuthFailure(trace, "temporarily_unavailable", "WORKBUDDY_OAUTH_NOT_CONFIGURED", status=503)
+    return config
+
+
+def bearer_challenge(config: WorkBuddyConfig, error: str | None = None) -> str:
+    challenge = f'Bearer resource_metadata="{config.issuer}{RESOURCE_METADATA}", scope="{SCOPE}"'
+    return challenge if error is None else f'{challenge}, error="{error}"'
+
+
+def secure_equals(a: str, b: str) -> bool:
+    return hmac.compare_digest(a.encode(), b.encode())
+
+
+def invalid_client(trace: str) -> OAuthFailure:
+    return OAuthFailure(trace, "invalid_client", "WORKBUDDY_CLIENT_AUTH_INVALID", status=401, bearer='Basic realm="workbuddy"')
+
+
+def parameters(query, trace: str) -> dict[str, str]:
+    result = {}
+    for key, value in query:
+        if key in result:
+            raise OAuthFailure(trace, "invalid_request", "WORKBUDDY_PARAMETER_DUPLICATE")
+        result[key] = value
+    return result
+
+
+@dataclass(frozen=True)
+class Form:
+    values: dict[str, str]
+    trace: str
+
+
+async def read_form(request: Request) -> Form:
+    trace = uuid4().hex
+    if request.headers.get("Content-Type", "").partition(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+        raise OAuthFailure(trace, "invalid_request", "WORKBUDDY_FORM_CONTENT_TYPE_INVALID")
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > 16384:
+            raise OAuthFailure(trace, "invalid_request", "WORKBUDDY_FORM_TOO_LARGE", status=413)
+        content.extend(chunk)
+    try:
+        fields = parse_qsl(content.decode("ascii"), keep_blank_values=True, errors="strict", max_num_fields=20)
+    except (ValueError, UnicodeError):
+        raise OAuthFailure(trace, "invalid_request", "WORKBUDDY_FORM_INVALID") from None
+    return Form(parameters(fields, trace), trace)
+
+
+def authenticate_client(request: Request, form: Form, config: WorkBuddyConfig) -> None:
+    client, secret = form.values.get("client_id", ""), form.values.get("client_secret", "")
+    values = request.headers.getlist("Authorization")
+    if values:
+        if len(values) != 1 or not values[0].lower().startswith("basic ") or client or secret or len(values[0]) > 8192:
+            raise invalid_client(form.trace)
+        try:
+            decoded = base64.b64decode(values[0][6:], validate=True).decode("ascii")
+            user, separator, password = decoded.partition(":")
+            if not separator:
+                raise ValueError("Missing separator")
+            client, secret = unquote_plus(user, errors="strict"), unquote_plus(password, errors="strict")
+        except (ValueError, UnicodeError):
+            raise invalid_client(form.trace) from None
+    secret_valid = secure_equals(secret, config.client_secret)
+    if not secret_valid or client != config.client_id:
+        raise invalid_client(form.trace)
+
+
+def validate_authorization(values: dict[str, str], config: WorkBuddyConfig, trace: str) -> tuple[str | None, str]:
+    if values.get("client_id") != config.client_id or values.get("redirect_uri") != config.redirect_uri:
+        raise OAuthFailure(trace, "invalid_request", "WORKBUDDY_CLIENT_REDIRECT_INVALID")
+    if values.get("response_type") != "code":
+        raise OAuthFailure(trace, "unsupported_response_type", "WORKBUDDY_GRANT_TYPE_INVALID")
+    if values.get("scope", SCOPE) != SCOPE:
+        raise OAuthFailure(trace, "invalid_scope", "WORKBUDDY_SCOPE_INVALID")
+    if values.get("resource", config.audience) != config.audience:
+        raise OAuthFailure(trace, "invalid_target", "WORKBUDDY_AUDIENCE_INVALID")
+    state = values.get("state", "")
+    if not 0 < len(state) <= 1024 or any(not 32 < ord(ch) < 127 for ch in state):
+        raise OAuthFailure(trace, "invalid_request", "WORKBUDDY_STATE_INVALID")
+    challenge = values.get("code_challenge")
+    method = values.get("code_challenge_method")
+    if (config.require_pkce or challenge is not None or method is not None) and (not token_matches_format(challenge) or method != "S256"):
+        raise OAuthFailure(trace, "invalid_request", "WORKBUDDY_PKCE_REQUIRED")
+    return challenge, state
+
+
+def load_intent(connection: Connection, config: WorkBuddyConfig, resume: str, browser: str | None, trace: str, *, consume=False):
+    if not token_matches_format(resume) or not token_matches_format(browser):
+        raise OAuthFailure(trace, "invalid_request", "WORKBUDDY_BROWSER_FLOW_INVALID")
+    row = connection.execute(
+        """SELECT id,pkce_challenge,context FROM public.auth_request
+           WHERE kind='MCP_LOGIN' AND digest=%s AND client_id=%s AND redirect_uri=%s
+             AND expires_at>clock_timestamp() AND consumed_at IS NULL""" + (" FOR UPDATE" if consume else ""),
+        (digest_token(resume), config.client_id, config.redirect_uri),
+    ).fetchone()
+    if row is None or not secure_equals(row[2]["browser"], digest_token(browser)) or row[2]["audience"] != config.audience:
+        raise OAuthFailure(trace, "invalid_request", "WORKBUDDY_BROWSER_FLOW_INVALID")
+    return row
+
+
+def consent_page(resume: str, csrf: str, employee: str) -> HTMLResponse:
+    body = f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>授权 WorkBuddy</title><link rel="stylesheet" href="/kb/assets/kb.css">
+    <main class="entry"><div><h1>授权 WorkBuddy</h1><p>当前员工 {escape(employee)}。授权后，WorkBuddy 可查找和引用你有权通过 Agent 使用的知识。</p>
+    <form method="post" action="/oauth/continue"><input type="hidden" name="resume" value="{escape(resume)}">
+    <input type="hidden" name="csrf" value="{escape(csrf)}"><button class="primary" type="submit">确认授权</button></form></div></main></html>"""
+    return HTMLResponse(body, headers={**PRIVATE_HEADERS, "Content-Security-Policy":
+                        "default-src 'none'; style-src 'self'; font-src 'self'; form-action 'self'; "
+                        "frame-ancestors 'none'; base-uri 'none'"})
+
+
+def redirect_result(config: WorkBuddyConfig, state: str, code: str) -> RedirectResponse:
+    target = urlsplit(config.redirect_uri)
+    suffix = urlencode({"code": code, "state": state, "iss": config.issuer})
+    return RedirectResponse(urlunsplit(target._replace(query=f"{target.query}&{suffix}" if target.query else suffix)),
+                            status_code=303, headers=PRIVATE_HEADERS)
+
+
+def read_employee(connection: Connection, corp: str, user: UUID, trace: str, *, lock=False):
+    employee = connection.execute(
+        """SELECT u.display_name,u.status,o.status <> 'INITIALIZING'
+               AND o.last_success_at > statement_timestamp() - make_interval(secs => %s)
+           FROM public.org_user u JOIN public.org_sync_state o ON o.corp_id=u.corp_id
+           WHERE u.corp_id=%s AND u.id=%s""" + (" FOR SHARE OF u" if lock else ""),
+        (ORG_SNAPSHOT_MAX_SECONDS, corp, user),
+    ).fetchone()
+    if employee is not None and employee[1] == "ACTIVE" and not employee[2]:
+        raise OAuthFailure(trace, "temporarily_unavailable", "ORG_SNAPSHOT_STALE", status=503)
+    return employee[0] if employee is not None and employee[1] == "ACTIVE" else None
+
+
+def read_agent_actor(connection: Connection, request: Request, config: WorkBuddyConfig, corp: str, trace: str) -> tuple[UUID, str]:
+    headers = request.headers.getlist("Authorization")
+    scheme, _, token = headers[0].partition(" ") if len(headers) == 1 else ("", "", "")
+    if scheme.lower() != "bearer" or not token_matches_format(token):
+        raise OAuthFailure(trace, "invalid_token", "WORKBUDDY_BEARER_REQUIRED", status=401, bearer=bearer_challenge(config))
+    row = connection.execute(
+        """SELECT user_id, scopes FROM public.auth_session
+           WHERE client_kind='MCP' AND client_id=%s AND audience=%s AND credential_digest=%s
+             AND revoked_at IS NULL AND expires_at>statement_timestamp()""",
+        (config.client_id, config.audience, digest_token(token)),
+    ).fetchone()
+    employee = read_employee(connection, corp, row[0], trace) if row is not None else None
+    if employee is None:
+        raise OAuthFailure(trace, "invalid_token", "WORKBUDDY_TOKEN_INACTIVE", status=401, bearer=bearer_challenge(config, "invalid_token"))
+    if SCOPE not in row[1]:
+        raise OAuthFailure(trace, "insufficient_scope", "WORKBUDDY_TOKEN_SCOPE_DENIED", status=403,
+                           bearer=bearer_challenge(config, "insufficient_scope"))
+    return row[0], employee
+
+
+def verify_pkce(challenge: str | None, verifier: str, config: WorkBuddyConfig) -> bool:
+    if challenge is None:
+        return not config.require_pkce and not verifier
+    if not VERIFIER.fullmatch(verifier):
+        return False
+    digest = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    return secure_equals(digest, challenge)
+
+
+def exchange_code(connection: Connection, form: Form, config: WorkBuddyConfig, corp: str, access: str, refresh: str) -> None:
+    request = form.values
+    grant = OAuthFailure(form.trace, "invalid_grant", "WORKBUDDY_CODE_BINDING_INVALID")
+    if not token_matches_format(request.get("code")) or request.get("redirect_uri") != config.redirect_uri:
+        raise grant
+    row = connection.execute(
+        """SELECT id,user_id,pkce_challenge,context FROM public.auth_request
+           WHERE kind='OAUTH_CODE' AND digest=%s AND client_id=%s AND redirect_uri=%s
+             AND expires_at>clock_timestamp() AND consumed_at IS NULL FOR UPDATE""",
+        (digest_token(request["code"]), config.client_id, config.redirect_uri),
+    ).fetchone()
+    if row is None or row[3] != {"audience": config.audience, "scope": SCOPE} or not verify_pkce(row[2], request.get("code_verifier", ""), config):
+        raise grant
+    request_id, user, _, _ = row
+    if read_employee(connection, corp, user, form.trace, lock=True) is None:
+        raise OAuthFailure(form.trace, "invalid_grant", "WORKBUDDY_EMPLOYEE_INACTIVE")
+    changed = connection.execute("UPDATE public.auth_request SET consumed_at=clock_timestamp() WHERE id=%s AND expires_at>clock_timestamp() RETURNING id",
+                                 (request_id,)).fetchone()
+    if changed is None:
+        raise grant
+    session, = connection.execute(
+        """INSERT INTO public.auth_session (user_id, client_id, client_kind, credential_digest, scopes, audience,
+                                           expires_at, refresh_digest, refresh_expires_at)
+           VALUES (%s,%s,'MCP',%s,%s,%s,clock_timestamp()+make_interval(secs=>%s),%s,clock_timestamp()+make_interval(secs=>%s))
+           RETURNING id""",
+        (user, config.client_id, digest_token(access), [SCOPE], config.audience, ACCESS_TTL, digest_token(refresh), REFRESH_TTL),
+    ).fetchone()
+    append_audit(connection, actor_kind="USER", actor_user_id=user, action="MCP_TOKEN_ISSUED", result="SUCCESS",
+                 trace_id=form.trace, details={"sessionId": str(session)})
+
+
+def rotate_refresh(connection: Connection, form: Form, config: WorkBuddyConfig, corp: str, access: str, refresh: str) -> None:
+    token = form.values.get("refresh_token")
+    invalid = OAuthFailure(form.trace, "invalid_grant", "WORKBUDDY_REFRESH_INVALID")
+    if not token_matches_format(token):
+        raise invalid
+    digest = digest_token(token)
+    row = connection.execute("SELECT user_id FROM public.auth_session WHERE client_id=%s AND client_kind='MCP' AND refresh_digest=%s AND audience=%s",
+                             (config.client_id, digest, config.audience)).fetchone()
+    if row is None or read_employee(connection, corp, row[0], form.trace, lock=True) is None:
+        raise invalid
+    session = connection.execute(
+        """UPDATE public.auth_session SET credential_digest=%s, refresh_digest=%s, expires_at=clock_timestamp()+make_interval(secs=>%s)
+           WHERE client_id=%s AND refresh_digest=%s AND audience=%s AND revoked_at IS NULL AND refresh_expires_at>clock_timestamp()
+             AND scopes=ARRAY[%s]::text[] RETURNING id""",
+        (digest_token(access), digest_token(refresh), ACCESS_TTL, config.client_id, digest, config.audience, SCOPE),
+    ).fetchone()
+    if session is None:
+        raise invalid
+    append_audit(connection, actor_kind="USER", actor_user_id=row[0], action="MCP_TOKEN_REFRESH", result="SUCCESS",
+                 trace_id=form.trace, details={"sessionId": str(session[0])})
+
+
+def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClient | None, configured: WorkBuddyConfig | None) -> None:
+    app.add_exception_handler(OAuthFailure, oauth_error)
+    router = APIRouter()
+
+    @router.get("/.well-known/oauth-authorization-server")
+    def authorization_metadata():
+        config = required(configured, uuid4().hex)
+        return JSONResponse({"issuer": config.issuer, "authorization_endpoint": config.issuer + "/oauth/authorize",
+                             "token_endpoint": config.issuer + "/oauth/token", "revocation_endpoint": config.issuer + "/oauth/revoke",
+                             "userinfo_endpoint": config.issuer + "/oauth/userinfo", "scopes_supported": [SCOPE],
+                             "response_types_supported": ["code"], "grant_types_supported": ["authorization_code", "refresh_token"],
+                             "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
+                             "revocation_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
+                             "code_challenge_methods_supported": ["S256"], "authorization_response_iss_parameter_supported": True})
+
+    @router.get(RESOURCE_METADATA)
+    @router.get("/.well-known/oauth-protected-resource")
+    def protected_metadata():
+        config = required(configured, uuid4().hex)
+        return JSONResponse({"resource": config.audience, "authorization_servers": [config.issuer],
+                             "bearer_methods_supported": ["header"], "scopes_supported": [SCOPE]})
+
+    @router.get("/oauth/authorize")
+    def authorize(request: Request):
+        request_id = uuid4()
+        trace = request_id.hex
+        config = required(configured, trace)
+        dingtalk = require_oauth(oauth, trace).config
+        challenge, state = validate_authorization(parameters(request.query_params.multi_items(), trace), config, trace)
+        resume = secrets.token_urlsafe(32)
+        browser = request.cookies.get(FLOW_COOKIE)
+        if not token_matches_format(browser):
+            browser = secrets.token_urlsafe(32)
+        context = {"browser": digest_token(browser), "state": state, "audience": config.audience}
+        with auth_connection(database_url, trace, failure_reason="WORKBUDDY_OAUTH_DATABASE_ERROR") as connection:
+            connection.execute(
+                """INSERT INTO public.auth_request (id,kind,digest,client_id,redirect_uri,pkce_challenge,context,expires_at)
+                   VALUES (%s,'MCP_LOGIN',%s,%s,%s,%s,%s,clock_timestamp()+make_interval(secs=>%s))""",
+                (request_id, digest_token(resume), config.client_id, config.redirect_uri, challenge, Jsonb(context), FLOW_TTL),
+            )
+        response = RedirectResponse(f"/oauth/continue?resume={resume}", status_code=303, headers=PRIVATE_HEADERS)
+        response.set_cookie(FLOW_COOKIE, browser, max_age=FLOW_TTL, path="/oauth", secure=dingtalk.secure_cookies,
+                            httponly=True, samesite="lax")
+        LOGGER.info("workbuddy_oauth_started trace_id=%s", trace)
+        return response
+
+    @router.get("/oauth/continue")
+    def show_consent(request: Request):
+        trace = uuid4().hex
+        config = required(configured, trace)
+        dingtalk = require_oauth(oauth, trace).config
+        resume = parameters(request.query_params.multi_items(), trace).get("resume", "")
+        credential = request.cookies.get(SESSION_COOKIE)
+        with auth_connection(database_url, trace, failure_reason="WORKBUDDY_OAUTH_DATABASE_ERROR") as connection:
+            load_intent(connection, config, resume, request.cookies.get(FLOW_COOKIE), trace)
+            try:
+                employee = read_web_session(connection, dingtalk, credential, trace)
+            except AuthError as error:
+                if error.status != 401:
+                    raise
+            else:
+                return consent_page(resume, csrf_token(credential), employee.display_name)
+        return begin_dingtalk(request, database_url, oauth, f"/oauth/continue?resume={resume}")
+
+    @router.post("/oauth/continue")
+    def consent(request: Request, form: Form = Depends(read_form)):
+        trace = form.trace
+        config = required(configured, trace)
+        dingtalk = require_oauth(oauth, trace).config
+        credential = request.cookies.get(SESSION_COOKIE)
+        if not token_matches_format(credential) or not secure_equals(form.values.get("csrf", ""), csrf_token(credential)):
+            raise OAuthFailure(trace, "access_denied", "WORKBUDDY_CONSENT_CSRF_INVALID", status=403)
+        browser = request.cookies.get(FLOW_COOKIE)
+        resume = form.values.get("resume", "")
+        code = secrets.token_urlsafe(32)
+        with auth_connection(database_url, trace, failure_reason="WORKBUDDY_OAUTH_DATABASE_ERROR") as connection, connection.transaction():
+            employee = read_web_session(connection, dingtalk, credential, trace)
+            lock_web_session(connection, employee)
+            employee = read_web_session(connection, dingtalk, credential, trace)
+            intent, challenge, context = load_intent(connection, config, resume, browser, trace, consume=True)
+            changed = connection.execute("UPDATE public.auth_request SET consumed_at=clock_timestamp() WHERE id=%s AND expires_at>clock_timestamp() RETURNING id",
+                                         (intent,)).fetchone()
+            if changed is None:
+                raise OAuthFailure(trace, "invalid_request", "WORKBUDDY_BROWSER_FLOW_EXPIRED")
+            connection.execute(
+                """INSERT INTO public.auth_request (kind,digest,client_id,redirect_uri,user_id,pkce_challenge,context,expires_at)
+                   VALUES ('OAUTH_CODE',%s,%s,%s,%s,%s,%s,clock_timestamp()+make_interval(secs=>%s))""",
+                (digest_token(code), config.client_id, config.redirect_uri, employee.user_id, challenge,
+                 Jsonb({"audience": config.audience, "scope": SCOPE}), CODE_TTL),
+            )
+            append_audit(connection, actor_kind="USER", actor_user_id=employee.user_id, action="MCP_OAUTH_CONSENT",
+                         result="SUCCESS", trace_id=trace, details={"requestId": str(intent)})
+        return redirect_result(config, context["state"], code)
+
+    @router.post("/oauth/token")
+    def token(request: Request, form: Form = Depends(read_form)):
+        trace = form.trace
+        config = required(configured, trace)
+        corp = require_oauth(oauth, trace).config.corp_id
+        authenticate_client(request, form, config)
+        if form.values.get("resource", config.audience) != config.audience:
+            raise OAuthFailure(trace, "invalid_target", "WORKBUDDY_AUDIENCE_INVALID")
+        if form.values.get("scope", SCOPE) != SCOPE:
+            raise OAuthFailure(trace, "invalid_scope", "WORKBUDDY_SCOPE_INVALID")
+        grant = form.values.get("grant_type")
+        if grant not in {"authorization_code", "refresh_token"}:
+            raise OAuthFailure(trace, "unsupported_grant_type", "WORKBUDDY_GRANT_TYPE_INVALID")
+        access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        with auth_connection(database_url, trace, failure_reason="WORKBUDDY_OAUTH_DATABASE_ERROR") as connection, connection.transaction():
+            if grant == "authorization_code":
+                exchange_code(connection, form, config, corp, access, refresh)
+            else:
+                rotate_refresh(connection, form, config, corp, access, refresh)
+        return JSONResponse({"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_TTL,
+                             "scope": SCOPE, "refresh_token": refresh}, headers={**PRIVATE_HEADERS, "Pragma": "no-cache", "X-Trace-Id": trace})
+
+    @router.post("/oauth/revoke")
+    def revoke(request: Request, form: Form = Depends(read_form)):
+        trace = form.trace
+        config = required(configured, trace)
+        authenticate_client(request, form, config)
+        token = form.values.get("token", "")
+        if not token:
+            raise OAuthFailure(trace, "invalid_request", "WORKBUDDY_REVOCATION_TOKEN_REQUIRED")
+        if token_matches_format(token):
+            with auth_connection(database_url, trace, failure_reason="WORKBUDDY_OAUTH_DATABASE_ERROR") as connection, connection.transaction():
+                digest = digest_token(token)
+                for session, user in connection.execute(
+                    """UPDATE public.auth_session SET revoked_at=clock_timestamp()
+                       WHERE client_kind='MCP' AND client_id=%s AND audience=%s AND revoked_at IS NULL
+                         AND (credential_digest=%s OR refresh_digest=%s) RETURNING id,user_id""",
+                    (config.client_id, config.audience, digest, digest),
+                ).fetchall():
+                    append_audit(connection, actor_kind="USER", actor_user_id=user, action="MCP_TOKEN_REVOKED", result="SUCCESS",
+                                 trace_id=trace, details={"sessionId": str(session)})
+        return JSONResponse({}, headers={**PRIVATE_HEADERS, "X-Trace-Id": trace})
+
+    @router.get("/oauth/userinfo")
+    def userinfo(request: Request):
+        trace = uuid4().hex
+        config = required(configured, trace)
+        corp = require_oauth(oauth, trace).config.corp_id
+        with auth_connection(database_url, trace, failure_reason="WORKBUDDY_OAUTH_DATABASE_ERROR") as connection, connection.transaction():
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            user, employee = read_agent_actor(connection, request, config, corp, trace)
+        return JSONResponse({"sub": str(user), "name": employee}, headers={**PRIVATE_HEADERS, "X-Trace-Id": trace})
+
+    app.include_router(router)

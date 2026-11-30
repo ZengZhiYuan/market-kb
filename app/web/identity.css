@@ -1,0 +1,35 @@
+.identity-header { display: flex; justify-content: space-between; align-items: center; min-height: 72px; max-width: 1120px; margin: auto; padding: 16px 24px; }
+.identity-main { max-width: 1040px; margin: 64px auto; padding: 0 24px; }
+.identity-section, .identity-form { display: grid; align-content: start; gap: 16px; }
+#guest, #profile { max-width: 400px; margin-inline: auto; }
+#citation { max-width: 720px; margin-inline: auto; overflow-wrap: anywhere; }
+#citation-excerpt { white-space: pre-wrap; }
+#profile .action { justify-self: start; }
+.identity-form label { display: grid; gap: 8px; font-weight: 500; }
+.identity-form input, .identity-form select { width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: var(--wash); }
+.identity-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.identity-note { color: var(--muted); overflow-wrap: anywhere; }
+#notice { margin: 0 auto 24px; max-width: 400px; }
+.identity-admin { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 40px; }
+#edit-user { grid-column: 2; }
+.identity-users { margin: 0; padding: 0; list-style: none; }
+.identity-users button { width: 100%; display: flex; justify-content: space-between; gap: 12px; text-align: left; }
+.identity-users button span { overflow-wrap: anywhere; }
+.identity-users button small { flex: none; color: var(--muted); font-size: 14px; }
+.identity-credential { display: grid; gap: 8px; }
+#source-links { grid-column: 1; grid-row: 2; }
+#space-role-config { grid-column: 2; grid-row: 3; }
+.identity-users li > span { display: block; padding: 8px 12px; overflow-wrap: anywhere; }
+#directory-back, #directory-more { justify-self: start; }
+.source-link-rows { list-style: none; margin: 0; padding: 0; }
+.source-link-rows:empty { display: none; }
+.source-link-rows li { display: flex; align-items: start; justify-content: space-between; gap: 12px; padding: 8px 0; }
+.source-link-rows span { overflow-wrap: anywhere; }
+.source-link-rows button { flex: none; }
+@media (max-width: 640px) {
+  .identity-main { margin-block: 32px; }
+  .identity-admin { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+  #edit-user { grid-column: auto; }
+  #source-links { grid-column: auto; grid-row: auto; }
+  #space-role-config { grid-column: auto; grid-row: auto; }
+}

@@ -12,12 +12,12 @@ from starlette.concurrency import iterate_in_threadpool
 
 from app.catalog import CatalogRoute, result
 from app.dingtalk import DingTalkClient
-from app.item_access import ItemAccess
+from app.item_web_access import item_web_access
 from app.object_storage import ObjectStore, StorageError
 from app.outbox import enqueue
 from app.upload_validation import OFFICE_ENTRIES
 from app.uploads import require_store, storage_api
-from app.web_auth import PRIVATE_HEADERS, SESSION_COOKIE, auth_connection, read_web_session, require_oauth
+from app.web_auth import PRIVATE_HEADERS
 
 LOGGER = logging.getLogger(__name__)
 INLINE = {"application/pdf", "text/plain", "text/markdown", "text/csv", "application/json", "image/png", "image/jpeg", "image/gif", "image/webp",
@@ -132,15 +132,11 @@ def register_file_gateway(app: FastAPI, database_url: str, oauth: DingTalkClient
 
     @contextmanager
     def authorized(request, trace, item_id, version_id, action, *, write=False):
-        config = require_oauth(oauth, trace).config
-        with auth_connection(database_url, trace, failure_reason="FILE_GATEWAY_DATABASE_ERROR") as connection:
-            with connection.transaction():
-                if not write:
-                    connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-                actor = read_web_session(connection, config, request.cookies.get(SESSION_COOKIE), trace)
-                access = ItemAccess(connection, config.corp_id, actor.user_id, trace)
-                access.read(item_id, action, version_id)
-                yield access
+        with item_web_access(
+            request, database_url, oauth, trace, failure_reason="FILE_GATEWAY_DATABASE_ERROR", read_only=not write,
+        ) as (access, _):
+            access.read(item_id, action, version_id)
+            yield access
 
     @router.api_route(base + "/download", methods=["GET", "HEAD"])
     def download(request: Request, item_id: UUID, version_id: UUID):

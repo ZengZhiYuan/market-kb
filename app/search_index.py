@@ -52,14 +52,18 @@ def index_title(connection: Connection, task: OutboxTask) -> None:
     if not lock_for_index(connection, task.aggregate_id):
         return
     _, (title, _, _, _) = load_version(connection, task)
-    connection.execute(
-        """UPDATE public.kb_version SET search_title_terms=to_tsvector('simple',%(terms)s) WHERE item_id=%(item)s
-           AND search_title_terms IS DISTINCT FROM to_tsvector('simple',%(terms)s)""",
-        {"terms": " ".join(terms(title)), "item": task.aggregate_id},
-    )
+    update_title_terms(connection, task.aggregate_id, title)
     if task.event_type == "ITEM_VERSION_STORED":
         enqueue(connection, event_type=INDEX_CONTENT, aggregate_id=task.aggregate_id, dedupe_key=f"search-content:{version}",
                 payload={"versionId": str(version)}, trace_id=task.trace_id)
+
+
+def update_title_terms(connection: Connection, item: UUID, title: str) -> None:
+    connection.execute(
+        """UPDATE public.kb_version SET search_title_terms=to_tsvector('simple',%(terms)s) WHERE item_id=%(item)s
+           AND search_title_terms IS DISTINCT FROM to_tsvector('simple',%(terms)s)""",
+        {"terms": " ".join(terms(title)), "item": item},
+    )
 
 
 def lock_for_index(connection: Connection, item: UUID) -> bool:

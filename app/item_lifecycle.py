@@ -12,10 +12,11 @@ from app.catalog import CatalogRoute, page, result
 from app.dingtalk import DingTalkClient
 from app.idempotency import complete_request, reserve_request
 from app.item_access import ItemAccess
+from app.item_web_access import lock_item_web_actor, read_item_web_actor
 from app.outbox import enqueue
 from app.policy_routes import expected_revision, key_digest, replay_response
 from app.publications import manual_draft
-from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token, lock_web_actor, read_web_session, require_oauth
+from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token
 
 PURGE_ITEM = "PURGE_ITEM"
 
@@ -90,20 +91,20 @@ def restore_item(access: ItemAccess, item):
 
 def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClient | None) -> None:
     router = APIRouter(route_class=CatalogRoute)
+    corp_id = oauth.config.corp_id if oauth is not None else None
     days = retention_days()
 
     def change(request: Request, item_id: UUID, body: ItemStateRequest, *, restore: bool):
         trace = uuid4().hex
-        config = require_oauth(oauth, trace).config
         key = key_digest(request, trace)
         revision = expected_revision(request, trace)
         action = "ITEM_RESTORE" if restore else "ITEM_TRASH"
         fingerprint = digest_token(json.dumps([str(item_id), revision, body.reason]))
         with auth_connection(database_url, trace, failure_reason="ITEM_LIFECYCLE_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_web_actor(connection, config, request, trace)
-            locked_item(ItemAccess(connection, config.corp_id, actor.user_id, trace), item_id)
-            read_web_session(connection, config, request.cookies.get(SESSION_COOKIE), trace)
-            access = ItemAccess(connection, config.corp_id, actor.user_id, trace)
+            actor = lock_item_web_actor(connection, oauth, request, trace)
+            locked_item(ItemAccess(connection, corp_id, actor.user_id, trace), item_id)
+            read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
+            access = ItemAccess(connection, corp_id, actor.user_id, trace)
             item = access.item_for_management(item_id)
             slot = (actor.user_id, action, key)
             replay = reserve_request(connection, slot, fingerprint, trace, "ITEM_LIFECYCLE")
@@ -139,13 +140,12 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
                     source: UUID | None = Query(None, alias="sourceObjectId"), limit: int = Query(50, ge=1, le=100),
                     cursor: UUID | None = None):
         trace = uuid4().hex
-        config = require_oauth(oauth, trace).config
         if state is not None and state not in {"PENDING", "ACTIVE", "TRASHED", "PURGING", "PURGED"}:
             raise AuthError(400, "INVALID_ARGUMENT", "ADMIN_ITEM_STATE_INVALID", trace, public_message="资料状态无效。")
         with auth_connection(database_url, trace, failure_reason="ITEM_ADMIN_DATABASE_ERROR") as connection, connection.transaction():
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            actor = read_web_session(connection, config, request.cookies.get(SESSION_COOKIE), trace)
-            access = ItemAccess(connection, config.corp_id, actor.user_id, trace)
+            actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
+            access = ItemAccess(connection, corp_id, actor.user_id, trace)
             if access.space_role(space_id) != "SPACE_ADMIN":
                 raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_SPACE_ADMIN_REQUIRED", trace)
             rows = connection.execute(
@@ -182,13 +182,12 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
                     resource: UUID | None = Query(None, alias="resourceId"), before: datetime | None = None,
                     after: datetime | None = None, cursor: UUID | None = None, limit: int = Query(50, ge=1, le=100)):
         trace = uuid4().hex
-        config = require_oauth(oauth, trace).config
         if any(date is not None and date.utcoffset() is None for date in (before, after)):
             raise AuthError(400, "INVALID_ARGUMENT", "AUDIT_DATE_ZONE_REQUIRED", trace, public_message="审计日期须提供时区。")
         with auth_connection(database_url, trace, failure_reason="ITEM_ADMIN_AUDIT_DATABASE_ERROR") as connection, connection.transaction():
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            actor = read_web_session(connection, config, request.cookies.get(SESSION_COOKIE), trace)
-            access = ItemAccess(connection, config.corp_id, actor.user_id, trace)
+            actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
+            access = ItemAccess(connection, corp_id, actor.user_id, trace)
             if access.space_role(space_id) != "SPACE_ADMIN":
                 raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_SPACE_ADMIN_REQUIRED", trace)
             position = None

@@ -63,6 +63,29 @@ class FileGatewayTests(ItemAccessFixture, TestCase):
     def preview(self, path):
         return self.request("GET", path + "/preview", cookies={SESSION_COOKIE: self.reader[0]})
 
+    def test_renamed_and_moved_file_keeps_original_and_version_download(self):
+        content = b"original file bytes"
+        item, version, path = self.file("text/plain", content)
+        parent = self.new_item(kind="FOLDER")
+        self.db.execute("UPDATE public.kb_item SET allow_manual_write=true WHERE id IN (%s,%s)", (item, parent))
+        manager, csrf = self.login_as("manager")
+        before = self.get(path + "/download")
+        status, _, response = self.request(
+            "PATCH", f"/api/v1/items/{item}", cookies={SESSION_COOKIE: manager}, csrf=csrf,
+            headers={"If-Match": '"0"', "Idempotency-Key": uuid4().hex},
+            payload={"title": "renamed.txt", "parentId": str(parent)},
+        )
+        self.assertEqual(status, 200, response)
+        after = self.get(path + "/download")
+        self.assertEqual(after[0], 200)
+        self.assertEqual(after[1]["Content-Disposition"], "attachment; filename*=UTF-8''renamed.txt")
+        self.assertEqual(after[1]["ETag"], before[1]["ETag"])
+        self.assertEqual(before[2], content)
+        self.assertEqual(after[2], content)
+        self.assertEqual(self.get(path + "/download", range_header="bytes=0-7")[2], content[:8])
+        self.assertEqual(self.db.execute("SELECT id,blob_id FROM public.kb_version WHERE item_id=%s", (item,)).fetchall(),
+                         [(version, self.blobs[0])])
+
     def test_download_range_head_and_preview_recheck_old_paths_after_revocation(self):
         content = b"%PDF-private"
         item, version, path = self.file("application/pdf", content, mode="PUBLISHED")

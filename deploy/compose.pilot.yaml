@@ -29,13 +29,6 @@ services:
       retries: 3
     stop_grace_period: 50s
 
-  org-sync:
-    <<: *runtime
-    restart: unless-stopped
-    env_file:
-      - ${KB_ORG_ENV_FILE:?Set the directory synchronization environment file}
-    command: [python, -m, app.org_sync, --interval-seconds, '300']
-
   file-worker:
     <<: *runtime
     restart: unless-stopped

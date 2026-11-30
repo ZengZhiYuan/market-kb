@@ -2,7 +2,7 @@
 
 试点部署、增量计划、备份和恢复见 [一期试点部署与值班手册](docs/phase-1-pilot-runbook.md)。真实联调状态见 [一期验收记录](docs/phase-1-pilot-acceptance.md)。
 
-试点登录、人员身份和权限以宋城后端接口为准，当前待联调。下文钉钉 OAuth、组织同步和空间绑定是仓库已有的本地验证入口。
+默认应用入口使用自建账号。已接通开户、激活、登录、重置、停用、Web 会话和空间配置。目录、版本、搜索、下载和预览按当前空间角色及来源授权读取。空间管理员可通过资料策略和来源 ACL 接口配置逐版本授权。WorkBuddy 使用同一账号授权并查用获准资料。钉钉 OAuth、组织同步和部门绑定的说明对应 `0013` 候选基线。
 
 一期后端包含 FastAPI 健康检查、钉钉 OAuth 和 Web 会话、组织同步、空间角色、资料判权、目录与版本接口、PostgreSQL 迁移及后台任务。业务范围、实施进度与真实租户阻塞见 [一期技术方案](docs/phase-1-technical-design.md) 和 [一期任务清单](docs/phase-1-task-list.md)。
 
@@ -21,6 +21,14 @@ uv run --locked --env-file .env uvicorn app.main:create_app --factory --host 127
 ```
 
 PostgreSQL 默认仅绑定 `127.0.0.1:55432`，Compose 数据卷用于保留此次本地开发数据。`.env.example` 内的连接参数用于本机开发，真实环境通过授权的配置渠道提供连接信息。
+
+首次在本地库开通配置管理员，从项目根目录运行以下命令，并在 `/kb/login` 的「激活或重置密码」表单输入命令返回的一次性凭据。设置密码并登录后，从 `/kb/admin/users` 开通员工。用 `--existing-user-id` 可按核验后的原 UUID 开通迁移保留的员工。
+
+```powershell
+uv run --locked --env-file .env python -m app.local_accounts --login-name operator --display-name '配置管理员'
+```
+
+非回环 Web 入口在服务配置中设置 `KB_PUBLIC_ORIGIN` 为浏览器访问的 HTTPS 源，例如 `https://kb.example.com`。本地回环 HTTP 用于验证。一次性凭据经获准渠道交付，有效期为 30 分钟。
 
 另开终端验证 HTTP 入口。
 
@@ -140,8 +148,10 @@ uv run --locked --env-file .env python -m unittest discover -s tests -p test_ite
 | 接口 | 请求与结果 |
 |---|---|
 | `GET /api/v1/spaces` | 返回当前会话已授权的活动空间及角色。 |
-| `GET /api/v1/spaces/{spaceId}/items` | `parentId` 省略或为空时列根目录。使用 `limit` 和 `cursor` 按当前权限浏览子项。 |
+| `GET /api/v1/spaces/{spaceId}/items` | `parentId` 省略或为空时列根目录。可重复传 `kinds`，例如 `kinds=MEETING_MINUTES&kinds=MEETING_RECORDING`。按类型和当前权限筛选后，以 `limit` 和 `cursor` 分页。切换类型时从第一页查询。 |
 | `POST /api/v1/spaces/{spaceId}/folders` | 传 `title` 和可选的 `parentId`。根目录用 `null` 或省略。返回 `201`、目录 `id` 和 `revision`。 |
+| `PATCH /api/v1/items/{itemId}` | 传 `title` 重命名、传 `parentId` 移动，或同请求提交两项。移动到根目录时传 `parentId: null`。需 `If-Match`、`X-CSRF-Token` 和 `Idempotency-Key`。 |
+| `POST /api/v1/spaces/{spaceId}/items/batch-move` | 传目标 `parentId` 与同一原目录的 `items`（每项 `itemId` 和 `revision`），单批最多 50 项。需 `X-CSRF-Token` 和 `Idempotency-Key`。所有选中项同事务移动，冲突会整批回滚。 |
 | `GET /api/v1/items/{itemId}` | 返回资料标题、类型、修订号、可用动作和 `defaultVersionId`。 |
 | `GET /api/v1/items/{itemId}/versions` | 返回获准的已发布版本，按版本号降序。 |
 | `GET /api/v1/items/{itemId}/versions/{versionId}` | 返回单个获准版本的编号、`contentType`、`sizeBytes`、时间及可用动作。 |
@@ -215,7 +225,7 @@ uv run --locked --env-file .env python -m unittest discover -s tests -p test_web
 
 ## 授权搜索与引用
 
-`/kb` 搜索当前可访问的景区和集团空间。`POST /api/v1/search` 可按空间、资料类型和内容日期筛选。中文使用单字、双字词元，英文和数字统一归一化。PostgreSQL 先查索引候选，再根据现行权限选出各资料的可见版本，仅用获准的标题及正文计算排序。引用记录版本、段号，以及可用的 PDF 页码或会议时间。
+`/kb` 搜索当前可访问的景区和集团空间。`POST /api/v1/search` 可按空间、资料类型和内容日期筛选。页面的文档、聊天记录和会议资料筛选由服务端在分页前执行。中文使用单字、双字词元，英文和数字统一归一化。PostgreSQL 先查索引候选，再根据现行权限选出各资料的可见版本，仅用获准的标题及正文计算排序。引用记录版本、段号，以及可用的 PDF 页码或会议时间。
 
 worker 分开处理标题和正文。正文从归档文本、会议转写及支持的私有文件读取。二进制 Office 先用已经配置的 LibreOffice 转为 PDF，PDF 文本提取配置 `SEARCH_PDFTEXT_COMMAND` 指向 `pdftotext`。扫描件、媒体原始字节和压缩包以标题检索。文件正文索引的输入上限为 64 MiB，提取文本限制为 200 万字符。超过上限或解析失败会在后台任务上留下错误码，标题仍可按权限搜索。提供独立只读服务身份和隔离的文件处理进程。
 
@@ -228,7 +238,9 @@ uv run --locked --env-file .env python -m unittest discover -s tests -p test_sea
 
 一期使用管理员预先登记回调地址的企业连接器。配置 `KB_PUBLIC_ORIGIN`、`WORKBUDDY_CLIENT_ID`、`WORKBUDDY_CLIENT_SECRET`、`WORKBUDDY_REDIRECT_URI`。在 WorkBuddy 控制台选择 OAuth 2.0 授权码方式，填写 `/oauth/authorize`、`/oauth/token` 与 `/oauth/userinfo` 的完整地址，作用域填 `knowledge.read`，用户名称字段填 `name`，MCP 地址填同域 `/mcp`，传输选择 HTTP。按照宋城试点控制台提供的真实回调地址逐字登记。 [WorkBuddy Enterprise 连接器管理](https://cloud.tencent.com/document/product/1831/134453) · [MCP HTTP 授权规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
 
-员工经钉钉确认身份并同意授权。默认要求 S256 PKCE。若试点确认已登记的机密客户端只支持 OAuth 2.0 授权码与客户端密钥，`WORKBUDDY_REQUIRE_PKCE=false` 可用于该连接器配置。实时员工状态、资料 `AGENT_READ` 权限、令牌范围和受众在每次 MCP 请求重新校验。访问令牌 15 分钟过期，续期凭据轮换且最长 7 天，可经 `/oauth/revoke` 撤销。WorkBuddy 真实租户回调、PKCE 模式、两个员工账号和宿主跳转仍按任务清单验收。
+员工登录自建账号后确认授权。默认要求 S256 PKCE。若试点确认已登记的机密客户端只支持 OAuth 2.0 授权码与客户端密钥，`WORKBUDDY_REQUIRE_PKCE=false` 可用于该连接器配置。实时账号状态、资料 `AGENT_READ` 权限、令牌范围和受众在每次 MCP 请求重新校验。访问令牌 15 分钟过期，刷新凭据轮换且最长 7 天，可经 `/oauth/revoke` 撤销。调岗及资料撤权在下一次请求按新权限执行。停用或密码重置撤销旧 Agent 令牌、刷新凭据及未兑换授权码。WorkBuddy 真实租户回调、PKCE 模式、两个员工账号和宿主跳转仍按任务清单验收。
+
+WorkBuddy 的上传与管理链接打开 `/kb/workspace`。员工用当前知识库账号上传到指定目录或追加版本。空间管理员可下架、恢复并查看该空间审计。链接中的目录和版本只用于定位，浏览器操作与后台入库均按当前权限执行。
 
 ```powershell
 uv run --locked --env-file .env python -m unittest discover -s tests -p test_workbuddy_auth.py -v
@@ -236,7 +248,11 @@ uv run --locked --env-file .env python -m unittest discover -s tests -p test_wor
 
 ## 来源连接与采集范围
 
+自建系统管理员和空间管理员登录后可进入「采集工作台」。系统管理员登记连接和范围、发起采集并重试失败项。空间管理员查看所属空间任务、登记授权导入、补传原件和审核来源版本。文件校验失败可在产物明细按实际上传校验的追踪号排查。
+
 系统管理员在 `/api/v1/admin/sources` 登记来源平台和凭据引用，再将明确的外部会话、文档目录或会议范围绑定到目标空间。凭据引用格式为 `env:VARIABLE_NAME` 或 `vault:secret/path`，服务凭据本身由采集进程配置。范围内配置授权起止、申请依据和缓存有效期。空间管理员只查其管理空间的来源状态。撤销立即通过共用资料判权收回查用。恢复已撤销范围需登记新的授权依据，相关资料等待权限重新同步。
+
+自建模式更新连接或范围时通过 `If-Match` 提交对应修订号。调用 `/runs` 或 `/imports` 时同时提交范围的 `If-Match` 和连接的 `X-Source-Connection-Revision`。修订已变化时刷新来源配置并重新核对批准范围。系统管理员的管理界面通过 `includeConfiguration=true` 查询有效的凭据引用。
 
 钉钉听记与飞书妙记可在 `MINUTES` 选择器中登记 `meetingLinks`，以 `ids` 中的产物标识为键，提供已核对的 `meetingId`、带时区的 `startedAt` 和可选的 `endedAt`。录制、转写及源纪要保留来源产物标识，并关联该场次。缺少映射的已有范围使用平台返回的听记或妙记标识及来源时间。试点联验使用已核对的场次映射。
 

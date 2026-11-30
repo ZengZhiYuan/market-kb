@@ -9,9 +9,10 @@ from app.catalog import CatalogRoute, folder_in_space, result
 from app.dingtalk import DingTalkClient
 from app.idempotency import complete_request, reserve_request
 from app.item_access import Item, ItemAccess
+from app.item_web_access import lock_item_web_actor, read_item_web_actor
 from app.outbox import enqueue
 from app.policy_routes import Evidence, PolicyGrant, PolicyUpdate, expected_revision, key_digest, replay_response, validate_evidence, validated_grant_rows
-from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token, lock_web_actor, read_web_session, require_oauth
+from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token
 
 
 class Publication(BaseModel):
@@ -155,23 +156,23 @@ def store_publication(access: ItemAccess, item_id: UUID, data: Publication) -> t
 
 def register_publications(app: FastAPI, url: str, oauth: DingTalkClient | None) -> None:
     router = APIRouter(route_class=CatalogRoute)
+    corp_id = oauth.config.corp_id if oauth is not None else None
 
     @router.post("/api/v1/items/{item_id}/publications")
     def publish(request: Request, item_id: UUID, body: Publication):
         trace = uuid4().hex
-        config = require_oauth(oauth, trace).config
         validate_evidence(body.evidence, trace)
         key = key_digest(request, trace)
         fingerprint = digest_token(json.dumps([str(item_id), body.model_dump(mode="json")], sort_keys=True))
         with auth_connection(url, trace, failure_reason="PUBLICATION_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_web_actor(connection, config, request, trace)
-            access = ItemAccess(connection, config.corp_id, actor.user_id, trace)
+            actor = lock_item_web_actor(connection, oauth, request, trace)
+            access = ItemAccess(connection, corp_id, actor.user_id, trace)
             check_publication(access, item_id, body)
             original_space = access.item(item_id).space_id
             connection.execute("SELECT id FROM public.kb_space WHERE id=ANY(%s::uuid[]) ORDER BY id FOR NO KEY UPDATE",
                                ([original_space, body.space],)).fetchall()
-            read_web_session(connection, config, request.cookies.get(SESSION_COOKIE), trace)
-            access = ItemAccess(connection, config.corp_id, actor.user_id, trace)
+            read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
+            access = ItemAccess(connection, corp_id, actor.user_id, trace)
             check_publication(access, item_id, body)
             # Replay status is taken from the original audit; the ledger uses a stable success marker.
             slot = (actor.user_id, "ITEM_PUBLICATION", key)
@@ -192,18 +193,17 @@ def register_publications(app: FastAPI, url: str, oauth: DingTalkClient | None) 
     @router.post("/api/v1/items/{item_id}/versions/{version_id}/release")
     def release(request: Request, item_id: UUID, version_id: UUID, body: ReleaseRequest):
         trace = uuid4().hex
-        config = require_oauth(oauth, trace).config
         key = key_digest(request, trace)
         validate_evidence(body.evidence, trace)
         revision = expected_revision(request, trace)
         fingerprint = digest_token(json.dumps([str(item_id), str(version_id), revision, body.model_dump(mode="json")], sort_keys=True))
         with auth_connection(url, trace, failure_reason="RELEASE_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_web_actor(connection, config, request, trace)
-            item = ItemAccess(connection, config.corp_id, actor.user_id, trace).item_for_management(item_id)
+            actor = lock_item_web_actor(connection, oauth, request, trace)
+            item = ItemAccess(connection, corp_id, actor.user_id, trace).item_for_management(item_id)
             connection.execute("SELECT id FROM public.kb_space WHERE id=%s FOR NO KEY UPDATE", (item.space_id,)).fetchone()
             connection.execute("SELECT id FROM public.kb_item WHERE id=%s FOR NO KEY UPDATE", (item.id,)).fetchone()
-            read_web_session(connection, config, request.cookies.get(SESSION_COOKIE), trace)
-            access = ItemAccess(connection, config.corp_id, actor.user_id, trace)
+            read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
+            access = ItemAccess(connection, corp_id, actor.user_id, trace)
             item = access.item_for_management(item.id)
             slot = (actor.user_id, "ITEM_VERSION_RELEASE", key)
             replay = reserve_request(connection, slot, fingerprint, trace, "RELEASE")

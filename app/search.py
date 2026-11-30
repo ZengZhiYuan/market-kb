@@ -4,23 +4,21 @@ import hmac
 import json
 import logging
 from datetime import datetime
-from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, FastAPI, Path, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.catalog import CatalogRoute, page, result
+from app.catalog import CatalogRoute, ContentKind as SearchKind, page, result
 from app.dingtalk import DingTalkClient
 from app.item_access import ItemAccess
+from app.item_web_access import item_web_access
 from app.search_terms import terms
 from app.space_access import list_accessible_spaces
-from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, read_web_session, require_oauth
+from app.web_auth import AuthError
 
 
 LOGGER = logging.getLogger(__name__)
-SearchKind = Literal["DOCUMENT", "CHAT_MESSAGE", "CHAT_ATTACHMENT", "MEETING_RECORDING", "MEETING_TRANSCRIPT",
-                     "MEETING_MINUTES", "MEETING_ATTACHMENT"]
 SearchPosition = tuple[int, datetime, UUID]
 
 
@@ -236,21 +234,15 @@ def register_search(app: FastAPI, database_url: str, oauth: DingTalkClient | Non
     @router.post("/api/v1/search")
     def web_search(request: Request, spec: SearchRequest):
         trace_id = uuid4().hex
-        config = require_oauth(oauth, trace_id).config
-        with auth_connection(database_url, trace_id, failure_reason="SEARCH_DATABASE_ERROR") as connection, connection.transaction():
-            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            actor = read_web_session(connection, config, request.cookies.get(SESSION_COOKIE), trace_id)
-            payload = search(ItemAccess(connection, config.corp_id, actor.user_id, trace_id), spec, config.client_secret)
+        with item_web_access(request, database_url, oauth, trace_id, failure_reason="SEARCH_DATABASE_ERROR") as (access, cursor_key):
+            payload = search(access, spec, cursor_key)
         return result(trace_id, payload)
 
     @router.get("/api/v1/items/{item}/versions/{version}/excerpts/{ordinal}")
     def web_excerpt(request: Request, item: UUID, version: UUID, ordinal: int = Path(ge=0, le=2**31 - 1)):
         trace_id = uuid4().hex
-        config = require_oauth(oauth, trace_id).config
-        with auth_connection(database_url, trace_id, failure_reason="SEARCH_EXCERPT_DATABASE_ERROR") as connection, connection.transaction():
-            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            actor = read_web_session(connection, config, request.cookies.get(SESSION_COOKIE), trace_id)
-            payload = excerpt(ItemAccess(connection, config.corp_id, actor.user_id, trace_id), item, version, ordinal)
+        with item_web_access(request, database_url, oauth, trace_id, failure_reason="SEARCH_EXCERPT_DATABASE_ERROR") as (access, _):
+            payload = excerpt(access, item, version, ordinal)
         return result(trace_id, payload)
 
     app.include_router(router)

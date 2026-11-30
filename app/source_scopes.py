@@ -1,10 +1,11 @@
 import json
+import re
 from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, FastAPI, Query, Request
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
@@ -13,14 +14,16 @@ from app.audit import append_audit
 from app.catalog import CatalogRoute, page, result
 from app.dingtalk import DingTalkClient
 from app.idempotency import complete_request, reserve_request
+from app.item_web_access import lock_item_web_actor, read_item_web_actor
 from app.outbox import enqueue
-from app.policy_routes import key_digest, replay_response, validate_evidence
+from app.policy_routes import expected_revision, key_digest, replay_response, validate_evidence
 from app.source_contract import SELECTOR_KINDS, CaptureScope, ExternalID, Provider, Selector
 from app.space_access import list_accessible_spaces
-from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token, lock_web_actor, read_web_session, require_oauth
+from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token
 
 
-CredentialRef = Annotated[str, StringConstraints(strict=True, max_length=250, pattern=r"^(env:[A-Z][A-Z0-9_]+|vault:[a-zA-Z0-9._/-]+)$")]
+CREDENTIAL_REF_PATTERN = r"^(env:[A-Z][A-Z0-9_]+|vault:[a-zA-Z0-9._/-]+)$"
+CredentialRef = Annotated[str, StringConstraints(strict=True, max_length=250, pattern=CREDENTIAL_REF_PATTERN)]
 Proof = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=512)]
 
 
@@ -114,20 +117,24 @@ SCOPE_COLUMNS = "id,space_id,parent_id,selector,history_from,history_to,state,ac
 
 
 def capture_config_write(app_url: str, oauth: DingTalkClient | None, request: Request, action: str, identity: UUID | None,
-                         payload: ConfigModel, update: Callable, *, status: int = 200):
+                         payload: ConfigModel, update: Callable, *, status: int = 200, modifying: bool = False):
     trace = uuid4().hex
-    config = require_oauth(oauth, trace).config
     key = key_digest(request, trace)
-    digest = digest_token(json.dumps([str(identity) if identity else None, payload.model_dump(mode="json")], sort_keys=True))
+    revision = expected_revision(request, trace) if modifying and oauth is None else None
+    fingerprint = [str(identity) if identity else None, payload.model_dump(mode="json")]
+    if revision is not None:
+        fingerprint.append(revision)
+    digest = digest_token(json.dumps(fingerprint, sort_keys=True))
     with auth_connection(app_url, trace, failure_reason="SOURCE_CONFIG_DATABASE_ERROR") as connection, connection.transaction():
-        actor = lock_web_actor(connection, config, request, trace)
+        actor = lock_item_web_actor(connection, oauth, request, trace)
         require_system_admin(connection, actor.user_id, trace)
-        read_web_session(connection, config, request.cookies.get(SESSION_COOKIE), trace)
+        read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
         slot = (actor.user_id, action, key)
         replay = reserve_request(connection, slot, digest, trace, "SOURCE_CONFIG", status_code=status)
         if replay:
             return result(replay, replay_response(connection, slot, replay, trace), status_code=status)
-        data, scope_space, before = update(connection, identity, payload, trace)
+        arguments = {"expected": revision} if revision is not None else {}
+        data, scope_space, before = update(connection, identity, payload, trace, **arguments)
         append_audit(connection, actor_kind="USER", actor_user_id=actor.user_id, space_id=scope_space,
                      resource_id=UUID(data["id"]), action=action, result="SUCCESS", trace_id=trace,
                      details={"previous": before, "response": data})
@@ -149,12 +156,19 @@ def create_connection(connection: Connection, _: UUID | None, spec: ConnectionCr
     return {"id": str(key), "provider": spec.provider, "state": spec.state, "revision": revision}, None, None
 
 
-def update_connection(connection: Connection, identity: UUID, spec: ConnectionChange, trace: str):
+def check_config_revision(current: int, expected: int | None, trace: str) -> None:
+    if expected is not None and current != expected:
+        raise AuthError(409, "REVISION_CONFLICT", "SOURCE_CONFIG_REVISION_CHANGED", trace,
+                        public_message="来源配置已变化，请刷新后重试。")
+
+
+def update_connection(connection: Connection, identity: UUID, spec: ConnectionChange, trace: str, *, expected: int | None = None):
     record = connection.execute("SELECT provider,state,credential_ref,revision FROM public.source_connection WHERE id=%s FOR NO KEY UPDATE",
                                 (identity,)).fetchone()
     if record is None:
         raise source_missing(trace, "SOURCE_CONNECTION_NOT_FOUND")
     provider, state, credential, revision = record
+    check_config_revision(revision, expected, trace)
     before = {"state": state, "revision": revision, "credentialRefChanged": credential != spec.credential_ref}
     if (state, credential) != (spec.state, spec.credential_ref):
         revision, = connection.execute(
@@ -210,7 +224,7 @@ def create_scope(connection: Connection, identity: UUID, spec: ScopeCreate, trac
     return {"id": str(key), "connectionId": str(identity), "spaceId": str(spec.space_id), "state": spec.state, "revision": revision}, spec.space_id, None
 
 
-def update_scope(connection: Connection, identity: UUID, spec: ScopeChange, trace: str):
+def update_scope(connection: Connection, identity: UUID, spec: ScopeChange, trace: str, *, expected: int | None = None):
     validate_scope(spec, trace)
     row = connection.execute(
         "SELECT space_id,state,authorization_ref,authorization_expires_at,acl_max_age_seconds,revision FROM public.source_scope WHERE id=%s FOR NO KEY UPDATE",
@@ -219,6 +233,7 @@ def update_scope(connection: Connection, identity: UUID, spec: ScopeChange, trac
     if row is None:
         raise source_missing(trace, "SOURCE_SCOPE_NOT_FOUND")
     space, state, proof, expiry, age, revision = row
+    check_config_revision(revision, expected, trace)
     if state == "REVOKED" and spec.state != "REVOKED" and proof == spec.authorization:
         raise AuthError(409, "ITEM_STATE_CONFLICT", "SOURCE_SCOPE_REVOKED", trace)
     before = {"state": state, "revision": revision, "authorizationChanged": (proof, expiry, age) != (spec.authorization, spec.expires, spec.acl_max_age)}
@@ -242,25 +257,30 @@ def update_scope(connection: Connection, identity: UUID, spec: ScopeChange, trac
 
 def register_source_scopes(app: FastAPI, database_url: str, oauth: DingTalkClient | None) -> None:
     router = APIRouter(route_class=CatalogRoute)
+    corp_id = oauth.config.corp_id if oauth is not None else None
 
     @router.get("/api/v1/admin/sources")
-    def list_sources(request: Request):
+    def list_sources(request: Request, cursor: UUID | None = None, limit: int | None = Query(None, ge=1, le=100),
+                     include_configuration: bool = Query(False, alias="includeConfiguration")):
         trace = uuid4().hex
-        config = require_oauth(oauth, trace).config
+        page_size = (limit or 50) if oauth is None or cursor is not None else limit
+        legacy_order = page_size is None
         with auth_connection(database_url, trace, failure_reason="SOURCE_CONFIG_DATABASE_ERROR") as connection, connection.transaction():
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            actor = read_web_session(connection, config, request.cookies.get(SESSION_COOKIE), trace)
+            actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
             administrator = connection.execute("SELECT 1 FROM public.kb_system_admin WHERE user_id=%s", (actor.user_id,)).fetchone() is not None
-            space_ids = [UUID(s["id"]) for s in list_accessible_spaces(connection, config.corp_id, actor.user_id) if s["role"] == "SPACE_ADMIN"]
+            space_ids = [UUID(s["id"]) for s in list_accessible_spaces(connection, corp_id, actor.user_id) if s["role"] == "SPACE_ADMIN"]
             if not administrator and not space_ids:
                 raise AuthError(403, "ACTION_FORBIDDEN", "SOURCE_ADMIN_REQUIRED", trace)
             rows = connection.execute(
                 """SELECT c.id,c.provider,c.provider_tenant_key,c.credential_ref,c.state,c.revision FROM public.source_connection c
-                   WHERE %s OR EXISTS (SELECT FROM public.source_scope s WHERE s.connection_id=c.id AND s.space_id=ANY(%s::uuid[]))
-                   ORDER BY c.provider,c.id""", (administrator, space_ids),
+                   WHERE (%s OR EXISTS (SELECT FROM public.source_scope s WHERE s.connection_id=c.id AND s.space_id=ANY(%s::uuid[])))
+                     AND (%s::uuid IS NULL OR c.id>%s)
+                   ORDER BY CASE WHEN %s THEN c.provider END,c.id LIMIT %s""",
+                (administrator, space_ids, cursor, cursor, legacy_order, page_size + 1 if page_size is not None else None),
             ).fetchall()
             items = []
-            for key, provider, tenant, credential, state, revision in rows:
+            for key, provider, tenant, credential, state, revision in rows[:page_size]:
                 scope_rows = connection.execute(
                     f"""SELECT {SCOPE_COLUMNS} FROM public.source_scope WHERE connection_id=%s AND (%s OR space_id=ANY(%s::uuid[]))
                         ORDER BY id""", (key, administrator, space_ids),
@@ -268,9 +288,12 @@ def register_source_scopes(app: FastAPI, database_url: str, oauth: DingTalkClien
                 item = {"id": str(key), "provider": provider, "state": state, "revision": revision,
                         "scopes": [scope_status(row, reveal_config=administrator) for row in scope_rows]}
                 if administrator:
-                    item.update(providerTenantKey=tenant, credentialRef=credential)
+                    item["providerTenantKey"] = tenant
+                    if oauth is not None or include_configuration and re.fullmatch(CREDENTIAL_REF_PATTERN, credential):
+                        item["credentialRef"] = credential
                 items.append(item)
-            return result(trace, page(items))
+            next_cursor = items[-1]["id"] if page_size is not None and len(rows) > page_size else None
+            return result(trace, page(items, next_cursor))
 
     @router.post("/api/v1/admin/sources", status_code=201)
     def open_connection(request: Request, spec: ConnectionCreate):
@@ -278,7 +301,7 @@ def register_source_scopes(app: FastAPI, database_url: str, oauth: DingTalkClien
 
     @router.put("/api/v1/admin/sources/{identity}")
     def change_connection(request: Request, identity: UUID, spec: ConnectionChange):
-        return capture_config_write(database_url, oauth, request, "SOURCE_CONNECTION_UPDATE", identity, spec, update_connection)
+        return capture_config_write(database_url, oauth, request, "SOURCE_CONNECTION_UPDATE", identity, spec, update_connection, modifying=True)
 
     @router.post("/api/v1/admin/sources/{identity}/scopes", status_code=201)
     def open_scope(request: Request, identity: UUID, spec: ScopeCreate):
@@ -286,6 +309,6 @@ def register_source_scopes(app: FastAPI, database_url: str, oauth: DingTalkClien
 
     @router.put("/api/v1/admin/scopes/{identity}")
     def change_scope(request: Request, identity: UUID, spec: ScopeChange):
-        return capture_config_write(database_url, oauth, request, "SOURCE_SCOPE_UPDATE", identity, spec, update_scope)
+        return capture_config_write(database_url, oauth, request, "SOURCE_SCOPE_UPDATE", identity, spec, update_scope, modifying=True)
 
     app.include_router(router)

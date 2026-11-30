@@ -294,6 +294,8 @@ try {
     await navigate(`/kb/items/${fixture.item}?versionId=${fixture.version}`);
     await waitFor(() => textExists('#detail-title', fixture.title), 'open an authorized version');
     assert.equal(await visible('create-folder'), false);
+    assert.equal(await evaluate('document.querySelectorAll("#list .row-actions").length'), 0);
+    assert.equal(await visible('selection-tools'), false);
     assert.equal(await visible('tabs'), false);
     assert.equal(await textExists('#spaces', 'B'), false);
     const withoutRole = await call('Page.navigate', { url: fixture.origin + '/kb?spaceId=' + fixture.otherSpace });
@@ -314,6 +316,12 @@ try {
     await closePreview();
     await evaluate(`document.getElementById('query').value = 'private'; document.getElementById('search-form').requestSubmit()`);
     await waitFor(() => textExists('#list', fixture.title), 'search authorized text');
+    await click('#filters button', '会议资料');
+    await waitFor(() => textExists('#list', fixture.meetingTitle), 'search for meeting content only');
+    assert.equal(await textExists('#list', fixture.title), false);
+    await click('#filters button', '文档');
+    await waitFor(() => textExists('#list', fixture.title), 'search for documents only');
+    assert.equal(await textExists('#list', fixture.meetingTitle), false);
     await click('#list a', fixture.title);
     await waitFor(() => textExists('#preview', '引用摘录'), 'open the cited text');
     await click('#account button', '退出');
@@ -329,15 +337,91 @@ try {
     assert.equal(await textExists('#list', fixture.title), false);
     await click('#spaces button', 'A');
     await waitFor(() => textExists('#list', fixture.title), 'return to the first park');
+    assert.equal(await textExists('#list', fixture.meetingTitle), false);
+    assert.equal(await visible('more'), true);
     await click('#filters button', '会议资料');
+    await waitFor(() => textExists('#list', fixture.meetingTitle), 'show a meeting outside the unfiltered first page');
+    assert.equal(await textExists('#list', fixture.title), false);
+    assert.equal(await visible('more'), false);
+    await click('#filters button', '聊天记录');
+    await waitFor(() => textExists('#empty', '暂无匹配资料'), 'show the empty state for a type without results');
     assert.equal(await visible('list-container'), false);
     await click('#filters button', '文档');
-    assert.equal(await visible('list-container'), true);
+    await waitFor(() => textExists('#list', fixture.title), 'switch to documents and start a new page');
+    assert.equal(await textExists('#list', fixture.meetingTitle), false);
     await click('#directory-actions button', '新建文件夹');
-    await evaluate(`document.querySelector('input[name=title]').value = '浏览器新建目录'; document.getElementById('editor-form').requestSubmit()`);
+    await evaluate(`document.querySelector('input[name=title]').value = '1 浏览器新建目录'; document.getElementById('editor-form').requestSubmit()`);
     await waitFor(() => textExists('#list', '浏览器新建目录'), 'create a directory');
+    const rowButton = (id, label) => click('#list tr[data-item-id="' + id + '"] button', label);
+    async function rename(id, title) {
+      await rowButton(id, '重命名');
+      await evaluate('document.querySelector("#editor input[name=title]").value = ' + JSON.stringify(title)
+        + '; document.getElementById("editor-form").requestSubmit()');
+      await waitFor(() => textExists('#list', title), 'display the renamed item');
+    }
+    async function move(id, destinations) {
+      await rowButton(id, '移动');
+      for (const destination of destinations) {
+        await waitFor(() => textExists('#editor .move-folders', destination), 'list writable folders');
+        await click('#editor .move-folders button', destination);
+      }
+      await waitFor(() => evaluate('!document.getElementById("confirm").disabled'), 'enable a valid move destination');
+      await click('#editor-form button[type=submit]', '移动到这里');
+      await waitFor(() => textExists('#notice', '已移动'), 'save the new location');
+    }
+    const movedFolder = '2 已重命名目录';
+    const movedFile = '0 已重命名资料';
+    await rename(fixture.moveFolder, movedFolder);
+    await rename(fixture.item, movedFile);
+    await move(fixture.moveFolder, ['1 归档目的地']);
+    assert.equal(await textExists('#list', movedFolder), false);
+    await move(fixture.item, ['1 归档目的地', movedFolder]);
+    assert.equal(await textExists('#list', movedFile), false);
+    await rowButton(fixture.moveTarget, '1 归档目的地');
+    await waitFor(() => textExists('#list', movedFolder), 'show the relocated folder');
+    await rowButton(fixture.moveFolder, movedFolder);
+    await waitFor(() => textExists('#list', movedFile), 'show the relocated file');
+    await rowButton(fixture.item, movedFile);
+    await waitFor(() => textExists('#version-meta', 'V2'), 'retain the original latest version');
+    await chooseItemCommand('版本', 'V1');
+    assert.equal(await textExists('#version-meta', 'V1'), true);
+    await click('#breadcrumb button', 'A');
+    await waitFor(() => textExists('#list', '0a 批量资料'), 'open the source directory for the batch');
+    await click('#selection-tools button', '多选');
+    const select = (id) => evaluate('document.querySelector("#list input[value=\\"' + id + '\\"]").click()');
+    await select(fixture.batchFile);
+    await click('#more', '加载更多');
+    await waitFor(() => textExists('#list', fixture.meetingTitle), 'load another page without losing selection');
+    assert.equal(await textExists('#selection-count', '已选 1 项'), true);
+    await select(fixture.batchFolder);
+    assert.equal(await textExists('#selection-count', '已选 2 项'), true);
+    async function batchMove(destinations) {
+      await click('#selection-actions button', '批量移动');
+      for (const destination of destinations) {
+        await waitFor(() => textExists('#editor .move-folders', destination), 'show the batch destination');
+        await click('#editor .move-folders button', destination);
+      }
+      await waitFor(() => evaluate('!document.getElementById("confirm").disabled'), 'enable the batch destination');
+      await click('#editor-form button[type=submit]', '移动到这里');
+    }
+    await batchMove(['1 归档目的地']);
+    await waitFor(() => textExists('#notice', '所有已选资料均留在原目录'), 'show the atomic failure');
+    assert.equal(await textExists('#notice', '追踪号'), true);
+    assert.equal(await textExists('#selection-count', '已选 2 项'), true);
+    assert.equal(await textExists('#list', '0a 批量资料'), true);
+    assert.equal(await textExists('#list', '0b 批量文件夹'), true);
+    await batchMove(['1 归档目的地', movedFolder]);
+    await waitFor(() => textExists('#notice', '已移动 2 项'), 'show the complete batch success');
+    assert.equal(await visible('selection-actions'), false);
+    assert.equal(await textExists('#list', '0a 批量资料'), false);
+    assert.equal(await textExists('#list', '0b 批量文件夹'), false);
+    await rowButton(fixture.moveTarget, '1 归档目的地');
+    await waitFor(() => textExists('#list', movedFolder), 'show the batch destination parent');
+    await rowButton(fixture.moveFolder, movedFolder);
+    await waitFor(() => textExists('#list', '0b 批量文件夹'), 'show both relocated items');
+    assert.equal(await textExists('#list', '0a 批量资料'), true);
     await click('#tabs button', '审计记录');
-    await waitFor(() => textExists('#list', 'FOLDER_CREATE'), 'show the completed action in audit');
+    await waitFor(() => textExists('#list', 'ITEM_BATCH_MOVE'), 'show the completed batch audit');
     await viewport(768, 900);
     assert.equal(await evaluate(`(() => {
       const [brand, search, account] = ['.brand', '#search-form', '#account'].map((selector) => document.querySelector(selector).getBoundingClientRect());
@@ -345,7 +429,7 @@ try {
     })()`), true);
     await viewport(390, 844);
     await click('#spaces button', 'A');
-    await waitFor(() => textExists('#list', fixture.title), 'render the directory at phone width');
+    await waitFor(() => textExists('#list', '1 归档目的地'), 'render the directory at phone width');
     assert.equal(await evaluate('document.documentElement.clientWidth === document.documentElement.scrollWidth'), true);
   }
 

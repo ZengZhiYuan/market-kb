@@ -89,21 +89,26 @@ def read_decision(item: Item, version: Version | None, grants: frozenset[str]) -
 class ItemAccess:
     """Evaluate a trusted employee inside one database transaction, before loading title, body or blob data."""
 
-    def __init__(self, connection: Connection, corp_id: str, user_id: UUID, trace_id: str) -> None:
+    def __init__(self, connection: Connection, corp_id: str | None, user_id: UUID, trace_id: str) -> None:
         require_transaction(connection, "ItemAccess")
         self.connection = connection
         self.corp_id = corp_id
         self.user_id = user_id
         self.trace_id = trace_id
-        account = connection.execute(
-            """
-            SELECT statement_timestamp(), u.status,
-                   o.status <> 'INITIALIZING' AND o.last_success_at > statement_timestamp() - make_interval(secs => %s)
-            FROM public.org_user u JOIN public.org_sync_state o ON o.corp_id = u.corp_id
-            WHERE u.id = %s AND u.corp_id = %s
-            """,
-            (ORG_SNAPSHOT_MAX_SECONDS, user_id, corp_id),
-        ).fetchone()
+        self.local_source_identity = corp_id is None
+        if corp_id is None:
+            account = connection.execute(
+                "SELECT statement_timestamp(),status,true FROM public.kb_user WHERE id=%s", (user_id,),
+            ).fetchone()
+        else:
+            account = connection.execute(
+                """
+                SELECT statement_timestamp(), u.status,
+                       o.status <> 'INITIALIZING' AND o.last_success_at > statement_timestamp() - make_interval(secs => %s)
+                FROM public.org_user u JOIN public.org_sync_state o ON o.corp_id = u.corp_id
+                WHERE u.id = %s AND u.corp_id = %s
+                """, (ORG_SNAPSHOT_MAX_SECONDS, user_id, corp_id),
+            ).fetchone()
         if account is None or account[1] != "ACTIVE":
             raise AuthError(401, "SESSION_EXPIRED", "ITEM_ACTOR_NOT_ACTIVE", trace_id)
         self.now, _, fresh = account
@@ -254,13 +259,19 @@ class ItemAccess:
 
     def _source_identity_revoked(self, connection_id: UUID) -> bool:
         if connection_id not in self._revoked:
-            self._revoked[connection_id] = self.connection.execute(
+            revoked, = self.connection.execute(
                 """
                 SELECT EXISTS (SELECT FROM public.source_user_link WHERE connection_id = %s
                                AND user_id = %s AND state = 'REVOKED')
                 """,
                 (connection_id, self.user_id),
-            ).fetchone()[0]
+            ).fetchone()
+            if self.local_source_identity and not revoked:
+                revoked, = self.connection.execute(
+                    "SELECT EXISTS (SELECT FROM public.source_user_revocation WHERE connection_id=%s AND user_id=%s)",
+                    (connection_id, self.user_id),
+                ).fetchone()
+            self._revoked[connection_id] = revoked
         return self._revoked[connection_id]
 
     def _matched_grants(self, item: Item) -> dict[UUID | None, set[str]]:
@@ -275,6 +286,11 @@ class ItemAccess:
                 WHERE g.item_id = %s AND l.user_id = %s AND l.connection_id = %s AND l.state = 'VERIFIED'
                 """,
                 (item.id, self.user_id, source.connection_id),
+            ).fetchall()
+        elif self.corp_id is None:
+            matches = self.connection.execute(
+                "SELECT version_id,action FROM public.kb_item_grant WHERE item_id=%s AND user_id=%s",
+                (item.id, self.user_id),
             ).fetchall()
         else:
             if item.space_id not in self._units:

@@ -1,4 +1,5 @@
 import json
+import logging
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -11,11 +12,15 @@ from app.dingtalk import DingTalkClient
 from app.idempotency import complete_request, reserve_request
 from app.ingest import lock_scope_for_run
 from app.item_access import ItemAccess, REQUIRED_ACTIONS, ReadAction
+from app.item_web_access import lock_item_web_actor, read_item_web_actor
 from app.outbox import enqueue
 from app.policy_routes import expected_revision, key_digest, replay_response, validate_evidence
 from app.source_contract import ExternalID
 from app.source_scopes import ConfigModel, Proof, source_invalid, source_missing
-from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token, lock_web_actor, read_web_session, require_oauth
+from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 class SourceGrant(ConfigModel):
@@ -86,11 +91,24 @@ def apply_snapshot(access: ItemAccess, item_id: UUID, revision: int, scope, body
         raise AuthError(422, "SOURCE_AUTHORIZATION_REQUIRED", "SOURCE_ACL_VERSION_NOT_ARCHIVED", trace)
 
     external = {grant.user for entry in body.versions for grant in entry.grants}
-    mapping = dict(connection.execute(
-        """SELECT l.external_user_key,l.id FROM public.source_user_link l JOIN public.org_user u ON l.user_id=u.id
-           WHERE l.connection_id=%s AND l.external_user_key=ANY(%s::text[]) AND l.state='VERIFIED' AND u.corp_id=%s AND u.status='ACTIVE'
-           FOR SHARE OF l""", (scope.connection_id, list(external), access.corp_id),
-    ).fetchall())
+    if access.local_source_identity:
+        verified_links = connection.execute(
+            """
+            SELECT l.external_user_key,l.id,l.verified_at FROM public.source_user_link l JOIN public.kb_user u ON l.user_id=u.id
+            WHERE l.connection_id=%s AND l.external_user_key=ANY(%s::text[]) AND l.state='VERIFIED' AND u.status='ACTIVE'
+            FOR SHARE OF l
+            """, (scope.connection_id, list(external)),
+        ).fetchall()
+        if any(verified_at > body.checked_at for _, _, verified_at in verified_links):
+            raise AuthError(409, "REVISION_CONFLICT", "SOURCE_ACL_BINDING_CHANGED", trace,
+                            public_message="来源账号绑定已变化，请重新核验资料权限。")
+        mapping = {key: link for key, link, _ in verified_links}
+    else:
+        mapping = dict(connection.execute(
+            """SELECT l.external_user_key,l.id FROM public.source_user_link l JOIN public.org_user u ON l.user_id=u.id
+               WHERE l.connection_id=%s AND l.external_user_key=ANY(%s::text[]) AND l.state='VERIFIED' AND u.corp_id=%s AND u.status='ACTIVE'
+               FOR SHARE OF l""", (scope.connection_id, list(external), access.corp_id),
+        ).fetchall())
     if external != mapping.keys():
         raise AuthError(422, "SOURCE_AUTHORIZATION_REQUIRED", "SOURCE_ACL_USER_NOT_VERIFIED", trace)
 
@@ -125,7 +143,7 @@ def register_source_acl(app: FastAPI, app_url: str, oauth: DingTalkClient | None
     @router.put("/api/v1/items/{identity}/source-acl")
     def put_acl(request: Request, identity: UUID, spec: SourceACL):
         trace = uuid4().hex
-        config = require_oauth(oauth, trace).config
+        corp_id = oauth.config.corp_id if oauth is not None else None
         key, revision = key_digest(request, trace), expected_revision(request, trace)
         validate_evidence(spec.proof, trace)
         payload = spec.model_dump(mode="json")
@@ -134,16 +152,16 @@ def register_source_acl(app: FastAPI, app_url: str, oauth: DingTalkClient | None
                 grant["actions"].sort()
         fingerprint = digest_token(json.dumps([str(identity), revision, payload], sort_keys=True))
         with auth_connection(app_url, trace, failure_reason="SOURCE_ACL_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_web_actor(connection, config, request, trace)
-            old = ItemAccess(connection, config.corp_id, actor.user_id, trace).item_for_management(identity)
+            actor = lock_item_web_actor(connection, oauth, request, trace)
+            old = ItemAccess(connection, corp_id, actor.user_id, trace).item_for_management(identity)
             scope_row = connection.execute("SELECT scope_id FROM public.source_object WHERE id=%s", (old.source_object_id,)).fetchone()
             if scope_row is None:
                 raise source_missing(trace, "SOURCE_ACL_OBJECT_NOT_FOUND")
             scope = lock_scope_for_run(connection, scope_row[0], trace)
             connection.execute("SELECT id FROM public.kb_space WHERE id=%s FOR NO KEY UPDATE", (old.space_id,)).fetchone()
             connection.execute("SELECT id FROM public.kb_item WHERE id=%s FOR NO KEY UPDATE", (identity,)).fetchone()
-            read_web_session(connection, config, request.cookies.get(SESSION_COOKIE), trace)
-            access = ItemAccess(connection, config.corp_id, actor.user_id, trace)
+            read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
+            access = ItemAccess(connection, corp_id, actor.user_id, trace)
             access.item_for_management(identity)
             slot = (actor.user_id, "SOURCE_ACL_SET", key)
             replay = reserve_request(connection, slot, fingerprint, trace, "SOURCE_ACL")
@@ -154,6 +172,8 @@ def register_source_acl(app: FastAPI, app_url: str, oauth: DingTalkClient | None
                          resource_id=identity, action=slot[1], result="SUCCESS", trace_id=trace,
                          details={"response": data, "versionCount": len(spec.versions), "requestDigest": fingerprint})
             complete_request(connection, slot, trace)
+        LOGGER.info("source_acl_written trace_id=%s item_id=%s actor_user_id=%s revision=%s version_count=%s",
+                    trace, identity, actor.user_id, data["revision"], len(spec.versions))
         return result(trace, data)
 
     app.include_router(router)

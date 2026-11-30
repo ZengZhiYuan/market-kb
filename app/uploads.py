@@ -15,10 +15,11 @@ from app.catalog import CatalogRoute, require_folder_creation, result
 from app.dingtalk import DingTalkClient
 from app.idempotency import complete_request, request_key_digest, reserve_request
 from app.item_access import ItemAccess
+from app.item_web_access import lock_item_web_actor, read_item_web_actor
 from app.object_storage import ObjectStore, StorageError
 from app.outbox import enqueue
 from app.upload_validation import FORMATS
-from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token, lock_web_actor, read_web_session, require_oauth
+from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token
 
 PART_SIZE = 8 * 1024 * 1024
 MAX_SIZE = 1024 * 1024 * 1024
@@ -139,6 +140,9 @@ def authorize_target(access: ItemAccess, destination: UploadSpec | Upload, *, ch
                 raise AuthError(409, "VERSION_CONFLICT", "UPLOAD_IMPORT_ALREADY_STORED", access.trace_id)
             raise AuthError(422, "SOURCE_AUTHORIZATION_REQUIRED", "UPLOAD_IMPORT_NOT_AVAILABLE", access.trace_id)
         import_target = ImportTarget(*row)
+        if import_target.kind.startswith("MEETING_") and import_target.locator is None:
+            raise AuthError(422, "SOURCE_AUTHORIZATION_REQUIRED", "INGEST_EXPORT_MEETING_METADATA_INVALID", access.trace_id,
+                            public_message="请重新登记会议产物并填写会议场次和时间。")
         if import_target.locator is not None:
             file = import_target.locator["export"]["file"]
             if file is None or (file["sha256"], file["sizeBytes"], file["contentType"]) != (
@@ -240,18 +244,18 @@ def upload_status(connection: Connection, upload: Upload, now: datetime) -> dict
 
 def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | None, storage: ObjectStore | None) -> None:
     router = APIRouter(route_class=CatalogRoute)
+    corp_id = oauth.config.corp_id if oauth is not None else None
 
     @contextmanager
     def authorized(request: Request, trace_id: str, *, write: bool = False):
-        config = require_oauth(oauth, trace_id).config
         with auth_connection(database_url, trace_id, failure_reason="UPLOAD_DATABASE_ERROR") as connection:
             with connection.transaction(), storage_api(trace_id):
                 if write:
-                    actor = lock_web_actor(connection, config, request, trace_id)
+                    actor = lock_item_web_actor(connection, oauth, request, trace_id)
                 else:
                     connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-                    actor = read_web_session(connection, config, request.cookies.get(SESSION_COOKIE), trace_id)
-                yield connection, config, actor
+                    actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace_id)
+                yield ItemAccess(connection, corp_id, actor.user_id, trace_id)
 
     @router.post("/api/v1/uploads", status_code=201)
     def initiate(request: Request, spec: UploadSpec):
@@ -265,14 +269,14 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
         if (spec.target_id is None) != (spec.expected_version is None) or (spec.import_id is not None and spec.target_id is not None):
             raise invalid_upload("UPLOAD_DESTINATION_INVALID", trace_id)
         fingerprint = digest_token(json.dumps(spec.model_dump(mode="json"), sort_keys=True))
-        with authorized(request, trace_id, write=True) as (connection, config, actor):
-            access = ItemAccess(connection, config.corp_id, actor.user_id, trace_id)
+        with authorized(request, trace_id, write=True) as access:
+            connection = access.connection
             authorize_target(access, spec, check_revision=False)
             store = require_store(storage, trace_id)
-            slot = (actor.user_id, "UPLOAD_CREATE", key)
+            slot = (access.user_id, "UPLOAD_CREATE", key)
             replay = reserve_request(connection, slot, fingerprint, trace_id, "UPLOAD", status_code=201)
             if replay:
-                upload = load_upload(connection, replay_target(connection, actor.user_id, slot[1], replay, trace_id), trace_id)
+                upload = load_upload(connection, replay_target(connection, access.user_id, slot[1], replay, trace_id), trace_id)
             else:
                 authorize_target(access, spec)
                 upload_id = uuid4()
@@ -284,11 +288,11 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
                         import_item_id,file_name,declared_content_type,declared_size_bytes,declared_sha256,
                         staging_key,staging_bucket,multipart_id,expires_at,trace_id)
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+interval '1 hour',%s)
-                    """, (upload_id, actor.user_id, spec.space_id, spec.parent_id, spec.target_id, spec.expected_version,
+                    """, (upload_id, access.user_id, spec.space_id, spec.parent_id, spec.target_id, spec.expected_version,
                           spec.import_id, spec.title, spec.content_type, spec.size, spec.sha256, stage, store.bucket, multipart, trace_id),
                 )
                 upload = load_upload(connection, upload_id, trace_id)
-                append_audit(connection, actor_kind="USER", actor_user_id=actor.user_id, space_id=spec.space_id, resource_id=upload.id,
+                append_audit(connection, actor_kind="USER", actor_user_id=access.user_id, space_id=spec.space_id, resource_id=upload.id,
                              action=slot[1], result="SUCCESS", trace_id=trace_id)
                 complete_request(connection, slot, trace_id, status_code=201)
             return result(replay or trace_id, initiation_response(store, upload, access.now, trace_id), status_code=201)
@@ -296,9 +300,8 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
     @router.post("/api/v1/uploads/{upload_id}/parts")
     def parts(request: Request, upload_id: UUID, body: PartsRequest):
         trace_id = uuid4().hex
-        with authorized(request, trace_id, write=True) as (connection, config, actor):
-            upload = load_upload(connection, upload_id, trace_id)
-            access = ItemAccess(connection, config.corp_id, actor.user_id, trace_id)
+        with authorized(request, trace_id, write=True) as access:
+            upload = load_upload(access.connection, upload_id, trace_id)
             authorize_target(access, upload)
             seconds = upload_seconds(upload, access.now, trace_id)
             if upload.multipart_id is None or len(set(body.partNumbers)) != len(body.partNumbers) or max(body.partNumbers) > upload.part_count:
@@ -318,14 +321,14 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
         key = require_key(request, trace_id)
         manifest = [{"partNumber": part.partNumber, "eTag": '"' + part.eTag.strip('"') + '"'}
                     for part in sorted(body.parts, key=lambda part: part.partNumber)]
-        with authorized(request, trace_id, write=True) as (connection, config, actor):
+        with authorized(request, trace_id, write=True) as access:
+            connection = access.connection
             upload = load_upload(connection, upload_id, trace_id, lock=True)
-            access = ItemAccess(connection, config.corp_id, actor.user_id, trace_id)
             authorize_target(access, upload, check_revision=False)
             expected = list(range(1, upload.part_count + 1)) if upload.multipart_id else []
             if [part["partNumber"] for part in manifest] != expected:
                 raise invalid_upload("UPLOAD_PART_MANIFEST_INVALID", trace_id)
-            slot = (actor.user_id, "UPLOAD_COMPLETE", key)
+            slot = (access.user_id, "UPLOAD_COMPLETE", key)
             fingerprint = digest_token(json.dumps([str(upload_id), manifest], sort_keys=True))
             replay = reserve_request(connection, slot, fingerprint, trace_id, "UPLOAD", status_code=202)
             if not replay:
@@ -336,10 +339,10 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
                     connection.execute("UPDATE public.upload_session SET state = 'VERIFYING', completion_parts = %s WHERE id = %s",
                                        (Jsonb(manifest), upload.id))
                     enqueue(connection, event_type=UPLOAD_VERIFY, aggregate_id=upload.id, dedupe_key=f"upload:{upload.id}",
-                            trace_id=trace_id, payload={"corpId": config.corp_id})
+                            trace_id=trace_id, payload={"corpId": corp_id})
                 elif upload.state not in {"VERIFYING", "COMPLETED"} or upload.parts != manifest:
                     raise AuthError(409, "UPLOAD_STATE_CONFLICT", "UPLOAD_COMPLETION_CONFLICT", trace_id)
-                append_audit(connection, actor_kind="USER", actor_user_id=actor.user_id, space_id=upload.space_id,
+                append_audit(connection, actor_kind="USER", actor_user_id=access.user_id, space_id=upload.space_id,
                              resource_id=upload.id, action=slot[1], result="SUCCESS", trace_id=trace_id)
                 complete_request(connection, slot, trace_id, status_code=202)
             return result(replay or trace_id, {"uploadId": str(upload_id), "state": "VERIFYING"}, status_code=202)
@@ -347,10 +350,9 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
     @router.get("/api/v1/uploads/{upload_id}")
     def status(request: Request, upload_id: UUID):
         trace_id = uuid4().hex
-        with authorized(request, trace_id) as (connection, config, actor):
-            upload = load_upload(connection, upload_id, trace_id)
-            access = ItemAccess(connection, config.corp_id, actor.user_id, trace_id)
+        with authorized(request, trace_id) as access:
+            upload = load_upload(access.connection, upload_id, trace_id)
             authorize_target(access, upload, check_revision=False)
-            return result(trace_id, upload_status(connection, upload, access.now))
+            return result(trace_id, upload_status(access.connection, upload, access.now))
 
     app.include_router(router)

@@ -66,10 +66,28 @@ def build_entry(spec: ImportEntry) -> Artifact:
                     file=file, message=spec.message, meeting=spec.meeting, attachment_of=spec.attachment_of, transcript=tuple(spec.transcript))
 
 
-def reconstructed_export(locator: dict) -> Artifact:
+def reconstructed_export(locator: dict, scope: CaptureScope, trace: str) -> Artifact:
     payload = locator["export"]
     spec = ImportEntry.model_validate(payload)
+    validate_meeting_export(scope, spec, trace)
     return build_entry(spec)
+
+
+def validate_meeting_export(scope: CaptureScope, entry: ImportEntry, trace: str) -> None:
+    if not entry.kind.startswith("MEETING_") or entry.state != "AVAILABLE":
+        return
+    meeting = entry.meeting
+    if (meeting is None or meeting.started_at.utcoffset() is None
+            or not scope.allows(entry.selector, entry.kind, meeting.started_at)
+            or (meeting.ended_at is not None and (meeting.ended_at.utcoffset() is None or meeting.ended_at < meeting.started_at))):
+        raise source_invalid(trace, "INGEST_EXPORT_MEETING_METADATA_INVALID")
+    if scope.selector.kind == "MEETING_HOST":
+        matches = meeting.organizer_key == entry.selector
+    else:
+        link = (scope.selector.meeting_links or {}).get(entry.selector)
+        matches = (meeting.key == link.meeting_id and meeting.started_at == link.started_at) if link else meeting.key == entry.selector
+    if not matches:
+        raise AuthError(422, "SOURCE_AUTHORIZATION_REQUIRED", "INGEST_EXPORT_MEETING_SCOPE_MISMATCH", trace)
 
 
 def register_imports(connection: Connection, scope: CaptureScope, spec: ImportRequest, user: UUID, trace: str) -> dict:
@@ -79,6 +97,7 @@ def register_imports(connection: Connection, scope: CaptureScope, spec: ImportRe
             value.isprintable() for value in (candidate.key, candidate.revision, candidate.title)
         ):
             raise AuthError(422, "SOURCE_AUTHORIZATION_REQUIRED", "INGEST_IMPORT_OUTSIDE_SCOPE", trace)
+        validate_meeting_export(scope, candidate, trace)
     start = min(entry.source_time for entry in spec.items)
     end = max(entry.source_time for entry in spec.items)
     run_id, = connection.execute(

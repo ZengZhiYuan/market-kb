@@ -86,8 +86,20 @@ SPACE_UNIT_MATCH = """
 
 
 def list_accessible_spaces(
-    connection: Connection, corp_id: str, user_id: UUID, *, space_id: UUID | None = None,
+    connection: Connection, corp_id: str | None, user_id: UUID, *, space_id: UUID | None = None,
 ) -> list[dict[str, str]]:
+    if corp_id is None:
+        return [
+            {"id": str(identity), "code": code, "name": name, "kind": kind, "role": role}
+            for identity, code, name, kind, role in connection.execute(
+                """
+                SELECT s.id,s.code,s.name,s.kind,r.role FROM public.kb_space_role r
+                JOIN public.kb_space s ON s.id=r.space_id JOIN public.kb_user u ON u.id=r.user_id
+                WHERE r.user_id=%s AND r.revoked_at IS NULL AND s.active AND u.status='ACTIVE'
+                  AND (%s::uuid IS NULL OR s.id=%s) ORDER BY s.code
+                """, (user_id, space_id, space_id),
+            )
+        ]
     rows = connection.execute(
         f"""
         WITH RECURSIVE {ORGANIZATION_MEMBERSHIP_CTES}, effective_roles AS (
@@ -106,6 +118,18 @@ def list_accessible_spaces(
     return [
         {"id": str(space_id), "code": code, "name": name, "kind": kind, "role": SPACE_ROLES[rank - 1]}
         for space_id, code, name, kind, rank in rows
+    ]
+
+
+def local_role_assignments(connection: Connection, user: UUID) -> list[dict]:
+    return [
+        {"id": str(binding), "spaceId": str(space), "code": code, "name": name, "kind": kind, "active": active, "role": role}
+        for binding, space, code, name, kind, active, role in connection.execute(
+            """
+            SELECT r.id,s.id,s.code,s.name,s.kind,s.active,r.role FROM public.kb_space_role r
+            JOIN public.kb_space s ON s.id=r.space_id WHERE r.user_id=%s AND r.revoked_at IS NULL ORDER BY s.code
+            """, (user,),
+        )
     ]
 
 

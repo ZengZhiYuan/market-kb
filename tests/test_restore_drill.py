@@ -1,5 +1,6 @@
 import hashlib
 import os
+import shutil
 import socket
 import subprocess
 import unittest
@@ -20,7 +21,7 @@ from app.ingest import ARCHIVE, DISCOVER, discover_page, store_discovery
 from app.ingest_archive import archive_item
 from app.ingest_ops import reconcile_pending
 from app.main import create_app
-from app.migrate import migrate
+from app.migrate import MIGRATIONS_DIRECTORY, load_migrations, migrate
 from app.object_storage import StorageError
 from app.outbox import RetryableTaskError
 from app.pilot_restore import verify_objects
@@ -79,65 +80,35 @@ class RecoverySource:
         yield read()
 
 
-@unittest.skipUnless(os.environ.get("KB_RESTORE_POSTGRES_CONTAINER"), "set KB_RESTORE_POSTGRES_CONTAINER for pg_dump/pg_restore")
-class RestoreDrillTests(IngestFixture, unittest.TestCase):
-    def setUp(self):
+class RestoreDrillFixture:
+    snapshot_tables = SNAPSHOT_TABLES
+
+    def configure_backup(self, admin_dsn):
         container = os.environ["KB_RESTORE_POSTGRES_CONTAINER"]
         self.docker = ["docker", "exec", container]
-        self.admin = self.enterContext(psycopg.connect(self.database_url, autocommit=True, connect_timeout=5))
-        self.assertEqual(self.admin.info.host, "127.0.0.1")
-        self.assertEqual(self.admin.info.port, 55432)
+        self.pg_admin = self.enterContext(psycopg.connect(admin_dsn, autocommit=True, connect_timeout=5))
+        self.assertEqual(self.pg_admin.info.host, "127.0.0.1")
         port = self.command(["docker", "port", container, "5432/tcp"])
-        self.assertIn("127.0.0.1:55432", port.splitlines())
-        self.source_db = "kb_drill_source_" + uuid4().hex
+        self.assertIn(f"127.0.0.1:{self.pg_admin.info.port}", port.splitlines())
         self.restored_db = "kb_drill_target_" + uuid4().hex
-        for name in (self.source_db, self.restored_db):
-            self.admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
-            self.addCleanup(self.admin.execute, sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
-        self.restore_url = make_conninfo(self.database_url, dbname=self.restored_db)
-        self.database_url = make_conninfo(self.database_url, dbname=self.source_db)
-        self.assertTrue(migrate(self.database_url))
-        super().setUp()
-        connection = self.connection(self.system)
-        status, _, saved = self.mutate("POST", f"/api/v1/admin/sources/{connection}/scopes",
-                                      self.scope_spec(kind="DOCUMENT_FOLDER", ids=[SELECTOR]), self.system)
-        self.assertEqual(status, 201, saved)
-        self.scope = saved["data"]["id"]
-        status, _, saved = self.mutate("PUT", f"/api/v1/admin/sources/{connection}/user-links", {
-            "externalUserKey": "reader-restored", "userId": str(self.users["reader"]), "state": "VERIFIED",
-            "verificationRef": "fixture-reader-proof",
-        }, self.system)
-        self.assertEqual(status, 200, saved)
-        self.reader = self.login_as("reader")
-        self.other = self.login_as("other")
-        self.source = RecoverySource()
-        self.adapters = {"DINGTALK": self.source}
+        self.create_database(self.restored_db)
+        self.restore_url = make_conninfo(admin_dsn, dbname=self.restored_db)
+
+    def create_database(self, name):
+        database = sql.Identifier(name)
+        self.pg_admin.execute(sql.SQL("CREATE DATABASE {}").format(database))
+        self.addCleanup(self.pg_admin.execute, sql.SQL("DROP DATABASE {}").format(database))
 
     def command(self, argv):
         run = subprocess.run(argv, text=True, encoding="utf-8", capture_output=True, timeout=45, check=False)
         self.assertEqual(run.returncode, 0, run.stderr)
         return run.stdout
 
-    def clean_database(self):
-        self.db.execute("DELETE FROM public.kb_search_chunk")
-        super().clean_database()
-
     def workers(self, db, storage):
         return (
             OutboxWorker(db, {DISCOVER: lambda conn, task: discover_page(conn, task, self.adapters)}),
             OutboxWorker(db, {ARCHIVE: lambda conn, task: archive_item(conn, task, self.adapters, storage)}),
         )
-
-    def launch(self, start, end):
-        status, _, response = self.mutate("POST", f"/api/v1/admin/scopes/{self.scope}/runs",
-                                         {"kind": "INCREMENTAL", "from": start.isoformat(), "to": end.isoformat()}, self.system)
-        self.assertEqual(status, 202, response)
-        return response["data"]["runId"], response["traceId"]
-
-    def details(self, run, suffix=""):
-        status, _, result = self.request("GET", f"/api/v1/admin/runs/{run}{suffix}", cookies={SESSION_COOKIE: self.system[0]})
-        self.assertEqual(status, 200, result)
-        return result["data"]
 
     def cursor(self, db):
         return db.execute("SELECT cursor FROM public.source_scope WHERE id=%s", (self.scope,)).fetchone()[0]
@@ -153,7 +124,7 @@ class RestoreDrillTests(IngestFixture, unittest.TestCase):
     def download(self, path, actor):
         connection = HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
-            connection.request("GET", path + "/download", headers={"Cookie": f"{SESSION_COOKIE}={actor[0]}"})
+            connection.request("GET", path + "/download", headers={"Cookie": f"{SESSION_COOKIE}={actor}"})
             response = connection.getresponse()
             return response.status, response.read()
         finally:
@@ -170,7 +141,7 @@ class RestoreDrillTests(IngestFixture, unittest.TestCase):
         connection = HTTPConnection("127.0.0.1", self.port, timeout=5)
         with patch.object(storage, "open", side_effect=interrupted_stream), self.assertLogs("app.file_gateway", level="ERROR") as log:
             try:
-                connection.request("GET", path + "/download", headers={"Cookie": f"{SESSION_COOKIE}={self.reader[0]}"})
+                connection.request("GET", path + "/download", headers={"Cookie": f"{SESSION_COOKIE}={self.reader}"})
                 response = connection.getresponse()
                 self.assertEqual(response.status, 200)
                 trace = response.headers["X-Trace-Id"]
@@ -195,17 +166,17 @@ class RestoreDrillTests(IngestFixture, unittest.TestCase):
         rows = self.db.execute("SELECT item_id,version_id FROM public.ingest_item WHERE run_id=%s ORDER BY source_revision_key", (run,)).fetchall()
         item = rows[0][0]
         self.assertEqual(rows[1][0], item)
-        checked, = self.db.execute("SELECT clock_timestamp()-interval '1 second'").fetchone()
-        status, _, response = self.request(
-            "PUT", f"/api/v1/items/{item}/source-acl", cookies={SESSION_COOKIE: self.manager[0]}, csrf=self.manager[1],
-            headers={"If-Match": "0", "Idempotency-Key": "fixture-recovery-release"},
-            payload={"authorizationRef": "recovery-approval", "checkedAt": checked.isoformat(),
-                     "validUntil": (checked + timedelta(seconds=280)).isoformat(), "versions": [
-                         {"versionId": str(version), "grants": [
-                             {"externalUserKey": "reader-restored", "actions": ["VIEW", "PREVIEW", "DOWNLOAD"]},
-                         ]} for _, version in rows]},
-        )
-        self.assertEqual(status, 200, response)
+        checked, = self.db.execute("SELECT clock_timestamp()").fetchone()
+        self.write_restore_acl(item, {
+            "authorizationRef": "recovery-approval",
+            "checkedAt": checked.isoformat(),
+            "validUntil": (checked + timedelta(seconds=280)).isoformat(),
+            "versions": [
+                {"versionId": str(version), "grants": [
+                    {"externalUserKey": "reader-restored", "actions": ["VIEW", "PREVIEW", "DOWNLOAD"]},
+                ]} for _, version in rows
+            ],
+        })
         self.db.execute("UPDATE public.kb_item SET retention_hold=true WHERE id=%s", (item,))
         indexer = OutboxWorker(self.db, {
             "ITEM_VERSION_STORED": index_title,
@@ -218,11 +189,17 @@ class RestoreDrillTests(IngestFixture, unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM public.kb_search_chunk").fetchone(), (2,))
         return item, [(version, content) for (_, version), content in zip(rows, (one, two), strict=True)]
 
+    def table_snapshot(self, db, table):
+        query = sql.SQL("SELECT to_jsonb(rows)::text FROM public.{} AS rows ORDER BY 1")
+        rows = db.execute(query.format(sql.Identifier(table))).fetchall()
+        digest = hashlib.sha256("\n".join(row for (row,) in rows).encode()).hexdigest()
+        return len(rows), digest
+
     def backup_and_restore(self):
-        snapshot = {table: self.db.execute(f"SELECT * FROM public.{table} ORDER BY 1,2").fetchall() for table in SNAPSHOT_TABLES}
+        snapshot = {table: self.table_snapshot(self.db, table) for table in self.snapshot_tables}
         archive_name = f"/tmp/{self.source_db}.dump"
         self.addCleanup(self.command, [*self.docker, "rm", "-f", "--", archive_name])
-        user = self.admin.info.user
+        user = self.pg_admin.info.user
         self.command([*self.docker, "pg_dump", "-U", user, "-d", self.source_db, "-Fc", "--no-owner", "--no-acl", "-f", archive_name])
         listing = self.command([*self.docker, "pg_restore", "--list", archive_name])
         self.assertIn("TABLE DATA public ingest_run", listing)
@@ -239,19 +216,15 @@ class RestoreDrillTests(IngestFixture, unittest.TestCase):
                 storage.objects[key] = Path(tmp, key).read_bytes()
         for table, expected in snapshot.items():
             with self.subTest(table=table):
-                self.assertEqual(db.execute(f"SELECT * FROM public.{table} ORDER BY 1,2").fetchall(), expected)
+                self.assertEqual(self.table_snapshot(db, table), expected)
         return db, storage
 
-    def use_restored_app(self, storage):
-        listener = self.enterContext(socket.socket())
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
-        self.port = listener.getsockname()[1]
-        with patch("app.main.OSSStorage.from_env", return_value=storage):
-            app = create_app(database_url=self.restore_url, dingtalk=DingTalkClient(self.config, send=self.provider.send))
-        self.start_app(app, listener)
+    def check_restored_permissions(self, item, version, original):
+        path = f"/api/v1/items/{item}/versions/{version}"
+        preview, _, _ = self.request_as("GET", path + "/preview", self.other)
+        self.assertEqual(preview, 404)
 
-    def test_restore_preserves_fault_traces_permissions_and_incremental_progress(self):
+    def exercise_restore(self):
         discover, archive = self.workers(self.db, self.storage)
         boundary = DATE + timedelta(days=1)
         end = boundary + timedelta(days=1)
@@ -300,7 +273,7 @@ class RestoreDrillTests(IngestFixture, unittest.TestCase):
         ).fetchone(), (0,))
 
         restored, storage = self.backup_and_restore()
-        self.use_restored_app(storage)
+        self.use_restored_app(restored, storage)
         self.assertEqual(self.details(run), evidence)
         self.assertEqual(self.details(run, "/items")["items"], list(sorted(fault_items.values(), key=lambda item: item["id"])))
         self.assertEqual(verify_objects(restored, storage, uuid4().hex), (2, 2, 0))
@@ -314,14 +287,15 @@ class RestoreDrillTests(IngestFixture, unittest.TestCase):
         storage.objects[object_key] = correct
         self.assertEqual(verify_objects(restored, storage, uuid4().hex), (2, 2, 0))
         gateway_trace = self.check_gateway_interruption(storage, f"/api/v1/items/{item}/versions/{versions[0][0]}")
+        self.check_restored_permissions(item, *versions[0])
         for version, content in versions:
             path = f"/api/v1/items/{item}/versions/{version}"
             self.assertEqual(self.download(path, self.reader), (200, content))
             self.assertEqual(self.download(path, self.other)[0], 404)
-        status, _, details = self.request("GET", f"/api/v1/items/{item}", cookies={SESSION_COOKIE: self.reader[0]})
+        status, _, details = self.request_as("GET", f"/api/v1/items/{item}", self.reader)
         self.assertEqual(status, 200, details)
         self.assertEqual(details["data"]["defaultVersionId"], str(versions[-1][0]))
-        status, _, hits = self.request("POST", "/api/v1/search", cookies={SESSION_COOKIE: self.reader[0]}, payload={"q": "fixture-current-v2"})
+        status, _, hits = self.request_as("POST", "/api/v1/search", self.reader, {"q": "fixture-current-v2"})
         self.assertEqual(status, 200, hits)
         self.assertEqual([hit["versionId"] for hit in hits["data"]["items"]], [str(versions[-1][0])])
 
@@ -339,13 +313,13 @@ class RestoreDrillTests(IngestFixture, unittest.TestCase):
             self.assertEqual(reconcile_pending(restored), (0, 1))
         self.assertIn(f"trace_id={trace} code=UPLOAD_SHA256_MISMATCH affected_items=1", attention.output[0])
         self.source.bad_fingerprint = False
-        status, _, requested = self.mutate("POST", f"/api/v1/admin/runs/{run}/retry", {"itemIds": [failed["id"]]}, self.system)
-        self.assertEqual(status, 202, requested)
+        retry_trace = self.retry_failed(run, failed["id"])
+        self.assertNotEqual(trace, retry_trace)
         self.assertTrue(archive.run_once())
         self.assertEqual((self.details(run)["state"], self.details(run)["counts"]), ("COMPLETED", {"STORED": 3}))
         self.assertEqual(reconcile_pending(restored), (0, 0))
         self.note_audit(restored, trace, failed["id"], "INGEST_ARCHIVE", "FAILED", "UPLOAD_SHA256_MISMATCH")
-        self.note_audit(restored, requested["traceId"], failed["id"], "INGEST_ARCHIVE", "STORED")
+        self.note_audit(restored, retry_trace, failed["id"], "INGEST_ARCHIVE", "STORED")
 
         final = self.source.artifact("next-window", "1", end, b"next incremental window")
         self.source.pages["recovered"] = CapturePage((final,), {"page": "next-window"})
@@ -357,5 +331,78 @@ class RestoreDrillTests(IngestFixture, unittest.TestCase):
         self.assertEqual(self.cursor(restored), {"page": "next-window"})
         self.assertEqual(verify_objects(restored, storage, uuid4().hex), (6, 6, 0))
         self.assertEqual(restored.execute("SELECT count(*) FROM public.kb_version").fetchone(), (6,))
-        print(f"RESTORE_DRILL run_id={run} trace_id={trace} gateway_trace={gateway_trace} "
-              f"fingerprint_check_trace={check_trace} corrected_retry_trace={requested['traceId']}", flush=True)
+        print(f"RESTORE_DRILL run_id={run} trace_id={trace} discovery_event={lease_id} retry_event={retry_id} "
+              f"gateway_trace={gateway_trace} fingerprint_check_trace={check_trace} corrected_retry_trace={retry_trace} "
+              f"tables={len(self.snapshot_tables)} versions=6 verified_objects=6", flush=True)
+
+
+@unittest.skipUnless(os.environ.get("KB_RESTORE_POSTGRES_CONTAINER"), "set KB_RESTORE_POSTGRES_CONTAINER for pg_dump/pg_restore")
+class RestoreDrillTests(RestoreDrillFixture, IngestFixture, unittest.TestCase):
+    def setUp(self):
+        self.configure_backup(self.database_url)
+        self.source_db = "kb_drill_source_" + uuid4().hex
+        self.create_database(self.source_db)
+        self.database_url = make_conninfo(self.database_url, dbname=self.source_db)
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        for migration in load_migrations()[:13]:
+            shutil.copyfile(MIGRATIONS_DIRECTORY / migration.filename, directory / migration.filename)
+        self.assertTrue(migrate(self.database_url, directory))
+        self.legacy_migrations = load_migrations(directory)
+        super().setUp()
+        connection = self.connection(self.system)
+        status, _, saved = self.mutate("POST", f"/api/v1/admin/sources/{connection}/scopes",
+                                      self.scope_spec(kind="DOCUMENT_FOLDER", ids=[SELECTOR]), self.system)
+        self.assertEqual(status, 201, saved)
+        self.scope = saved["data"]["id"]
+        status, _, saved = self.mutate("PUT", f"/api/v1/admin/sources/{connection}/user-links", {
+            "externalUserKey": "reader-restored", "userId": str(self.users["reader"]), "state": "VERIFIED",
+            "verificationRef": "fixture-reader-proof",
+        }, self.system)
+        self.assertEqual(status, 200, saved)
+        self.reader = self.login_as("reader")[0]
+        self.other = self.login_as("other")[0]
+        self.source = RecoverySource()
+        self.adapters = {"DINGTALK": self.source}
+
+    def clean_database(self):
+        self.db.execute("DELETE FROM public.kb_search_chunk")
+        super().clean_database()
+
+    def launch(self, start, end):
+        status, _, response = self.mutate("POST", f"/api/v1/admin/scopes/{self.scope}/runs",
+                                         {"kind": "INCREMENTAL", "from": start.isoformat(), "to": end.isoformat()}, self.system)
+        self.assertEqual(status, 202, response)
+        return response["data"]["runId"], response["traceId"]
+
+    def details(self, run, suffix=""):
+        status, _, result = self.request("GET", f"/api/v1/admin/runs/{run}{suffix}", cookies={SESSION_COOKIE: self.system[0]})
+        self.assertEqual(status, 200, result)
+        return result["data"]
+
+    def use_restored_app(self, db, storage):
+        listener = self.enterContext(socket.socket())
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        self.port = listener.getsockname()[1]
+        with patch("app.main.OSSStorage.from_env", return_value=storage):
+            app = create_app(database_url=self.restore_url, dingtalk=DingTalkClient(self.config, send=self.provider.send))
+        self.start_app(app, listener)
+
+    def write_restore_acl(self, item, payload):
+        status, _, result = self.request(
+            "PUT", f"/api/v1/items/{item}/source-acl", cookies={SESSION_COOKIE: self.manager[0]}, csrf=self.manager[1],
+            headers={"If-Match": "0", "Idempotency-Key": "fixture-recovery-release"}, payload=payload,
+        )
+        self.assertEqual(status, 200, result)
+
+    def request_as(self, method, path, actor, payload=None):
+        return self.request(method, path, cookies={SESSION_COOKIE: actor}, payload=payload)
+
+    def retry_failed(self, run, item):
+        status, _, response = self.mutate("POST", f"/api/v1/admin/runs/{run}/retry", {"itemIds": [item]}, self.system)
+        self.assertEqual(status, 202, response)
+        return response["traceId"]
+
+    def test_restore_preserves_fault_traces_permissions_and_incremental_progress(self):
+        with patch("app.pilot_restore.load_migrations", return_value=self.legacy_migrations):
+            self.exercise_restore()

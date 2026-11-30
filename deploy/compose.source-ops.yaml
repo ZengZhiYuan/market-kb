@@ -1,0 +1,34 @@
+services:
+  source-ops:
+    image: ${KB_IMAGE:?Set an approved knowledge-base image}
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    env_file:
+      - ${KB_OPS_ENV_FILE:?Set the operations environment file}
+    volumes:
+      - type: bind
+        source: ${KB_SOURCE_SCHEDULE_FILE:?Set the approved source schedule manifest}
+        target: /run/source-schedule.json
+        read_only: true
+        bind:
+          create_host_path: false
+    command:
+      - python
+      - -m
+      - app.source_maintenance
+      - watch
+      - /run/source-schedule.json
+      - --interval-seconds
+      - ${KB_SOURCE_POLL_SECONDS:-60}
+      - --backlog-seconds
+      - ${KB_SOURCE_BACKLOG_SECONDS:-1800}
+    logging:
+      driver: local
+      options:
+        max-size: 20m
+        max-file: '5'

@@ -21,12 +21,31 @@ ARCHIVE = "INGEST_ARCHIVE"
 MAX_PAGE_ITEMS = 1000
 MAX_CHECKPOINT_BYTES = 8192
 EXTERNAL_STATES = {"RECALLED", "REMOVED", "REVOKED"}
+FAILED_INCREMENTAL_CHECKPOINTS = """
+    SELECT DISTINCT ON (r.scope_id) r.scope_id,r.id,r.error_code,r.trace_id,r.window_start,r.window_end
+    FROM public.ingest_run r
+    WHERE r.scope_id=ANY(%s::uuid[]) AND r.kind='INCREMENTAL' AND r.state='FAILED'
+      AND r.error_code IS NOT NULL AND r.window_start IS NOT NULL AND r.window_end IS NOT NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM public.ingest_run replay WHERE replay.scope_id=r.scope_id AND replay.kind='INCREMENTAL'
+            AND replay.discovery_finished_at>=coalesce(r.finished_at,r.started_at,'-infinity'::timestamptz)
+            AND replay.cursor_after @> '{"complete":true}'::jsonb
+            AND replay.window_start<=r.window_start AND replay.window_end>=r.window_end
+      )
+    ORDER BY r.scope_id,r.finished_at NULLS LAST,r.id
+"""
 
 
 class Observation(StrEnum):
     CURRENT = "CURRENT"
     OLD = "OLD"
     OTHER_SCOPE = "OTHER_SCOPE"
+
+
+class IncrementalCheckpointPaused(RuntimeError):
+    def __init__(self, run_id: UUID):
+        super().__init__("INGEST_INCREMENTAL_REPLAY_REQUIRED")
+        self.run_id = run_id
 
 
 class RunRequest(ConfigModel):
@@ -59,6 +78,9 @@ def run_record(connection: Connection, identity: UUID) -> Run | None:
 
 
 def validate_window(scope: CaptureScope, spec: RunRequest, trace: str) -> None:
+    if scope.provider in {"DINGTALK_MEETING", "FEISHU_MEETING"} and scope.selector.kind != "MINUTES":
+        raise AuthError(422, "SOURCE_AUTHORIZATION_REQUIRED", "SOURCE_CAPTURE_SELECTOR_UNSUPPORTED", trace,
+                        public_message="当前自动采集需要明确的听记或妙记 ID。已批准导出的产物可走授权导入。")
     if spec.start.utcoffset() is None or spec.end.utcoffset() is None or spec.end < spec.start:
         raise source_invalid(trace, "INGEST_WINDOW_INVALID")
     if spec.start < scope.starts_at or (scope.ends_at is not None and spec.end > scope.ends_at):
@@ -74,11 +96,21 @@ def lock_scope_for_run(connection: Connection, identity: UUID, trace: str) -> Ca
     return load_scope(connection, identity, trace)
 
 
-def begin_run(connection: Connection, scope: CaptureScope, spec: RunRequest, user: UUID | None, trace: str) -> UUID:
+def begin_run(connection: Connection, scope: CaptureScope, spec: RunRequest, user: UUID | None, trace: str,
+              *, allow_checkpoint_replay: bool = True) -> UUID:
     validate_window(scope, spec, trace)
     reconcile_scope(connection, scope.id)
     if connection.execute("SELECT 1 FROM public.ingest_run WHERE scope_id=%s AND state IN ('QUEUED','RUNNING') LIMIT 1", (scope.id,)).fetchone():
         raise AuthError(409, "ITEM_STATE_CONFLICT", "INGEST_SCOPE_ALREADY_RUNNING", trace)
+    if spec.kind == "INCREMENTAL":
+        failed = connection.execute(FAILED_INCREMENTAL_CHECKPOINTS, ([scope.id],)).fetchone()
+        if failed is not None:
+            _, failed_run, _, _, failed_start, failed_end = failed
+            if not allow_checkpoint_replay:
+                raise IncrementalCheckpointPaused(failed_run)
+            if not (spec.start <= failed_start and spec.end >= failed_end):
+                raise AuthError(409, "ITEM_STATE_CONFLICT", "INGEST_INCREMENTAL_REPLAY_REQUIRED", trace,
+                                public_message="该范围有未完成的增量窗口，请先补跑失败的时间范围。")
     checkpoint, = connection.execute("SELECT cursor FROM public.source_scope WHERE id=%s", (scope.id,)).fetchone()
     run, = connection.execute(
         """INSERT INTO public.ingest_run (scope_id,kind,window_start,window_end,cursor_before,requested_by,trace_id,scope_revision,connection_revision)

@@ -9,7 +9,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel, Val
 
 from app.audit import append_audit
 from app.config import require_database_url
-from app.ingest import RunRequest, begin_run, lock_scope_for_run
+from app.ingest import IncrementalCheckpointPaused, RunRequest, begin_run, lock_scope_for_run
 from app.migrate import load_migrations, verify_schema
 from app.web_auth import AuthError
 
@@ -60,7 +60,9 @@ def enqueue_scheduled(connection, settings: Schedule, trace: str) -> tuple[str, 
         end = min(until, start + timedelta(seconds=settings.window_seconds))
         request = RunRequest(kind="INCREMENTAL", **{"from": start, "to": end})
         try:
-            identity = begin_run(connection, scope, request, None, trace)
+            identity = begin_run(connection, scope, request, None, trace, allow_checkpoint_replay=False)
+        except IncrementalCheckpointPaused as paused:
+            return "CHECKPOINT_FAILED", paused.run_id
         except AuthError as error:
             if error.reason == "INGEST_SCOPE_ALREADY_RUNNING":
                 return "RUNNING", None
@@ -71,35 +73,51 @@ def enqueue_scheduled(connection, settings: Schedule, trace: str) -> tuple[str, 
         return "QUEUED", identity
 
 
+def load_manifest(path: Path) -> list[Schedule]:
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(262145)
+        if len(raw) > 262144:
+            raise ScheduleError("INGEST_SCHEDULE_MANIFEST_TOO_LARGE")
+        settings = ScheduleManifest.model_validate_json(raw).root
+    except (OSError, ValidationError):
+        raise ScheduleError("INGEST_SCHEDULE_MANIFEST_INVALID") from None
+    if len({entry.scope_id for entry in settings}) != len(settings):
+        raise ScheduleError("INGEST_SCHEDULE_DUPLICATE_SCOPE")
+    return settings
+
+
+def enqueue_manifest(connection, settings: list[Schedule], *, monitor: bool = False) -> int:
+    errors = 0
+    for entry in settings:
+        trace = uuid4().hex
+        try:
+            state, run = enqueue_scheduled(connection, entry, trace)
+        except (ScheduleError, AuthError, psycopg.Error) as error:
+            code = error.reason if isinstance(error, AuthError) else str(error) if isinstance(error, ScheduleError) else error.sqlstate
+            if monitor and code == "SOURCE_SCOPE_AUTHORIZATION_INACTIVE":
+                LOGGER.info("ingest_schedule_inactive scope_id=%s trace_id=%s code=%s", entry.scope_id, trace, code)
+            else:
+                LOGGER.error("ingest_schedule_failed scope_id=%s trace_id=%s code=%s", entry.scope_id, trace, code)
+                errors += 1
+        else:
+            LOGGER.info("ingest_schedule state=%s scope_id=%s run_id=%s trace_id=%s", state, entry.scope_id, run, trace)
+    return errors
+
+
 def main():
     parser = argparse.ArgumentParser(description="Enqueue incremental runs for an explicit pilot scope manifest.")
     parser.add_argument("manifest", type=Path)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
-        with args.manifest.open("rb") as stream:
-            raw = stream.read(262145)
-        if len(raw) > 262144:
-            raise ScheduleError("INGEST_SCHEDULE_MANIFEST_TOO_LARGE")
-        manifest = ScheduleManifest.model_validate_json(raw).root
-        if len({settings.scope_id for settings in manifest}) != len(manifest):
-            raise ScheduleError("INGEST_SCHEDULE_DUPLICATE_SCOPE")
-    except (OSError, ValidationError, ScheduleError) as error:
-        LOGGER.error("ingest_schedule_manifest_failed code=%s", str(error) if isinstance(error, ScheduleError) else "INGEST_SCHEDULE_MANIFEST_INVALID")
+        manifest = load_manifest(args.manifest)
+    except ScheduleError as error:
+        LOGGER.error("ingest_schedule_manifest_failed code=%s", error)
         raise SystemExit(1) from None
-    errors = 0
     with psycopg.connect(require_database_url(), autocommit=True, connect_timeout=5) as connection:
         verify_schema(connection, load_migrations())
-        for settings in manifest:
-            trace = uuid4().hex
-            try:
-                state, run = enqueue_scheduled(connection, settings, trace)
-            except (ScheduleError, AuthError, psycopg.Error) as error:
-                code = error.reason if isinstance(error, AuthError) else str(error) if isinstance(error, ScheduleError) else error.sqlstate
-                LOGGER.error("ingest_schedule_failed scope_id=%s trace_id=%s code=%s", settings.scope_id, trace, code)
-                errors += 1
-            else:
-                LOGGER.info("ingest_schedule state=%s scope_id=%s run_id=%s trace_id=%s", state, settings.scope_id, run, trace)
+        errors = enqueue_manifest(connection, manifest)
     if errors:
         raise SystemExit(1)
 

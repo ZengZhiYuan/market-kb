@@ -54,9 +54,10 @@ def retry_artifacts(connection: Connection, run: Run, scope: CaptureScope, spec:
     return {"runId": str(run.id), "state": "RUNNING", "queued": len(rows)}
 
 
-def reconcile_pending(connection: Connection) -> tuple[int, int]:
+def reconcile_active_runs(connection: Connection, scope_ids: list[UUID] | None = None) -> int:
     scopes = [scope for (scope,) in connection.execute(
-        "SELECT DISTINCT scope_id FROM public.ingest_run WHERE state IN ('RUNNING','QUEUED') ORDER BY scope_id",
+        """SELECT DISTINCT scope_id FROM public.ingest_run WHERE state IN ('RUNNING','QUEUED')
+           AND (%s::uuid[] IS NULL OR scope_id=ANY(%s::uuid[])) ORDER BY scope_id""", (scope_ids, scope_ids),
     ).fetchall()]
     updated = 0
     for scope in scopes:
@@ -64,6 +65,11 @@ def reconcile_pending(connection: Connection) -> tuple[int, int]:
             locked = connection.execute("SELECT id FROM public.source_scope WHERE id=%s FOR NO KEY UPDATE SKIP LOCKED", (scope,)).fetchone()
             if locked is not None:
                 updated += reconcile_scope(connection, scope)
+    return updated
+
+
+def reconcile_pending(connection: Connection) -> tuple[int, int]:
+    updated = reconcile_active_runs(connection)
     alerts = connection.execute(
         """SELECT r.id,r.trace_id,r.error_code,coalesce(a.error_code,'INGEST_ARTIFACTS_NEED_ATTENTION'),count(a.id)
            FROM public.ingest_run r LEFT JOIN public.ingest_item a ON a.run_id=r.id AND a.state<>'STORED'

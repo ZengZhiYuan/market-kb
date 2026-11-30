@@ -41,8 +41,14 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
         return
 
     corp = task.payload["corpId"]
+    if corp is not None and connection.execute("SELECT to_regclass('public.kb_user') IS NOT NULL").fetchone()[0]:
+        record_failure(connection, upload, task, "UPLOAD_LEGACY_IDENTITY_REVOKED")
+        return
     try:
         imported = authorize_target(ItemAccess(connection, corp, upload.user_id, task.trace_id), upload)
+        if imported is not None and imported.locator is not None and imported.kind.startswith("MEETING_"):
+            scope = load_scope(connection, imported.scope_id, task.trace_id)
+            reconstructed_export(imported.locator, scope, task.trace_id)
         final_key = f"final/uploads/{upload.id}/{upload.sha256}" if imported is None or imported.locator is None else (
             f"final/ingest/{imported.connection_id}/{imported.source_id}/{upload.sha256}"
         )
@@ -72,7 +78,8 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
         record_failure(connection, upload, task, error.code if error.status == 409 else error.reason)
         return
 
-    connection.execute("SELECT id FROM public.org_user WHERE id = %s FOR SHARE", (upload.user_id,)).fetchone()
+    actor_table = "kb_user" if corp is None else "org_user"
+    connection.execute(f"SELECT id FROM public.{actor_table} WHERE id = %s FOR SHARE", (upload.user_id,)).fetchone()
     if imported is not None:
         connection.execute("SELECT id FROM public.source_connection WHERE id=%s FOR SHARE", (imported.connection_id,)).fetchone()
         connection.execute("SELECT id FROM public.source_scope WHERE id=%s FOR SHARE", (imported.scope_id,)).fetchone()
@@ -147,7 +154,7 @@ def finish_export_upload(connection: Connection, task: OutboxTask, upload: Uploa
     run = run_record(connection, imported.run_id)
     try:
         scope = load_scope(connection, imported.scope_id, task.trace_id)
-        entry = reconstructed_export(imported.locator)
+        entry = reconstructed_export(imported.locator, scope, task.trace_id)
         capture = CaptureItem(upload.import_id, imported.source_id, imported.key, imported.revision, imported.kind,
                               imported.locator, imported.state)
         validate_entry(entry, scope, capture, run)

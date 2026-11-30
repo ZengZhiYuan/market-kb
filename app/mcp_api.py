@@ -14,7 +14,7 @@ from app.catalog import folder_in_space, require_folder_creation
 from app.dingtalk import DingTalkClient
 from app.item_access import ItemAccess
 from app.search import SearchKind, SearchRequest, citation_path, excerpt, search
-from app.web_auth import PRIVATE_HEADERS, AuthError, auth_connection, require_oauth
+from app.web_auth import PRIVATE_HEADERS, AuthError, auth_connection
 from app.workbuddy_auth import MCP_PATH, OAuthFailure, WorkBuddyConfig, read_agent_actor, required
 
 
@@ -163,10 +163,11 @@ def reject_json_constant(value: str):
     raise ValueError("Invalid JSON constant")
 
 
-def dispatch(request: Request, body: bytes | None, database_url: str, oauth, configured):
+def dispatch(request: Request, body: bytes | None, database_url: str, oauth: DingTalkClient | None,
+             configured: WorkBuddyConfig | None):
     trace = uuid4().hex
     config = required(configured, trace)
-    corp = require_oauth(oauth, trace).config.corp_id
+    corp = oauth.config.corp_id if oauth is not None else None
     origin = request.headers.getlist("Origin")
     callback = urlsplit(config.redirect_uri)
     trusted_origins = {config.issuer, f"{callback.scheme}://{callback.netloc}"}

@@ -78,9 +78,15 @@ class CallbackAccessLogFilter(logging.Filter):
         args = record.args
         if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
             path = args[2].split("?", 1)[0]
-            if "/auth/dingtalk/" in path or "/oauth/" in path:
+            if "/auth/dingtalk/" in path or "/oauth/" in path or path == f"{KB_WEB_PATH}/login":
                 record.args = (args[0], args[1], path, args[3], args[4])
         return True
+
+
+def protect_auth_access_logs() -> None:
+    access_log = logging.getLogger("uvicorn.access")
+    if not any(isinstance(existing, CallbackAccessLogFilter) for existing in access_log.filters):
+        access_log.addFilter(CallbackAccessLogFilter())
 
 
 def auth_error_response(request: Request, error: AuthError) -> JSONResponse:
@@ -355,9 +361,7 @@ def begin_dingtalk(request: Request, database_url: str, oauth: DingTalkClient | 
 
 
 def register_web_auth(app: FastAPI, database_url: str, oauth: DingTalkClient | None) -> None:
-    access_log = logging.getLogger("uvicorn.access")
-    if not any(isinstance(existing, CallbackAccessLogFilter) for existing in access_log.filters):
-        access_log.addFilter(CallbackAccessLogFilter())
+    protect_auth_access_logs()
     app.add_exception_handler(AuthError, auth_error_response)
     router = APIRouter()
 

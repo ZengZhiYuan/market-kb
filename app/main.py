@@ -6,11 +6,16 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from app.catalog import register_catalog
+from app.catalog_mutations import register_catalog_mutations
 from app.config import require_database_url
-from app.dingtalk import DingTalkClient, DingTalkConfig
+from app.dingtalk import DingTalkClient
 from app.file_gateway import register_file_gateway
 from app.ingest_routes import register_ingest
 from app.item_lifecycle import register_item_lifecycle
+from app.local_accounts import register_local_accounts
+from app.local_auth import register_local_auth
+from app.local_source_links import register_local_source_links
+from app.local_spaces import register_local_spaces
 from app.mcp_api import register_mcp
 from app.migrate import MigrationError, load_migrations, verify_schema
 from app.object_storage import OSSStorage, ObjectStore
@@ -37,29 +42,34 @@ def create_app(
 ) -> FastAPI:
     if database_url is None:
         database_url = require_database_url()
-    if dingtalk is None:
-        config = DingTalkConfig.from_env()
-        if config is not None:
-            dingtalk = DingTalkClient(config)
     migrations = load_migrations()
     app = FastAPI(title="宋城企业知识库", docs_url=None, redoc_url=None, openapi_url=None)
-    register_web_auth(app, database_url, dingtalk)
-    register_space_access(app, database_url, dingtalk)
-    register_policy_routes(app, database_url, dingtalk)
-    register_catalog(app, database_url, dingtalk)
     objects = storage if storage is not None else OSSStorage.from_env()
-    register_uploads(app, database_url, dingtalk, objects)
-    register_file_gateway(app, database_url, dingtalk, objects)
-    register_item_lifecycle(app, database_url, dingtalk)
-    register_publications(app, database_url, dingtalk)
-    register_search(app, database_url, dingtalk)
+    if dingtalk is None:
+        register_local_auth(app, database_url)
+        register_local_accounts(app, database_url)
+        register_local_source_links(app, database_url)
+        register_local_spaces(app, database_url)
+    else:
+        # An explicitly injected adapter exercises the legacy 0013 fixtures.
+        migrations = migrations[:13]
+        register_web_auth(app, database_url, dingtalk)
+        register_space_access(app, database_url, dingtalk)
     register_source_scopes(app, database_url, dingtalk)
     register_ingest(app, database_url, dingtalk)
-    register_source_acl(app, database_url, dingtalk)
-    register_web(app)
     connector = workbuddy if workbuddy is not None else WorkBuddyConfig.from_env()
     register_workbuddy_auth(app, database_url, dingtalk, connector)
     register_mcp(app, database_url, dingtalk, connector)
+    register_policy_routes(app, database_url, dingtalk)
+    register_source_acl(app, database_url, dingtalk)
+    register_catalog(app, database_url, dingtalk)
+    register_catalog_mutations(app, database_url, dingtalk)
+    register_uploads(app, database_url, dingtalk, objects)
+    register_item_lifecycle(app, database_url, dingtalk)
+    register_publications(app, database_url, dingtalk)
+    register_file_gateway(app, database_url, dingtalk, objects)
+    register_search(app, database_url, dingtalk)
+    register_web(app, local_identity=dingtalk is None)
 
     @app.get("/healthz")
     def health() -> JSONResponse:

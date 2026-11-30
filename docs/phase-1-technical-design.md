@@ -1,13 +1,14 @@
 # 宋城企业知识库一期技术方案
 
-**状态** 登录、人员身份与权限待宋城后端接口联调  
-**更新日期** 2026-11-28
+**状态** 自建 Web、资料授权及 WorkBuddy OAuth／MCP 读取已本地验证。宋城试点、六路真实租户、WorkBuddy 企业连接器和私有 OSS 待联调。
+
+**更新日期** 2026-11-30
 
 ## 1. 一期交付范围
 
-一期以**各景区按钉钉身份和资料权限查用**为首要验收目标。钉钉、企业微信、飞书的聊天和文档，以及钉钉会议、腾讯会议、飞书会议的会议原件和纪要，都按宋城确认的授权清单归档。原件指源平台可提供并允许转存的录音、录像及会议附件。云文档保存源平台支持的导出快照，登记源格式、导出格式和修订标识。
+一期以**员工使用知识库自建账号登录，按景区和资料授权查用**为首要验收目标。钉钉、企业微信、飞书的聊天和文档，以及钉钉会议、腾讯会议、飞书会议的会议原件和纪要，都按宋城确认的授权清单归档。原件指源平台可提供并允许转存的录音、录像及会议附件。云文档保存源平台支持的导出快照，登记源格式、导出格式和修订标识。
 
-采用宋城管理的 **PostgreSQL、私有 OSS、知识库服务和后台任务进程**。宋城后端提供登录、当前员工身份和权限接口，知识库服务在 Web 和 Agent 请求中执行这些权限及知识库业务规则。首个 Agent 宿主按 WorkBuddy Enterprise 设计，以企业自建连接器和逐用户授权可用为前提。插件提供检索、问答引用和资料操作入口，Web 承接文件夹、上传下载、预览、历史版本和管理员操作。 [WorkBuddy Enterprise 连接器](https://cloud.tencent.com/document/product/1831/134453)
+采用宋城管理的 **PostgreSQL、私有 OSS、知识库服务和后台任务进程**。知识库负责本地开户、登录、会话、外部账号绑定和景区角色配置。宋城组织管理员确认试点名单、岗位变更和停用指令，各平台管理员提供采集及资料授权。首个 Agent 宿主按 WorkBuddy Enterprise 设计，以企业自建连接器和逐用户授权可用为前提。插件提供检索、问答引用和资料操作入口，Web 承接文件夹、上传下载、预览、历史版本和管理员操作。 [WorkBuddy Enterprise 连接器](https://cloud.tencent.com/document/product/1831/134453)
 
 首批试点用两个景区和一个集团共享空间。授权清单要明确源组织、群或目录、会议范围、历史起止时间、资料负责人、可转存产物和员工可见范围。宋城各租户的接口权益、历史窗口、纪要获取路径和宿主部署能力，用真实账号和授权样本确认。
 
@@ -16,29 +17,31 @@ flowchart LR
   S["六路授权来源"] --> W["采集与处理任务"]
   W --> D["PostgreSQL"]
   W --> O["私有 OSS"]
-  A["宋城后端登录、人员和权限接口"] --> K["知识库服务"]
+  A["知识库账号、平台身份映射和空间授权"] --> K["知识库服务"]
   D --> K
   O --> K
   K --> P["WorkBuddy 插件"]
   K --> B["知识库 Web"]
 ```
 
-## 2. 宋城身份与权限接口
+## 2. 自建身份与权限
 
-### 2.1 绑定关系
+### 2.1 职责与授权依据
 
-1. 宋城后端提供登录态校验、当前员工身份和权限接口，均为**待宋城后端接口联调**。知识库按接口返回的稳定员工标识关联资料、审计和来源身份。员工标识的作用范围由宋城确认。
-2. 知识库在目录、搜索、预览下载、历史版本和 Agent 请求中执行宋城返回的授权，并校验资料状态、祖先目录、具体版本、来源撤权与发布条件。权限粒度以联调契约为准，需明确客户端、景区、资料和操作范围各由哪一方判定。
-3. WorkBuddy 的逐用户授权需要关联到同一宋城员工。知识库侧负责 MCP 逐请求核权。接入方式、会话失效和权限变更如何传递待双方确认。
-4. 来源账号用 `(connection_id, external_user_key)` 关联已核验的员工身份。采集使用各来源独立授权的连接凭据，员工查用按宋城身份和实际授权判定。
+| 环节 | 一期做法 | 权威依据 |
+|---|---|---|
+| 自建登录 | 管理员按批准名单开户或停用。员工凭一次性激活凭据设置密码，之后用本地账号登录。Web 和 WorkBuddy OAuth 使用同一个不可变 `user_id`。 | 知识库 `kb_user` 与会话。宋城组织管理员确认名单、调岗、离职和停用。 |
+| 跨平台账号绑定 | 管理员根据获准名单核验外部 ID。一个本地用户可绑定多个连接，同一连接内的外部身份同一时间只归属一人。用户可在没有任何来源绑定时登录和查用获准的手工资料。 | `source_user_link`。`connection_id` 指向已登记的平台及租户，`external_user_key` 为该连接所用标识。协作与会议的 ID 按各连接分别核验，同名或同手机号仅供人工核对。 |
+| 景区权限 | 一期由管理员把 A 景区、B 景区和集团共享空间的角色直接授予本地用户。兼岗分别配置，调岗按一笔配置变更收回旧空间并授予新空间。 | 知识库 `kb_space_role`。集团空间单独授权。`SYSTEM_ADMIN` 可配置账号、绑定和采集，无景区角色时读取请求被拒绝。 |
+| 来源授权 | 六路连接器使用已有的企业应用授权或平台支持的明确委托，在批准范围内采集。查用时核对当前来源范围、资料或版本的授权及人员映射。 | 应用凭据引用、`source_scope` 和逐资料版本 ACL。来源权限暂缺时先按已获准的范围归档，资料保留 `PENDING`，补齐核验后开放。 |
 
-仓库已有钉钉 OAuth、通讯录快照和景区绑定，可用于本地夹具回归。本次提供的通讯录选人和开户资料描述宋城管理中台流程。线上登录入口、员工字段、权限来源及撤权机制以双方确认的接口为准。
+一期使用宋城确认的名册与变更单人工维护，登录和请求判权在知识库内完成。宋城人员接口可作为后续的人员变更输入。仓库现有钉钉登录、通讯录快照和部门角色绑定是旧实现及回归基线。切换后钉钉继续承担来源归档，试点登录与判权使用本节定义的本地主体。
 
 ### 2.2 权限矩阵
 
 每个空间配置 `VIEWER`、`EDITOR`、`SPACE_ADMIN`。集团管理员对需要管理的集团或景区空间分别获授 `SPACE_ADMIN`。`SYSTEM_ADMIN` 是系统配置权限，可以叠加空间角色。矩阵中的「按资料」要求命中第 2.3 节的访问规则。
 
-下表用于验收应用行为。宋城接口如何表达 A、B 景区、集团共享、兼岗、编辑和管理员的权限待联调，现有角色名可作为样本对照。仅有系统配置权的账号须按实际景区及资料权限读取。
+下表用于验收应用行为。角色按本地用户与空间的授权记录计算。A、B、集团和兼岗的实测分配以宋城确认的名单为准。
 
 | 操作 | 无目标空间授权 | VIEWER | EDITOR | SPACE_ADMIN | 仅 SYSTEM_ADMIN |
 |---|---|---|---|---|---|
@@ -50,45 +53,46 @@ flowchart LR
 | 为手工文档追加版本 | 拒绝 | 拒绝 | 资料和目录允许人工写入 | 资料和目录允许人工写入 | 拒绝 |
 | 设置发布权限、管理员导入 | 拒绝 | 拒绝 | 拒绝 | 仅管理空间，校验资料授权依据 | 拒绝 |
 | 下架、恢复、查看空间审计 | 拒绝 | 拒绝 | 拒绝 | 仅管理空间，敏感字段按资料权限返回 | 拒绝 |
-| 管理连接、采集任务和组织映射 | 拒绝 | 拒绝 | 拒绝 | 查看本空间采集结果 | 可配置及调度，按最小字段查看状态 |
+| 管理账号、景区授权、外部身份、连接和采集任务 | 拒绝 | 拒绝 | 拒绝 | 查看本空间采集结果 | 可配置及调度，按最小字段查看状态 |
 
 ### 2.3 访问判定
 
-- 通用条件为**员工状态有效、组织数据在有效期内、空间角色允许操作、目标与目录路径的授权通过**。组织快照过期、来源授权过期或判权服务异常时，受影响的请求显式失败。空间角色取绑定中的最高权限，资料权限继续约束该角色。
-- 资料策略为 `INHERIT`、`SOURCE` 或 `PUBLISHED`。`INHERIT` 沿用祖先目录和空间权限。`SOURCE` 还要求有效的来源授权快照，用户命中经核验的来源人员授权。`PUBLISHED` 依据可核对的发布授权，按指定钉钉员工、部门或角色开放。受限祖先目录需要通过 `VIEW` 和所请求的读操作授权，写入需要目标可见且目录允许人工写入。
+- 通用条件为**账号有效、会话有效、空间角色允许操作、目标及目录路径授权通过**。请求读取本地当前状态，来源授权过期或判权服务异常时受影响的请求显式失败。账号停用与凭据重置撤销 Web 会话、MCP 访问和刷新凭据及未使用授权码，重新启用后重新登录和授权。调岗只调整受影响的空间角色，旧会话在下一次请求按当前授权处理。
+- 资料策略为 `INHERIT`、`SOURCE` 或 `PUBLISHED`。`INHERIT` 沿用祖先目录和空间权限。`SOURCE` 还要求有效的来源授权快照，用户命中该连接上已核验的来源人员及相应版本、动作。`PUBLISHED` 依据批准的发布范围按本地用户开放，并校验原件和来源状态。受限祖先目录需要通过 `VIEW` 和所请求的读操作授权，写入需要目标可见且目录允许人工写入。
 - `PREVIEW`、`DOWNLOAD` 都以 `VIEW` 为前提。`AGENT_READ` 还要求 `PREVIEW` 及资料级 Agent 使用许可。搜索标题要求 `VIEW`，正文参与匹配、排序及摘录要求 `PREVIEW`。Agent 检索只在具备 `AGENT_READ` 的范围执行。版本、预览文件和下载流沿用资源权限，历史版本按具体版本授权判断。
 - 发布授权必须记录允许的受众、操作及版本范围。授权限定版本时，新版本先归档，获准后才标记发布并更新当前版本指针。员工的默认打开版本取其获准查看的最新已发布版本。景区资料获准发布到集团时，在目标集团目录建立发布件，保留原来源对象与获准版本关联，可复用已核验的文件对象。播放文件和预览文件沿用所属版本的访问范围。
 - 原始资料先以 `PENDING` 归档，确认员工可见范围后转 `ACTIVE`。员工离职、空间解绑、来源成员撤权、范围撤销或管理员下架生效后，后端在下一次访问拒绝对应操作。批量搜索与索引的候选结果同样查当前状态。来源范围被撤销时，关联发布件也暂停，按保留的转存和发布授权依据复核。
 - 管理权限和阅读权限分别判定。有管理权限的人员可按资源 ID 处置其空间内的受限文件。此时管理列表仅返回 ID、类型、日期、同步和归档状态。文件名、内容、原链接和访问对象名单继续按各自读权限返回。
 
-共用资料判权在请求事务内核对有效组织、空间、目录路径和指定版本。授权动作与版本都在取正文、文件对象和预览产物前检查。集团发布件依照目标空间与获准版本读权限开放，同时校验原版、原空间、消息状态和来源范围。读取者在相关连接上的来源身份已撤销时，其关联发布件也暂停访问。
+共用资料判权在请求事务内核对本地用户状态、空间、目录路径和指定版本。授权动作与版本都在取正文、文件对象和预览产物前检查，续传的新 Range 请求重复执行。集团发布件依照目标空间与获准版本读权限开放，同时校验原版、原空间、消息状态和来源范围。读取者在相关连接上的来源身份已撤销时，其关联发布件也暂停访问。来源临时链接到期后，获准用户可以继续从知识库读取已归档副本，判定使用资料当前授权。
 
 ## 3. PostgreSQL 表结构
 
 除标注 `?` 的列外，字段必填。实体主键 `id` 为系统生成的 `uuid`，所有时间字段为 `timestamptz`，绝对时间按 UTC 保存。状态字段使用 `text` 和 `CHECK` 约束，来源扩展字段使用 `jsonb`。以下字段字典和约束按 PostgreSQL 16+ 评审。 [PostgreSQL 约束文档](https://www.postgresql.org/docs/current/ddl-constraints.html)
 
-### 3.1 组织与授权
+### 3.1 自建账号、会话与空间授权变更
 
-下表保留当前迁移和本地夹具使用的组织、会话及绑定结构。生产接入待接口契约确认后确定员工映射、权限读取方式以及需要保存的字段。
+本节描述分批新增和调整的结构。`0014_local_identity.sql` 完成账号、会话及空间授权迁移。`0015_catalog_identity_refs.sql` 切换目录、版本、资料授权、上传、幂等和审计的用户引用。`0016_source_identity_refs.sql` 切换来源映射和采集的用户引用。
 
-| 表 | 字段 | 主键、外键和索引 |
+| 表及变更 | 字段或引用 | 约束与索引 |
 |---|---|---|
-| `org_sync_state` | `corp_id text`、`status text`、`revision bigint`、`cursor jsonb?`、`last_success_at timestamptz?`、`last_full_at timestamptz?`、`error_code text?` | PK `corp_id`。状态 `INITIALIZING` ／ `READY` ／ `ERROR`。游标存上次成功目录的指纹。账号可用性使用已提交快照、时效和用户状态判断。 |
-| `org_user` | `id`、`corp_id text`、`ding_user_id text`、`display_name text`、`status text`、`updated_at timestamptz` | UQ `(corp_id, ding_user_id)` 和 `(corp_id, id)`。FK `corp_id → org_sync_state`。状态 `ACTIVE` ／ `DISABLED`。 |
-| `org_unit` | `id`、`corp_id text`、`kind text`、`ding_unit_id text`、`parent_id uuid?`、`name text`、`active boolean`、`updated_at timestamptz` | UQ `(corp_id, kind, ding_unit_id)` 和 `(corp_id, id)`。FK `corp_id → org_sync_state`。`kind = DEPARTMENT / ROLE`。父节点用同组织复合外键约束，服务校验其为部门。索引 `(corp_id, parent_id)`。 |
-| `org_membership` | `corp_id text`、`unit_id uuid`、`user_id uuid`、`updated_at timestamptz`、`role_scope_department_ids text[]` | PK `(unit_id, user_id)`。用带 `corp_id` 的复合外键保证同组织。反查索引 `(user_id, unit_id)`。数组保留角色成员在钉钉配置的管理部门 ID，默认空数组。 |
-| `kb_space` | `id`、`code text`、`name text`、`kind text`、`active boolean`、`created_at timestamptz` | UQ `code`。`kind = PARK / GROUP`。 |
-| `kb_space_role` | `id`、`space_id uuid`、`user_id uuid?`、`unit_id uuid?`、`include_descendants boolean`、`role text`、`granted_by uuid?`、`created_at timestamptz` | FK 到空间、用户、组织单元。用户与单元二选一。`(space_id, user_id, unit_id, role)` 按空值相等去重。分别索引用户、单元及空间。 |
-| `kb_system_admin` | `user_id uuid`、`granted_by uuid?`、`created_at timestamptz` | `user_id` 为 PK 及员工 FK。首个管理员通过受控发布配置登记。 |
-| `auth_request` | `id`、`kind text`、`digest text`、`client_id text`、`redirect_uri text`、`user_id uuid?`、`pkce_challenge text?`、`context jsonb`、`expires_at timestamptz`、`consumed_at timestamptz?` | UQ `digest`，索引 `expires_at`。`kind = DINGTALK_STATE / OAUTH_CODE`。通过单次事务消费。 |
-| `auth_session` | `id`、`user_id uuid`、`client_id text`、`client_kind text`、`credential_digest text`、`scopes text[]`、`expires_at timestamptz`、`refresh_digest text?`、`refresh_expires_at timestamptz?`、`revoked_at timestamptz?`、`created_at timestamptz` | FK 到员工，凭据摘要唯一，索引 `(user_id, expires_at)`。`client_kind = WEB / MCP`。刷新时原子轮换凭据。 |
+| 新增 `kb_user` | `id`、`login_name text?`、`login_name_key text?`、`display_name text`、`password_hash text?`、`status text`、`revision bigint`、`created_at`、`updated_at` | `id` 是应用 `user_id`。归一化用户名唯一。状态 `PENDING` ／ `ACTIVE` ／ `DISABLED`，`ACTIVE` 需要用户名与密码哈希。仅保留了历史引用的停用主体可没有用户名。密码存带盐 Argon2id 哈希，停用或改名后保留主体 ID 与历史审计。 |
+| 新增 `auth_enrollment` | `id`、`user_id uuid`、`kind text`、`token_digest text`、`expires_at`、`consumed_at?`、`revoked_at?`、`issued_by uuid`、`created_at` | 类型 `ACTIVATE` ／ `RESET`。`user_id`、`issued_by` 指向 `kb_user`，凭据摘要唯一，按用户索引。重发撤销旧凭据，消费时原子核对用途、状态和期限。 |
+| `0017` 新增 `auth_attempt_bucket` | `key_digest text`、`attempts integer`、`expires_at` | 桶键摘要为 PK，按到期时间索引。登录按规范化账号及客户端地址限流，激活和重置完成按客户端地址限流。 |
+| 调整 `auth_session`、`auth_request` | `user_id` 外键改指 `kb_user`，新增 `identity_source`。保留客户端标识、会话及刷新凭据摘要、到期和撤销时间。 | 迁移撤销 `DINGTALK` 会话并消费旧请求。新签发显式写 `LOCAL`，请求种类限 `OAUTH_CODE` 和 `MCP_LOGIN`。签发、换码与续期在事务内核对账号状态，停用和凭据重置与撤销同事务提交。 |
+| 调整 `kb_space_role`、`kb_system_admin` | 用户及授予人外键改指 `kb_user`，新增 `revoked_at`。保留 `kb_space`，空间类型继续为 `PARK` ／ `GROUP`。 | 读取有效授权时要求 `revoked_at IS NULL`。每个用户在同一空间最多一条有效角色。旧授权均标记撤销，保留 ID 与部门继承信息用于核对。首个管理员经受控部署命令创建。 |
+| 调整 `kb_item_grant`、`source_user_link` | `kb_item_grant.user_id`、`source_user_link.user_id` 和 `verified_by` 改指 `kb_user`。来源身份继续使用原映射 ID，并登记撤销时间及核验依据。 | 新授权选本地用户或来源身份。保留资料、版本、动作与来源连接归属约束。身份改绑先撤销，清除旧 ACL 并等待重新核验。 |
+| 调整其余业务与审计外键 | `kb_item.created_by`、`kb_version.created_by`、`upload_session.user_id`、`api_idempotency.user_id`、`ingest_run.requested_by`、`audit_event.actor_user_id` 改指 `kb_user`。 | 保留用户 UUID、历史操作和文件引用。工作进程及系统原有空操作者语义沿用。 |
+| 保留旧组织表 | `org_sync_state`、`org_user`、`org_unit`、`org_membership` 用于历史核对和旧基线回归。 | 试点切换后停用组织同步写入。旧部门、角色及其下级继承按批准清单转为本地个人授权。 |
+
+`0014` 逐条保留旧目录主体的原 UUID，并初始停用。人工确认后使用原 UUID 开户和重授角色。`0015` 保留原业务记录和授权依据，将仍在生效且依赖旧部门或角色授权的资料设为 `PENDING`，子项继续按祖先路径拒绝查用。每个暂停的条目记录 `ITEM_POLICY_MIGRATION_REVIEW_REQUIRED`。存在缺少本地用户的历史引用时，外键校验中止整次迁移。试点切换前检查外键、条目与审计计数、授权差集和资料指纹，演练恢复后再开放新入口。试点回滚使用已验证的兼容候选版或切换前恢复点，并核对切换后产生的业务记录及撤权，避免旧凭据或旧授权复活。
 
 ### 3.2 目录、资料、正文和文件
 
 | 表 | 字段 | 主键、外键和索引 |
 |---|---|---|
 | `kb_item` | `id`、`space_id uuid`、`parent_id uuid?`、`kind text`、`title text`、`name_key text`、`state text`、`access_mode text`、`policy_evidence_ref text?`、`policy_checked_at timestamptz?`、`policy_valid_until timestamptz?`、`agent_allowed boolean`、`allow_manual_write boolean`、`current_version_id uuid?`、`source_object_id uuid?`、`meeting_id uuid?`、`message_source_object_id uuid?`、`revision bigint`、`created_by uuid?`、`created_at timestamptz`、`updated_at timestamptz`、`trashed_at timestamptz?`、`retain_until timestamptz?`、`retention_hold boolean` | UQ `(space_id, id)` 和非空 `(space_id, source_object_id)`。索引 `(space_id, parent_id, state, name_key, id)`。空间、来源、会议及消息均使用外键。`message_source_object_id → kb_message.source_object_id` 关联附件所属消息。 |
-| `kb_item_grant` | `id`、`item_id uuid`、`user_id uuid?`、`unit_id uuid?`、`source_user_link_id uuid?`、`include_descendants boolean`、`action text`、`version_id uuid?`、`created_at timestamptz` | 三类授权对象恰选其一，三类主体列均关联实体。`action = VIEW / PREVIEW / DOWNLOAD / AGENT_READ`。版本为空表示授权覆盖该资料的版本集合。索引 `(item_id, action, version_id)`，同一资源、操作、版本和授权对象按空值相等去重。 |
+| `kb_item_grant` | `id`、`item_id uuid`、`user_id uuid?`、`unit_id uuid?`、`source_user_link_id uuid?`、`include_descendants boolean`、`action text`、`version_id uuid?`、`created_at timestamptz` | 主体恰选其一，旧 `unit_id` 仅用于迁移核对。`action = VIEW / PREVIEW / DOWNLOAD / AGENT_READ`。版本为空表示授权覆盖该资料的版本集合。索引 `(item_id, action, version_id)`，同一资源、操作、版本和授权对象按空值相等去重。 |
 | `kb_version` | `id`、`item_id uuid`、`version_no integer`、`blob_id uuid?`、`body_text text?`、`source_payload jsonb?`、`source_revision_key text?`、`derived_from_version_id uuid?`、`content_at timestamptz?`、`released_at timestamptz?`、`created_by uuid?`、`created_at timestamptz` | UQ `(item_id, id)`、`(item_id, version_no)` 和非空 `(item_id, source_revision_key)`。文件对象和派生来源版本使用外键。发布和保留状态可更新，版本正文和文件引用随版本提交固化。 |
 | `kb_blob` | `id`、`bucket text`、`object_key text`、`sha256 text`、`size_bytes bigint`、`content_type text`、`created_at timestamptz` | UQ `(bucket, object_key)`。校验 64 位十六进制 SHA-256 和非负长度。保存私有对象位置。 |
 | `kb_preview` | `id`、`version_id uuid`、`format text`、`part_no integer`、`blob_id uuid?`、`state text`、`error_code text?`、`updated_at timestamptz` | FK 到版本、文件对象。UQ `(version_id, format, part_no)`。状态 `PENDING` ／ `READY` ／ `UNSUPPORTED` ／ `FAILED`。 |
@@ -104,7 +108,8 @@ flowchart LR
 |---|---|---|
 | `source_connection` | `id`、`provider text`、`provider_tenant_key text`、`credential_ref text`、`state text`、`created_at timestamptz`、`updated_at timestamptz` | UQ `(provider, provider_tenant_key)`。`credential_ref` 指向密钥管理配置。连接状态 `ACTIVE` ／ `PAUSED`。 |
 | `source_scope` | `id`、`connection_id uuid`、`space_id uuid`、`parent_id uuid?`、`selector jsonb`、`history_from timestamptz`、`history_to timestamptz?`、`authorization_ref text`、`authorization_expires_at timestamptz?`、`acl_max_age_seconds integer?`、`cursor jsonb?`、`state text`、`last_success_at timestamptz?` | UQ `(connection_id, id)`。FK 到连接、空间和同空间目标目录。状态 `ACTIVE` ／ `PAUSED` ／ `REVOKED`。索引 `(connection_id, state)`。选择器保存获准范围，`MINUTES` 可附 `meetingLinks` 以关联已核对的场次和时窗。 |
-| `source_user_link` | `id`、`connection_id uuid`、`external_user_key text`、`user_id uuid?`、`state text`、`verification_ref text?`、`verified_by uuid?`、`verified_at timestamptz?` | UQ `(connection_id, external_user_key)`。状态 `PENDING` ／ `VERIFIED` ／ `REVOKED`。`VERIFIED` 需要员工、核验依据和核验时间。索引 `(user_id, state)`。 |
+| `source_user_link` | `id`、`connection_id uuid`、`external_user_key text`、`user_id uuid?`、`state text`、`verification_ref text?`、`verified_by uuid?`、`verified_at timestamptz?`、`revoked_at timestamptz?` | UQ `(connection_id, external_user_key)`。状态 `PENDING` ／ `VERIFIED` ／ `REVOKED`。`VERIFIED` 需要本地用户、核验依据、核验人和核验时间。索引 `(user_id, state)`。外部身份相同的不同连接分别核验。 |
+| `source_user_revocation` | `connection_id uuid`、`user_id uuid`、`revoked_at timestamptz` | `0018` 新增，PK `(connection_id, user_id)`，分别关联来源连接与本地用户。改绑后保留旧用户在原连接的撤销记录，供来源衍生发布件判权。 |
 | `source_object` | `id`、`connection_id uuid`、`scope_id uuid`、`kind text`、`external_key text`、`source_url text?`、`source_state text`、`first_seen_at timestamptz`、`last_seen_at timestamptz`、`source_updated_at timestamptz?` | UQ `(connection_id, kind, external_key)`。复合 FK `(connection_id, scope_id) → source_scope (connection_id, id)`。状态 `ACTIVE` ／ `RECALLED` ／ `REMOVED` ／ `REVOKED`。同一来源对象跨范围重叠时显式核对归属和授权。 |
 | `kb_conversation` | `id`、`connection_id uuid`、`external_conversation_id text`、`kind text` | UQ `(connection_id, external_conversation_id)`。`kind` 区分来源会话类型。 |
 | `kb_message` | `source_object_id uuid`、`conversation_id uuid`、`external_message_id text`、`sender_external_key text`、`sent_at timestamptz` | `source_object_id` 为 PK 及来源对象 FK，UQ `(conversation_id, external_message_id)`，索引 `(conversation_id, sent_at, source_object_id)`。多个授权发布件可追到同一条消息。 |
@@ -114,6 +119,8 @@ flowchart LR
 | `ingest_item` | `id`、`run_id uuid`、`source_object_id uuid?`、`discovered_key text`、`artifact_kind text`、`source_revision_key text?`、`acquisition_mode text`、`state text`、`item_id uuid?`、`version_id uuid?`、`attempt_count integer`、`next_retry_at timestamptz?`、`error_code text?`、`error_detail text?`、`provider_request_id text?`、`updated_at timestamptz` | UQ `(run_id, discovered_key, artifact_kind)`。索引 `(run_id, state)`、`(state, next_retry_at)`。`acquisition_mode = API / AUTHORIZED_EXPORT`。一次会议的各项产物独立登记结果。 |
 
 `provider` 值为 `DINGTALK`、`WECOM`、`FEISHU`、`DINGTALK_MEETING`、`TENCENT_MEETING`、`FEISHU_MEETING`。会议使用源平台可稳定追踪的场次 ID，重复会议中的不同场次各自归档。导入清单包含获授权的源 ID、产物类型和目标目录。缺少源 ID 时，用受控的源定位记录明确身份并标记待核对。
+
+`0016` 保留既有的映射 ID、外部标识、历史核验字段、原件关联及采集游标。旧已核验映射和仍挂旧 ACL 的待核验映射标为 `REVOKED`，登记本次撤销时间并写入 `SOURCE_LINK_MIGRATION_REVIEW_REQUIRED`。旧已撤销记录的未知时间留空。重新核验时清除关联的旧授予，归档版本按新的来源 ACL 开放。待核验的映射无法申请来源 ACL。缺少本地主体的历史引用由外键校验拒绝，迁移事务回滚。
 
 ### 3.4 上传、异步处理和审计
 
@@ -183,40 +190,48 @@ CREATE UNIQUE INDEX ingest_running_scope_unique
 - 管理页展示每路最后成功时间、当前游标、预期和归档数量、等待或阻塞的产物、重试次数和失败原因。组织同步超时、来源授权失效、持续采集失败、待处理积压和 OSS 校验失败均能告警。
 - 事务提交失败时保留关联暂存状态供重试。最终对象只读对账按 OSS 分页读取 `final/`，默认筛查满 24 小时的对象，与 PostgreSQL 的桶名和对象键对照。未登记对象记录追踪号与对象键供人工核对。任务租约到期后可复跑，提交结果和游标时检查租约修订号。预览与索引可从仍获授权的已归档版本重建。
 - Outbox 处理器的数据库写入与完成状态同事务提交。提交时先锁定事件行，再用数据库当前时间检查租约是否到期。明确可重试的失败按保留的追踪号与错误码安排下次运行，超过次数后进入 `FAILED`。
-- 本地钉钉夹具支持目录增量写入、全量对账、快照超时及离职会话撤销。宋城试点依后端接口约定校验身份失效和权限变更，联调记录从上游变更到知识库拒绝旧访问的实际时间以及错误追踪号。来源策略的最大时效在授权清单中逐路配置。
+- 自建身份在开户、重置、绑定、调岗、停用和 ACL 更新时记录审计。宋城试点记录批准变更至知识库提交、提交至首次拒绝旧访问的时间，以及失败追踪号。各来源 ACL 的最大时效在授权清单中逐路配置。
 
 ## 5. 核心接口契约
 
-Web 使用知识库会话，写请求校验跨站请求保护凭据。MCP 使用面向知识库的逐用户访问令牌。服务端获取组织、员工和空间权限。资源端点接受业务 ID，按当前授权解析空间、目录和文件对象。
+Web 使用知识库会话，已登录的写请求校验跨站请求保护凭据。MCP 使用面向知识库的逐用户访问令牌。资源端点按本地用户和当前空间、资料授权解析业务 ID、目录和文件对象。
 
 `/api/v1` 的 JSON 成功响应采用 `{"data": ...,"traceId": "..."}`，失败响应采用 `{"error":{"code":"...","message":"..."},"traceId":"..."}`。登录跳转、OAuth 和文件流使用各自的协议响应。列表返回 `items` 和 `nextCursor`。需写入的业务接口接收 `Idempotency-Key`，同一键和同一请求经当前权限校验后返回原结果，同键异参返回 `409 IDEMPOTENCY_CONFLICT`。修改资料策略、下架和恢复携带 `If-Match`，值是读取时返回的资源修订号。
 
-### 5.1 登录与权限配置
+### 5.1 登录、账号与权限配置
 
-**宋城后端接口待联调。** 需要宋城提供测试环境地址、鉴权方式、成功与失败响应、稳定员工标识及其作用范围、权限返回粒度、权限变更与会话失效机制。知识库侧按响应接入，并以默认拒绝验证失效、不明权限和跨景区场景。
+下表定义一期新增和调整的接口。`/auth/dingtalk/login` 与 `/auth/dingtalk/callback` 用于旧基线夹具。默认入口使用自建登录，WorkBuddy 授权流程由浏览器绑定的续接凭据恢复，登录后需确认授权。授权码、访问令牌和刷新凭据使用本地用户 UUID，数据库仅保存凭据摘要。
 
-下表记录当前本地夹具和知识库业务端点。钉钉 OAuth 与空间绑定端点是本地回归入口，试点入口和权限字段依据正式接口确认。
+| 变更 | 方法与路径 | 请求和返回 | 判定 |
+|---|---|---|---|
+| 新增 | `GET /kb/login`、`POST /api/v1/session/login` | `/kb/login` 提供登录、激活及重置表单。登录传 `{loginName,password}`，成功设置会话 Cookie，返回 `userId`、`displayName`、`expiresAt` 和 `csrfToken`。 | 仅 `ACTIVE` 可登录，校验来源站点，失败统一 `401 INVALID_CREDENTIALS`，频控触发 `429 RATE_LIMITED`。Cookie 使用 `HttpOnly`、`Secure` 和 `SameSite`，跳转限站内允许路径。 |
+| 新增 | `POST /api/v1/session/enrollment/complete` | `{token,newPassword}`，消费激活或重置凭据，成功返回 `204`，随后正常登录。 | 校验用途、期限与账号状态，事务内单次消费。失败返回稳定错误码和追踪号。 |
+| 新增 | `GET /api/v1/admin/users`、`POST /api/v1/admin/users` | 分页查用户状态。创建传 `loginName`、`displayName`，可附 `existingUserId` 开通已核验的历史 UUID，返回 `PENDING` 和修订号。 | `SYSTEM_ADMIN`。使用 NFKC 和大小写归一化的登录名唯一，冲突返回 `409 LOGIN_NAME_CONFLICT`。 |
+| 新增 | `GET /api/v1/admin/users/{userId}` | 返回账号状态、修订号、`spaceRoles` 和 `sourceLinks`。每条空间角色包含绑定 ID、空间身份、启用状态和角色。 | `SYSTEM_ADMIN`，仅返回管理绑定所需的字段。 |
+| 新增 | `PATCH /api/v1/admin/users/{userId}`、`POST /api/v1/admin/users/{userId}/enrollment` | 更新显示名、开停用及原因。登记 `{kind,reason}` 后一次性返回激活或重置凭据及有效期，交由管理员经受控渠道送达。 | `SYSTEM_ADMIN`，账号状态写入带 `If-Match`。停用撤销已有凭据。重置登记后立即撤销旧密码及 Web／MCP 凭据，凭新密码完成后重新登录。首次激活后才能进入 `ACTIVE`。 |
+| 调整 | `GET /api/v1/session`、`POST /api/v1/session/logout` | 返回本地用户、系统配置权、到期时间及 CSRF 凭据。退出撤销当前 Web 会话并清除 Cookie，返回 `204`。 | 读取当前本地账号状态，退出校验 `X-CSRF-Token`。MCP 单独撤销由 `/oauth/revoke` 处理。 |
+| 调整 | `GET /api/v1/me` | 返回 `userId`、`displayName`、会话 `scopes`、`systemAdmin` 与当前可进入的 `spaces`。空间含 `id`、`code`、`name`、`kind`、`role`。 | 通过有效会话读取本地空间角色。 |
+| 新增 | `GET /api/v1/admin/spaces` | 分页返回已登记空间的 ID、编码、名称、类型和启用状态。 | `SYSTEM_ADMIN`，仅提供配置所需的空间元数据。 |
+| 调整 | `PUT /api/v1/admin/spaces/{spaceId}/roles`、`DELETE /api/v1/admin/spaces/{spaceId}/roles/{bindingId}` | 新增、更新或收回某空间的个人角色。设置请求提交 `subjectType=USER`、`subjectId`、`role`，返回绑定 ID 和用户新修订号。 | `SYSTEM_ADMIN`，使用 `If-Match` 和 `Idempotency-Key`，审计 `SPACE_ROLE_SET` ／ `SPACE_ROLE_REVOKE`。 |
+| 新增 | `PUT /api/v1/admin/users/{userId}/space-roles` | 提交 `roles[{spaceId,role}]` 和 `reason`，按用户 `If-Match` 原子替换该人空间角色。空集合表示收回全部空间授权。 | `SYSTEM_ADMIN`，逐项校验空间、角色和重复项。与单条绑定写入使用同一用户修订号，确保并发配置和调岗可追踪。 |
+| 调整 | `PUT /api/v1/items/{itemId}/policy` | 传 `mode`、`authorizationRef`、`agentAllowed` 和 `grants[]`。发布受众使用已启用的本地 `USER`、`subjectId`、`action` 和可选 `versionId`。`SOURCE` 授权由第 5.3 节 ACL 接口维护。 | 校验自建会话、Origin、CSRF、`If-Match`、`Idempotency-Key` 和本空间管理员角色。扩大授权须核对涉及版本与操作，收窄已有发布授权可由空间管理员执行。 |
+| 调整 | `GET /oauth/authorize`、`POST /oauth/token`、`POST /oauth/revoke`、`GET /oauth/userinfo` | 授权码绑定本地 `user_id`、客户端、回调和 `/mcp` 资源。访问令牌限定 `knowledge.read`、资源受众与有效期，刷新凭据轮换。 | 默认要求 S256 PKCE，换码、刷新和 MCP 请求读取当前账号状态，拒绝停用、已撤销或重放凭据。 |
 
-| 方法与路径 | 请求和返回 | 判定 |
-|---|---|---|
-| `GET /auth/dingtalk/login`、`GET /auth/dingtalk/callback` | 启动授权，`state` 绑定浏览器，授权码摘要按应用唯一。签发 Web 会话后跳至允许的 `/api/v1/session` 或 `/kb`。 | 校验宋城组织、在职状态和组织快照，失败有可追踪原因。 |
-| `GET /oauth/authorize`、`POST /oauth/token`、`POST /oauth/revoke`、`GET /oauth/userinfo` | 为预登记的 WorkBuddy 机密客户端提供员工同意、授权码换令牌、续期轮换、撤销及身份回查。授权码绑定客户端、回调地址、用户和 `/mcp` 资源，短时有效。 | 使用钉钉登录身份，默认要求 S256 PKCE，令牌按 `knowledge.read` 和配置的 `/mcp` 资源签发。 |
-| `GET /api/v1/me` | 返回 `userId`、`displayName`、会话 `scopes`、`systemAdmin` 与可进入的 `spaces`。空间含 `id`、`code`、`name`、`kind` 和最高有效 `role`。 | 当前有效会话和组织快照。 |
-| `GET /api/v1/session` | 返回 `userId`、`displayName`、`expiresAt`、`csrfToken`、`departmentIds`、`roleAssignments`。角色条目包含 `roleId` 和 `managementDepartmentIds`。 | 当前有效 Web 会话及最新已提交组织快照。空间角色由 `/api/v1/me` 返回。 |
-| `POST /api/v1/session/logout` | 撤销当前 Web 会话并清除会话 Cookie，返回 `204`。 | 当前有效 Web 会话及 `X-CSRF-Token`。 |
-| `PUT /api/v1/admin/spaces/{spaceId}/roles` | 创建或更新单条空间绑定，字段为 `subjectType`（`USER`、`DEPARTMENT`、`ROLE`）、`subjectId`（本地 UUID）、`includeDescendants`、`role`。返回绑定 `id` 和已生效配置。 | `SYSTEM_ADMIN`、`X-CSRF-Token` 和 `Idempotency-Key`。校验同企业主体与类型，只有部门支持下级继承。记录 `SPACE_ROLE_SET` 审计。 |
-| `DELETE /api/v1/admin/spaces/{spaceId}/roles/{bindingId}` | 撤销指定空间内的绑定，返回 `id` 和 `deleted`。 | `SYSTEM_ADMIN`、`X-CSRF-Token` 和 `Idempotency-Key`。记录 `SPACE_ROLE_REVOKE` 审计。 |
-| `PUT /api/v1/items/{itemId}/policy` | 用 `If-Match` 提供当前修订号，提交 `mode`、`authorizationRef`、`agentAllowed` 和 `grants[]`。每条含 `subjectType`、本地 `subjectId`、`action`、可选 `versionId` 和 `includeDescendants`。返回资料 ID 和新修订号。 | 当前空间管理员，校验所涉已发布版本的预览权限、请求的下载权限，以及发布或启用 Agent 的依据。源端 `SOURCE` 访问快照由采集流程维护。 |
+已登录的管理员写入校验 CSRF 和当前授权。账号状态、授权、审计及适用的幂等结果同事务提交。激活和重置的明文凭据仅在签发响应中展示一次，响应标记 `Cache-Control: no-store`。幂等重放只返回编号及状态，需再次交付时重新签发并撤销前一份。日志以追踪号记录失败阶段和错误码，排除密码、会话或外部访问凭据。切换前后都复查旧 URL、旧会话、下载续传和 Agent 令牌的边界。
 
-绑定写入、操作审计和幂等结果在同一事务提交。`api_idempotency.result_ref` 保存成功审计的追踪号，同员工、操作和键的结果在 24 小时内可重放。重放先验证当前会话、系统配置权和目标空间。
+默认 Web 入口提供本地账号登录、激活和员工账号管理。首个管理员通过 `python -m app.local_accounts` 受控开通，设置密码后获得账号配置权。一次性凭据有效 30 分钟，Web 会话最长 8 小时。密码至少 15 字符并使用带随机盐的 Argon2id 散列。非回环环境校验配置的 `KB_PUBLIC_ORIGIN`，以 HTTPS 入口发放 `Secure` Cookie。 [Argon2 密码散列接口](https://argon2-cffi.readthedocs.io/en/stable/api.html)
+
+员工账号管理页可一次保存某人的全部空间授权。调岗撤销旧角色、设置新角色、增加账号修订号和写入审计均在一个事务内完成。`/api/v1/me`、目录、版本元数据、Web 搜索及摘录和文件流读取用单次请求内的一致快照核对当前权限。目录和 Web 搜索游标绑定会话及筛选条件，继续分页重新判权。预览状态、下载和预览文件在处理字节范围、输出元数据或打开存储对象之前核对所属版本及操作权限。撤权提交后的新请求，包括旧直链、HEAD、Range 和 `If-Range` 续传，均按当前权限执行。资料策略和来源 ACL 的授权、修订号、审计、权限变更事件与幂等记录同事务提交。MCP 在同一次请求中校验令牌、账号及资料权限。引用链接定位资料、版本和段号，浏览器以自建 Web 会话重新判权。
 
 ### 5.2 目录、文件与搜索
 
 | 方法与路径 | 请求和返回 | 判定 |
 |---|---|---|
 | `GET /api/v1/spaces` | 返回当前员工可进入的空间 `id`、`code`、`name`、`role`。 | 有效员工及空间角色。 |
-| `GET /api/v1/spaces/{spaceId}/items` | `parentId` 省略或为空时列根目录，支持 `cursor` 和 `limit`。默认 50 条，范围 1 到 100。返回授权子项的 `id`、`kind`、`title`、`defaultVersionId`、`revision` 及可用动作。 | 对路径和各子项校验 `VIEW`。先按授权过滤，再按名称键和 ID 分页。游标绑定员工、空间和父目录。 |
+| `GET /api/v1/spaces/{spaceId}/items` | `parentId` 省略或为空时列根目录。`kinds` 可重复传入，按任一指定资料类型匹配。支持 `cursor` 和 `limit`，默认 50 条，范围 1 到 100。返回授权子项的 `id`、`kind`、`title`、`defaultVersionId`、`revision` 及可用动作。 | 对路径和各子项校验 `VIEW`。先按类型和授权筛选，再按名称键和 ID 分页。游标绑定员工、空间、父目录和筛选类型。 |
 | `POST /api/v1/spaces/{spaceId}/folders` | `{parentId,title}`，创建后返回 `201` 和目录 `id`、`revision`。 | 需编辑或空间管理员角色、目录写权限、`X-CSRF-Token` 和 `Idempotency-Key`。同级名称冲突返回 `409 FOLDER_NAME_CONFLICT`。 |
+| `PATCH /api/v1/items/{itemId}` | 提交 `title`、`parentId` 至少一项。`parentId: null` 表示移到本空间根目录。返回 `itemId`、`parentId`、`revision`。 | 沿用手工写权限，需 `X-CSRF-Token`、`Idempotency-Key` 及 `If-Match`。移动限同空间继承权限的可写路径，拒绝自身、下级目录及受限路径。同名和陈旧修订号返回 `409`。 |
+| `POST /api/v1/spaces/{spaceId}/items/batch-move` | 提交 `parentId` 和 `items[]`。`parentId: null` 表示空间根目录，`items` 含同一原目录下 1–50 个不同的 `itemId` 和 `revision`。返回目标目录、移动数量及逐项新修订号。 | 需 `X-CSRF-Token` 和 `Idempotency-Key`。复用单项移动判权，逐项校验修订号和循环。整批事务提交，同名或其他任一失败则回滚。成功写 `ITEM_BATCH_MOVE`，失败响应带追踪号。 |
 | `GET /api/v1/items/{itemId}`、`GET /api/v1/items/{itemId}/versions` | 返回资料元数据和可默认打开的 `defaultVersionId`，或返回授权历史版本及版本号、格式、字节数、时间和可用动作。 | `VIEW`，按版本逐项校验。 |
 | `GET /api/v1/items/{itemId}/versions/{versionId}` | 返回指定版本的编号、`contentType`、`sizeBytes`、时间和可用动作。 | 校验版本归属、已发布状态及 `VIEW`。 |
 | `POST /api/v1/uploads` | `spaceId`、`parentId`、`fileName`、`contentType`、`sizeBytes`、`sha256`。追加版本传 `targetItemId` 和 `expectedVersionId`。来源导入传 `importItemId`。返回 `201`、`uploadId`、`mode`、`expiresAt` 及直传参数。 | 对创建、追加或导入执行相应权限检查，固定目标与文件声明。 |
@@ -271,30 +286,31 @@ Web 使用知识库会话，写请求校验跨站请求保护凭据。MCP 使用
 | `POST /api/v1/items/{itemId}/trash`、`POST /api/v1/items/{itemId}/restore` | 请求含 `reason`，使用资源修订号，返回更新后状态。非空目录下架返回 `409 FOLDER_NOT_EMPTY`。恢复检查保留状态、父目录和现行权限。 | 本空间管理员。写审计，按现行权限恢复至 `ACTIVE` 或 `PENDING`。 |
 | `POST /api/v1/items/{itemId}/publications` | 传 `versionId`、`targetSpaceId`、`targetParentId`、`authorizationRef` 和目标受众权限。返回目标资料及版本 ID。新目标返回 `201`。 | 校验来源版本查用权、获准发布的受众和操作，以及目标空间管理权限。源版本和目标空间用于幂等核对。 |
 | `POST /api/v1/items/{itemId}/versions/{versionId}/release` | 传 `authorizationRef` 和目标受众权限，携带 `If-Match` 与 `Idempotency-Key`。返回发布版本和资料修订号。 | 本空间管理员须可以预览手工件当前版本。发布时明确授予新版本权限，原有受众继续使用获准的旧版本。 |
-| `GET /api/v1/admin/sources`、`POST /api/v1/admin/sources`、`PUT /api/v1/admin/sources/{connectionId}` | 获取连接、授权范围和健康状态，维护平台组织、凭据引用和状态。 | 配置需 `SYSTEM_ADMIN`，空间管理员只可读取管理空间内的状态。 |
+| `GET /api/v1/admin/sources`、`POST /api/v1/admin/sources`、`PUT /api/v1/admin/sources/{connectionId}` | 获取连接、授权范围和健康状态，维护平台组织、凭据引用和状态。自建账号更新时用 `If-Match`。 | 配置需 `SYSTEM_ADMIN`，空间管理员只可读取管理空间内的状态。系统管理员可显式请求 `includeConfiguration=true` 读取有效凭据引用。 |
 | `POST /api/v1/admin/sources/{connectionId}/scopes` | 登记 `spaceId`、`parentId`、`selector`、`historicalWindow`、`authorizationRef` 和来源权限最大时效。 | `SYSTEM_ADMIN`，记录变更与授权范围。 |
-| `PUT /api/v1/admin/scopes/{scopeId}` | 更新 `state`、授权依据、授权有效期和策略时效。`REVOKED` 生效时关联内容暂停。 | `SYSTEM_ADMIN`，记录变更前后状态与原因。 |
-| `PUT /api/v1/admin/sources/{connectionId}/user-links` | 用 `externalUserKey` 和 `state` 登记或撤销映射。`VERIFIED` 需 `userId`、`verificationRef`，`REVOKED` 保留已登记核验信息。 | `SYSTEM_ADMIN`，校验连接及同企业有效员工。改绑须先撤销原映射，重新核验时清除旧源授权行并等待来源采集重新授予。 |
-| `POST /api/v1/admin/scopes/{scopeId}/runs` | `{kind,from,to}`，回补或增量任务，返回 `202` 与 `runId`。 | `SYSTEM_ADMIN`。拒绝超出授权范围的任务。 |
-| `POST /api/v1/admin/scopes/{scopeId}/imports` | 登记获授权的来源清单，单项含来源 ID 或核验定位、产物类型、源修订及归档依据。返回 `runId`、各项的 `importItemId`。 | 本空间管理员。按项关联上传和核验。 |
-| `PUT /api/v1/items/{itemId}/source-acl` | 携带 `If-Match`，提交 `authorizationRef`、`checkedAt`、`validUntil`、`agentAllowed` 和逐版本的来源员工映射及动作。可提交空版本集合以收回查用。 | 本空间管理员。仅就当前活跃范围内已归档版本、已核验的来源身份和有效时段生效。 |
+| `PUT /api/v1/admin/scopes/{scopeId}` | 更新 `state`、授权依据、授权有效期和策略时效。`REVOKED` 生效时关联内容暂停。自建账号更新时用 `If-Match`。 | `SYSTEM_ADMIN`，记录变更前后状态与原因。 |
+| `PUT /api/v1/admin/sources/{connectionId}/user-links`（调整） | 传 `provider`、`providerTenantKey`、`externalUserKey`、本地 `userId` 和 `state`。`VERIFIED` 额外传核验依据 `verificationRef`，`REVOKED` 需对应当前绑定用户。 | `SYSTEM_ADMIN`，校验 CSRF、幂等键及平台租户。重复归属返回 `409 SOURCE_LINK_CONFLICT`，错租户返回 `409 SOURCE_CONNECTION_MISMATCH`。先撤销再改绑。 |
+| `POST /api/v1/admin/scopes/{scopeId}/runs` | `{kind,from,to}`，回补或增量任务，返回 `202` 与 `runId`。自建账号提交范围的 `If-Match` 和 `X-Source-Connection-Revision`。 | `SYSTEM_ADMIN`。核对当前修订及授权窗口。 |
+| `POST /api/v1/admin/scopes/{scopeId}/imports` | 登记获授权的来源清单，单项含来源 ID 或核验定位、产物类型、源修订及归档依据。返回 `runId`、各项的 `importItemId`。自建账号提交范围的 `If-Match` 和 `X-Source-Connection-Revision`。 | 本空间管理员。核对当前修订，按项关联上传和核验。 |
+| `PUT /api/v1/items/{itemId}/source-acl` | 携带 `If-Match` 和 `Idempotency-Key`，提交 `authorizationRef`、`checkedAt`、`validUntil`、`agentAllowed` 和逐版本的来源员工映射及动作。空版本集合收回资料查用并将资料置为 `PENDING`。 | 校验自建会话、Origin、CSRF 和本空间管理员角色。仅对当前有效范围内的已归档版本生效，快照时间须晚于或等于相应来源账号的最新核验时间。 |
 | `GET /api/v1/admin/runs` | 以 `spaceId`、`cursor` 和 `limit` 查询运行列表，包含平台、窗口、状态和追踪号。 | 系统管理员、空间管理员。后者仅查看管理空间。 |
 | `GET /api/v1/admin/runs/{runId}`、`GET /api/v1/admin/runs/{runId}/items` | 返回游标、数量、产物状态、获取方式、失败原因和追踪号。 | 目标空间管理员或 `SYSTEM_ADMIN`。 |
 | `POST /api/v1/admin/runs/{runId}/retry` | 提交待重试产物 ID，返回 `202`。 | `SYSTEM_ADMIN`。复用原对象键、失败记录与授权检测。 |
 | `GET /api/v1/admin/spaces/{spaceId}/audit` | 按类型、日期、资源 ID 查询操作和错误原因，游标分页。 | 本空间管理员，相关内容字段按资料权限返回。 |
+
+员工账号管理页读取已登记来源连接和员工绑定状态。连接列表分页返回平台、租户和连接状态。管理员用获准名单核验该连接对应的外部 ID。撤销时同事务清除绑定对应的来源 ACL、保存旧用户撤销记录、写审计并登记 `SOURCE_USER_LINK_CHANGED` 事件。改绑后的来源 ACL 必须基于新绑定核验后的来源观察时间，旧衍生发布件继续拒绝被撤销的旧用户。自建 Web 资料读取已使用本地来源判权规则，核对有效空间角色、来源范围、核验后的绑定和有效的逐版本授权。
 
 `selector` 包含 `kind` 与明确的 `ids` 数组。协作来源按 `CONVERSATION` 或 `DOCUMENT_FOLDER` 登记。会议按 `MEETING`、`MEETING_HOST` 或对应平台的 `MINUTES` 登记。凭据引用使用 `env:` 或 `vault:`，空间管理员只能看到所属空间的状态。每次有效配置变更增加修订号，供归档提交复核。撤销后重新启用须登记新的授权依据及重新获取资料权限。
 
 | HTTP | 业务码 | 客户端行为 |
 |---|---|---|
 | 400 | `INVALID_ARGUMENT` | 修正缺失、格式或不受支持的值。 |
-| 401 | `LOGIN_REQUIRED` ／ `SESSION_EXPIRED` | 重新登录或授权。 |
+| 401 | `INVALID_CREDENTIALS` ／ `LOGIN_REQUIRED` ／ `SESSION_EXPIRED` | 核对登录输入、重新登录或授权。 |
 | 403 | `ACTION_FORBIDDEN` | 当前资料可见，但操作无授权。 |
 | 404 | `RESOURCE_NOT_FOUND` | 资源不存在、其他景区的受限资料或已下架资料均按此响应，收敛信息泄露。 |
-| 409 | `VERSION_CONFLICT` ／ `REVISION_CONFLICT` ／ `FOLDER_NAME_CONFLICT` ／ `FOLDER_NOT_EMPTY` ／ `IDEMPOTENCY_CONFLICT` ／ `SOURCE_LINK_CONFLICT` | 刷新当前状态或修正冲突的请求后重试。 |
+| 409 | `VERSION_CONFLICT` ／ `REVISION_CONFLICT` ／ `FOLDER_NAME_CONFLICT` ／ `FOLDER_NOT_EMPTY` ／ `IDEMPOTENCY_CONFLICT` ／ `SOURCE_LINK_CONFLICT` ／ `LOGIN_NAME_CONFLICT` | 刷新当前状态或修正冲突的请求后重试。 |
 | 422 | `FILE_VALIDATION_FAILED` ／ `SOURCE_AUTHORIZATION_REQUIRED` | 展示明确原因并保留追踪号，修正文件或来源授权。 |
 | 429 | `RATE_LIMITED` | 按响应 `Retry-After` 处理，后台记录重试计划。 |
-| 502 | `DINGTALK_UPSTREAM_ERROR` | 钉钉授权交互失败，显示追踪号，重新发起授权。 |
 | 503 | `AUTHORIZATION_UNAVAILABLE` ／ `SOURCE_UNAVAILABLE` | 判权服务或来源不可用，显示追踪号。 |
 
 异步处理在接受时返回 `202`，最终失败写入任务或上传会话。读取 `FAILED` 会返回明确的错误码和追踪号。同步游标异常、授权不足、文件校验失败和转码失败各用独立原因码。
@@ -305,7 +321,7 @@ Web 使用知识库会话，写请求校验跨站请求保护凭据。MCP 使用
 |---|---|---|
 | `search_knowledge` | `query`、可选 `space_ids`、`kinds` 和时间范围。返回有限条授权摘录和引用。 | `AGENT_READ`，复用搜索查询与当前员工身份。 |
 | `get_knowledge_excerpt` | `item_id`、可选 `version_id` 和 `locator`。返回限定长度的正文片段和出处。 | `AGENT_READ`，逐版校验。 |
-| `open_knowledge_page` | `item_id` 或 `space_id`、可选 `parent_id` 和 `action`。返回宋城网页入口。 | 先检查目标操作权限。网页对打开、上传、下载或管理操作再判权。 |
+| `open_knowledge_page` | `item_id` 与可选 `version_id`，或 `space_id` 与可选 `parent_id`，另可指定 `action`。上传、管理链接进入 `/kb/workspace`，自建登录后回到指定位置。 | 工具先检查目标权限，工作区按自建 Web 会话再次判权。上传继续检查目录及追加基准，后台到数据库提交前再判权。资料管理、下架、恢复及审计要求当前空间管理员角色。 |
 
 三种工具由知识库同一授权服务处理。Agent 的正文输入限于获准发送至宿主的摘录，引用使用知识库地址。大文件与管理操作由带登录态的网页承接。
 
@@ -336,20 +352,31 @@ Web 使用知识库会话，写请求校验跨站请求保护凭据。MCP 使用
 
 | 编号 | 场景与通过条件 |
 |---|---|
-| **AC-01 登录与空间** | 景区 A 与景区 B 登录后看到不同空间。总部账号看到集团共享和已被分配的景区空间。兼岗员工的多个已授权空间均可进入。系统配置管理员按配置权限操作。 |
+| **AC-01 登录与空间** | 管理员开通本地账号，验证激活、登录、退出、到期和重置。景区 A 与 B 登录后看到不同空间，总部账号看到已授权的集团及景区，兼岗访问分别授予的空间。仅配置管理员可配置且无法读取资料。未绑定来源的员工仍能登录和查用获准的手工资料。 |
 | **AC-02 资料与版本** | 同景区受限资料的标题、附件名、历史版本和 Agent 结果受同一资料权限约束。仅有标题权限的员工检索正文特有词时，正文命中、排序和结果数均不受受限正文影响。命中单版本授权的员工只可查用该版本。预览和下载分别验证。 |
 | **AC-03 文件管理** | 在已授权目录创建文件夹、上传文件、追加第二版、预览当前版和授权历史版，并下载校验 SHA-256。两个上传会话尝试覆盖同一基准版本时，一个提交成功，另一个收到 `VERSION_CONFLICT`。管理员下架和恢复各有审计。 |
-| **AC-04 撤权与关闭** | 用宋城后端样本分别触发调岗、离职或权限撤销，并独立验来源撤权和管理员下架。权限变化生效后用旧页面地址、旧版本引用、Range 请求和旧搜索候选重试。失效的授权显式拒绝。 |
+| **AC-04 撤权与关闭** | 分别提交调岗、停用、空间收权、来源账号解绑、资料 ACL 撤销和管理员下架。提交后用旧 Web 会话、旧版本引用、Range、旧搜索候选和 Agent 令牌重试，检查对应权限已收回。停用后刷新、换码也失败。只撤一个来源时，其他获准空间及资料仍可查用。 |
 | **AC-05 同步故障** | 模拟下载中断、存储校验失败、事务提交失败、重复事件和纪要延迟。管理页能够定位到产物和阶段，失败重试后最终版本去重，游标后续覆盖完整。 |
 | **AC-06 Agent 可用性** | 两个员工用相同问题得到各自获准的引用。引用能定位版本和可用的页码或会议时间。员工从插件打开资料并完成网页上传、下载及预览。 |
 | **AC-07 本地留存** | 用已授权样本更换或让来源临时文件链接过期，知识库仍可用自身文件副本提供已授权的预览和下载。后台可按来源对象 ID 和文件指纹对账。 |
+
+### 6.4 自建身份与权限的本地验收
+
+以下为新方案的待验用例。使用独立 PostgreSQL、浏览器、MCP 客户端和六路来源夹具，试点账号与真实平台授权在后续联调核对。
+
+| 对应任务 | 夹具与操作 | 本地通过条件 |
+|---|---|---|
+| KB-02-T01 自建登录与空间 | 创建同名人员、未激活账号、未绑平台的本地账号及 A／B／集团／兼岗／仅配置管理员账号。测试激活和并发重放、错密与限流、退出、过期、凭据重置、跨站写入、调岗和停用。 | 每人 `user_id` 唯一稳定。一次性凭据只能成功消费一次，错密与不存在账号对外响应一致。跨景区读写被拒，配置权无法读资料。调岗事务提交后旧会话收回 A 并可进入已授 B，停用后旧 Web、MCP 令牌、授权码和刷新全部失效。 |
+| KB-02-T02 绑定及来源授权 | 用同一员工绑定四个平台，钉钉和飞书按协作及会议连接各设 ID。再构造跨租户同 ID、待核验映射、重复绑定、改绑、范围撤销和版本 ACL 到期。 | 同连接同 ID 只能核验给一人，跨连接 ID 各自判定。有效绑定但无资料 ACL 的人读不到资料。范围撤销、ACL 到期和解绑后旧链接、索引、Range 与 Agent 引用失权。改绑后新用户须等资料重新获授，其他连接的有效授权可继续使用。 |
+| KB-03-T01 迁移与旧凭据 | 从空库及 `0013` 夹具分别升级。后者含现有账号、部门继承、既有私有文件、版本、来源绑定、任务和审计。注入缺失映射和迁移故障。 | 原 UUID、版本、文件 SHA-256 与操作记录可对账；未复核主体保持停用，未转换限制保持关闭。新旧凭据边界清晰，迁移错误可追踪并可重复演练恢复。 |
+| KB-05-T02 与 KB-13-T01 Web 和 Agent 联合回归 | 用两个本地账号各自授权 WorkBuddy 流程，查询同一问题并打开引用。使用保留的浏览器会话、令牌和版本地址，复验允许、调岗、停用、来源撤权、下架恢复。 | Web 和 MCP 对应同一用户。每个入口按当前权限返回；被拒绝的 Range 不读 OSS，旧搜索候选和引用无内容泄露。变更与失败证据含追踪号。 |
 
 ## 7. 实施拆分与依赖
 
 | 工作包 | 可直接拆出的任务 | 前置依赖 | 完成依据 |
 |---|---|---|---|
-| **KB-01 来源和权限样本** | 收集宋城登录、身份和权限接口契约及试点样本。并行准备六路租户、授权与采集窗口，验证 WorkBuddy 连接器。 | 宋城后端接口、业务授权样本和测试账号 | 两景区权限样本，以及六路自动、授权导出和阻塞项。 |
-| **KB-02 身份与判权** | 接入宋城登录、人员身份和权限接口。实施知识库请求判权、资料和版本规则及审计。 | 登录、身份和权限待宋城后端接口联调。资料策略可使用本地夹具推进。 | AC-01、AC-02、AC-04 的权限校验。 |
+| **KB-01 来源和权限样本** | 准备宋城获准人员名册、景区角色、停用样本和外部 ID 对照。并行准备六路租户、授权与采集窗口，验证 WorkBuddy 连接器。 | 真实联调需宋城确认人员及授权样本 | 两景区和集团权限样本，以及六路自动、授权导出和阻塞项。 |
+| **KB-02 身份与判权** | 实施自建登录和会话、平台账号核验、景区角色及资料版本判权与审计。 | KB-03 的账号与引用迁移。研发和本地验收使用本地夹具。 | AC-01、AC-02、AC-04 的权限校验。 |
 | **KB-03 表结构与后台基础** | 建 PostgreSQL 迁移，配置私有 OSS、队列和审计。实现事务、版本约束、对象校验、幂等和失败追踪。 | 部署环境与存储配置 | 核心约束通过迁移验证，失败任务和文件引用可对账。 |
 | **KB-04 文件与目录** | 目录页面和接口、直传、分片、版本列表、文件网关、预览、下架、恢复和清理。 | KB-02、KB-03 | AC-03、AC-04、AC-07。 |
 | **KB-05 检索与 Agent** | 中文索引、授权检索、引用落点、WorkBuddy OAuth、MCP 工具与文件操作入口。 | KB-02、KB-03，联调依赖 KB-04 | AC-02、AC-06。 |
@@ -362,13 +389,14 @@ Web 使用知识库会话，写请求校验跨站请求保护凭据。MCP 使用
 | **KB-12 飞书会议接入** | 会议场次、妙记、原件和纪要适配，对接录制与纪要权限。 | KB-01、KB-06 | SRC-06。 |
 | **KB-13 试点与上线** | 两景区和总部端到端验收，六路对账，验证备份恢复、撤权、回收和故障重试，补齐值班文档。 | KB-02 至 KB-12 | SRC-01 至 SRC-06、AC-01 至 AC-07 的验收记录。 |
 
-文件校验、暂存清理、预览转换、版本事务、索引、六路适配和后台重试可用本地夹具推进。真实用户的授权读写、撤权和 Agent 串联验收在宋城后端接口联调后执行。真实采集仍需各来源单独提供授权。
+自建登录、身份绑定、景区及资料授权可先用本地夹具实施。真实试点在取得批准名单、景区角色和平台 ID 对照后，进行开户、授权读写、撤权及 Agent 串联验收。真实采集仍需各来源单独提供授权，另需验证私有 OSS 和 WorkBuddy 环境。
 
 ## 8. 评审确认项
 
 | 事项 | 当前方案 | 评审所需资料 |
 |---|---|---|
-| 登录、人员身份与权限 | 待宋城后端接口联调。按宋城授权核对景区、集团、兼岗与管理行为。 | 测试接口地址、鉴权方式、请求响应示例、稳定员工标识、权限粒度、有效期及撤权机制。 |
+| 开户、人员变更与景区角色 | 知识库负责账号、会话和授权配置。首轮由宋城确认人员和变更单，未来可接人员同步。 | A、B、集团、兼岗、配置管理员样本，确认开通及停用责任人、景区角色和变更时限。 |
+| 外部身份与资料授权 | 各连接单独核验外部身份，按资料、版本及动作登记授权。 | 各平台租户和实际使用的人员 ID，至少一组允许、未授权、撤销及重新核验样本。 |
 | 来源范围和导出能力 | 以每路获授权的群、目录、会议、历史窗口和产物清单为准。 | 各租户样本、授权依据、后台同步可用接口、实际速率与历史边界。 |
 | Agent 宿主与资料用途 | 默认 WorkBuddy Enterprise，通过逐用户 OAuth 访问，正文摘录按资料授权发送。 | 宋城企业版开通情况、连接器可用性和允许进入宿主模型的资料范围。 |
 | 留存、删除与服务目标 | 先下架后按规则清理。宋城权限生效时间与各来源撤权时效分别验收。 | 原件与版本留存期、回收期、保留锁流程、文件容量及撤权生效时限。 |

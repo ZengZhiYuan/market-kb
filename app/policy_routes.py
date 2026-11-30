@@ -13,9 +13,10 @@ from psycopg import Connection
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 
 from app.audit import append_audit
-from app.dingtalk import DingTalkClient, DingTalkConfig
+from app.dingtalk import DingTalkClient
 from app.idempotency import RequestSlot, complete_request, request_key_digest, reserve_request
 from app.item_access import Item, ItemAccess, ReadAction
+from app.item_web_access import lock_item_web_actor, read_item_web_actor
 from app.outbox import enqueue
 from app.web_auth import (
     PRIVATE_HEADERS, SESSION_COOKIE, AuthError, auth_connection, digest_token, lock_web_actor,
@@ -124,12 +125,19 @@ def validated_grant_rows(
         if grant.action == "AGENT_READ" and not policy.agent_allowed:
             raise invalid_request("ITEM_POLICY_AGENT_GRANT_DISABLED", trace_id)
         if grant.subject_type == "USER":
-            result = access.connection.execute(
-                "SELECT id FROM public.org_user WHERE id = %s AND corp_id = %s AND status = 'ACTIVE'",
-                (grant.subject_id, access.corp_id),
-            ).fetchone()
+            if access.corp_id is None:
+                result = access.connection.execute(
+                    "SELECT id FROM public.kb_user WHERE id=%s AND status='ACTIVE'", (grant.subject_id,),
+                ).fetchone()
+            else:
+                result = access.connection.execute(
+                    "SELECT id FROM public.org_user WHERE id = %s AND corp_id = %s AND status = 'ACTIVE'",
+                    (grant.subject_id, access.corp_id),
+                ).fetchone()
             user_id, unit_id = grant.subject_id, None
         else:
+            if access.corp_id is None:
+                raise invalid_request("ITEM_POLICY_LOCAL_USER_REQUIRED", trace_id)
             result = access.connection.execute(
                 "SELECT id FROM public.org_unit WHERE id = %s AND corp_id = %s AND kind = %s AND active",
                 (grant.subject_id, access.corp_id, grant.subject_type),
@@ -141,6 +149,21 @@ def validated_grant_rows(
         seen.add(identity)
         rows.append((item.id, user_id, unit_id, grant.include_descendants, grant.action, grant.version_id))
     return rows
+
+
+def narrows_local_publication(access: ItemAccess, item: Item, policy: PolicyUpdate) -> bool:
+    if (access.corp_id is not None or item.mode != "PUBLISHED" or policy.mode != "PUBLISHED"
+            or (policy.agent_allowed and not item.agent_allowed)):
+        return False
+    if not policy.grants:
+        return True
+    if policy.authorization_ref != item.evidence_ref:
+        return False
+    existing = access.connection.execute(
+        "SELECT user_id,action,version_id FROM public.kb_item_grant WHERE item_id=%s AND user_id IS NOT NULL",
+        (item.id,),
+    ).fetchall()
+    return {(grant.subject_id, grant.action, grant.version_id) for grant in policy.grants} <= set(existing)
 
 
 def set_item_policy(access: ItemAccess, item: Item, policy: PolicyUpdate, trace_id: str) -> int:
@@ -157,19 +180,20 @@ def set_item_policy(access: ItemAccess, item: Item, policy: PolicyUpdate, trace_
         raise AuthError(422, "SOURCE_AUTHORIZATION_REQUIRED", "ITEM_POLICY_PROVENANCE_REQUIRED", trace_id)
     released_ids = {version.id for version in releases}
     rows = validated_grant_rows(access, item, policy, released_ids, trace_id)
-    exact_grants = {grant.version_id for grant in policy.grants}
-    targets = released_ids if not exact_grants or None in exact_grants else exact_grants
-    downloads = {grant.version_id for grant in policy.grants if grant.action == "DOWNLOAD"}
-    inherit_download = policy.mode == "INHERIT" and item.mode != "INHERIT"
-    try:
-        for version in targets or {None}:
-            access.read(item.id, "PREVIEW", version)
-            if inherit_download or None in downloads or version in downloads:
-                access.read(item.id, "DOWNLOAD", version)
-    except AuthError as error:
-        if error.status not in {403, 404}:
-            raise
-        raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_POLICY_CONTENT_AUTHORIZATION_REQUIRED", trace_id) from None
+    if not narrows_local_publication(access, item, policy):
+        exact_grants = {grant.version_id for grant in policy.grants}
+        targets = released_ids if not exact_grants or None in exact_grants else exact_grants
+        downloads = {grant.version_id for grant in policy.grants if grant.action == "DOWNLOAD"}
+        inherit_download = policy.mode == "INHERIT" and item.mode != "INHERIT"
+        try:
+            for version in targets or {None}:
+                access.read(item.id, "PREVIEW", version)
+                if inherit_download or None in downloads or version in downloads:
+                    access.read(item.id, "DOWNLOAD", version)
+        except AuthError as error:
+            if error.status not in {403, 404}:
+                raise
+            raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_POLICY_CONTENT_AUTHORIZATION_REQUIRED", trace_id) from None
 
     connection = access.connection
     connection.execute("DELETE FROM public.kb_item_grant WHERE item_id = %s", (item.id,))
@@ -264,7 +288,7 @@ def register_policy_routes(app: FastAPI, database_url: str, oauth: DingTalkClien
     @router.put("/api/v1/items/{item_id}/policy")
     def put_policy(request: Request, item_id: UUID, policy: PolicyUpdate) -> JSONResponse:
         trace_id = uuid4().hex
-        config = require_oauth(oauth, trace_id).config
+        corp_id = oauth.config.corp_id if oauth is not None else None
         key = key_digest(request, trace_id)
         revision = expected_revision(request, trace_id)
         fingerprint = digest_token(json.dumps([str(item_id), revision, policy.model_dump(mode="json")], sort_keys=True))
@@ -272,9 +296,9 @@ def register_policy_routes(app: FastAPI, database_url: str, oauth: DingTalkClien
             auth_connection(database_url, trace_id, failure_reason="ITEM_POLICY_DATABASE_ERROR") as connection,
             connection.transaction(),
         ):
-            actor = lock_web_actor(connection, config, request, trace_id)
-            initial = ItemAccess(connection, config.corp_id, actor.user_id, trace_id).item_for_management(item_id)
-            # Serialize role changes and item policy writes in the same space.
+            actor = lock_item_web_actor(connection, oauth, request, trace_id)
+            initial = ItemAccess(connection, corp_id, actor.user_id, trace_id).item_for_management(item_id)
+            # Serialize writes to policy and catalogue state for this space and item.
             space = connection.execute(
                 "SELECT id FROM public.kb_space WHERE id = %s AND active FOR NO KEY UPDATE", (initial.space_id,),
             ).fetchone()
@@ -284,8 +308,8 @@ def register_policy_routes(app: FastAPI, database_url: str, oauth: DingTalkClien
             ).fetchone()
             if space is None or target is None:
                 raise AuthError(404, "RESOURCE_NOT_FOUND", "ITEM_NOT_FOUND", trace_id)
-            read_web_session(connection, config, request.cookies.get(SESSION_COOKIE), trace_id)
-            access = ItemAccess(connection, config.corp_id, actor.user_id, trace_id)
+            read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace_id)
+            access = ItemAccess(connection, corp_id, actor.user_id, trace_id)
             item = access.item_for_management(item_id)
             slot = (actor.user_id, "ITEM_POLICY_SET", key)
             replay = reserve_request(connection, slot, fingerprint, trace_id, "ITEM_POLICY")
@@ -306,6 +330,10 @@ def register_policy_routes(app: FastAPI, database_url: str, oauth: DingTalkClien
         LOGGER.info("item_policy_write trace_id=%s result_trace_id=%s item_id=%s actor_user_id=%s",
                     trace_id, replay or trace_id, item_id, actor.user_id)
         return JSONResponse({"traceId": replay or trace_id, "data": response}, headers=PRIVATE_HEADERS)
+
+    if oauth is None:
+        app.include_router(router)
+        return
 
     @router.put("/api/v1/admin/sources/{connection_id}/user-links")
     def put_source_identity(request: Request, connection_id: UUID, update: SourceIdentityUpdate) -> JSONResponse:

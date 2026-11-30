@@ -38,57 +38,20 @@ DOC_IDS = {"DINGTALK": DING_DOC, "WECOM": WE_DOC, "FEISHU": FE_DOC}
 ATTACHMENT_PARENTS = {"DINGTALK": MESSAGE_IDS["DINGTALK"], "WECOM": "we-msg-file", "FEISHU": "om_archive_file"}
 
 
-class SixSourceArchiveTests(IngestFixture, unittest.TestCase):
-    def make_scopes(self):
-        scopes = {}
-        actors = {}
-        for provider, kind, external, count in SCOPES:
-            if provider not in actors:
-                config = {"providerTenantKey": "corp-a", "credentialRef": "env:KB_SIX_SOURCE_WECOM_FIXTURE"} if provider == "WECOM" else {}
-                connection = self.connection(self.system, provider, **config)
-                actors[provider] = connection
-                readers = {"archive-reader": "reader"}
-                if provider in MEETINGS:
-                    readers["summary-viewer"] = "manager"
-                for source_user, employee in readers.items():
-                    status, _, result = self.mutate("PUT", f"/api/v1/admin/sources/{connection}/user-links", {
-                        "externalUserKey": source_user, "userId": str(self.users[employee]), "state": "VERIFIED",
-                        "verificationRef": "fixture-source-reader-proof",
-                    }, self.system)
-                    self.assertEqual(status, 200, result)
-            spec = self.scope_spec(kind=kind, ids=[external])
-            if kind == "MINUTES":
-                spec["selector"]["meetingLinks"] = {external: {
-                    "meetingId": MEETINGS[provider], "startedAt": OBSERVED.isoformat(),
-                }}
-            status, _, result = self.mutate("POST", f"/api/v1/admin/sources/{actors[provider]}/scopes", spec, self.system)
-            self.assertEqual(status, 201, result)
-            scopes[result["data"]["id"]] = (provider, external, count)
-        return scopes
-
-    def run_scopes(self, scopes, worker):
-        runs = {}
-        for scope, expected in scopes.items():
-            status, _, result = self.mutate("POST", f"/api/v1/admin/scopes/{scope}/runs", {
-                "kind": "BACKFILL", "from": START.isoformat(), "to": END.isoformat(),
-            }, self.system)
-            self.assertEqual(status, 202, result)
-            runs[result["data"]["runId"]] = expected
+class SixSourceArchiveFixture:
+    def drain_archive(self, worker):
         for _ in range(100):
             if not worker.run_once():
                 break
         else:
             self.fail("Archive fixture exceeded the expected outbox workload")
-        for run, (provider, selector, count) in runs.items():
-            status, _, result = self.request("GET", f"/api/v1/admin/runs/{run}", cookies={SESSION_COOKIE: self.system[0]})
-            self.assertEqual(status, 200, result)
-            data = result["data"]
-            self.assertEqual((data["state"], data["counts"]), ("COMPLETED", {"STORED": count}), (provider, selector, data))
+
+    def archived_rows(self, runs):
         with self.db.cursor(row_factory=dict_row) as cursor:
             return cursor.execute(
                 """SELECT c.provider, a.id AS archive_id, a.artifact_kind AS kind, a.discovered_key, a.source_revision_key AS revision,
                           a.acquisition_mode, a.source_locator, o.external_key, o.source_url, v.source_revision_key AS version_revision,
-                          i.id AS item_id,v.id AS version_id,v.version_no,v.body_text,b.bucket,b.object_key,b.sha256,b.size_bytes,
+                          i.id AS item_id,v.id AS version_id,v.version_no,v.body_text,b.bucket,b.object_key,b.sha256,b.size_bytes,b.content_type,
                           m.external_meeting_key,parent.external_key AS parent_message
                    FROM public.ingest_item a JOIN public.source_object o ON o.id=a.source_object_id
                    JOIN public.source_connection c ON c.id=o.connection_id JOIN public.kb_item i ON i.id=a.item_id
@@ -162,24 +125,100 @@ class SixSourceArchiveTests(IngestFixture, unittest.TestCase):
             if row["kind"] == "MEETING_MINUTES":
                 grants.append({"externalUserKey": "summary-viewer", "actions": ["VIEW", "PREVIEW"]})
             versions[row["item_id"]].append({"versionId": str(row["version_id"]), "grants": grants})
-        checked, = self.db.execute("SELECT clock_timestamp() - interval '1 second'").fetchone()
+        checked, = self.db.execute("SELECT clock_timestamp()").fetchone()
         for item, rules in versions.items():
             revision, = self.db.execute("SELECT revision FROM public.kb_item WHERE id=%s", (item,)).fetchone()
-            status, _, result = self.request("PUT", f"/api/v1/items/{item}/source-acl",
-                                              cookies={SESSION_COOKIE: self.manager[0]}, csrf=self.manager[1],
-                                              headers={"If-Match": str(revision), "Idempotency-Key": f"archive-{item}"},
-                                              payload={"authorizationRef": "fixture-source-approval", "checkedAt": checked.isoformat(),
-                                                       "validUntil": (checked + timedelta(seconds=180)).isoformat(), "versions": rules})
-            self.assertEqual(status, 200, result)
+            snapshot = {"authorizationRef": "fixture-source-approval", "checkedAt": checked.isoformat(),
+                        "validUntil": (checked + timedelta(seconds=180)).isoformat(), "versions": rules}
+            self.write_archive_acl(item, revision, snapshot)
 
-    def file_response(self, path, actor):
+    def expire_source_access(self, sources, adapters, scopes):
+        sources.expired = True
+        for provider in ("WECOM", "TENCENT_MEETING", "FEISHU_MEETING"):
+            with self.assertRaisesRegex(PermanentTaskError, f"{provider}_MEDIA_HTTP_403"):
+                with sources.media(provider).download(sources.link(provider)):
+                    self.fail("Expired source link was accepted")
+        for provider in ("DINGTALK", "FEISHU", "DINGTALK_MEETING"):
+            identifier = next(key for key, values in scopes.items() if values[0] == provider)
+            scope = load_scope(self.db, UUID(identifier), uuid4().hex)
+            with self.assertRaisesRegex(PermanentTaskError, "FIXTURE_SOURCE_ACCESS_EXPIRED"):
+                adapters[provider].discover(scope, START, END, None)
+
+    def raw_archive_file(self, path, cookie):
         connection = HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
-            connection.request("GET", path, headers={"Cookie": f"{SESSION_COOKIE}={actor[0]}"})
+            connection.request("GET", path, headers={"Cookie": f"{SESSION_COOKIE}={cookie}"})
             response = connection.getresponse()
             return response.status, response.headers, response.read()
         finally:
             connection.close()
+
+    def check_download(self, row, headers, raw):
+        self.assertEqual(int(headers["Content-Length"]), len(raw))
+        if row["object_key"]:
+            self.assertEqual((len(raw), hashlib.sha256(raw).hexdigest()), (row["size_bytes"], row["sha256"]))
+            self.assertEqual(headers["ETag"], f'"{row["sha256"]}"')
+            self.assertEqual(headers.get_content_type(), row["content_type"])
+        elif row["kind"] == "MEETING_TRANSCRIPT":
+            expected = SEGMENTS[row["provider"]]
+            self.assertEqual(json.loads(raw), [dict(zip(("startMs", "endMs", "text"), expected, strict=True))])
+        else:
+            self.assertEqual(raw.decode(), row["body_text"])
+
+
+class SixSourceArchiveTests(SixSourceArchiveFixture, IngestFixture, unittest.TestCase):
+    def make_scopes(self):
+        scopes = {}
+        actors = {}
+        for provider, kind, external, count in SCOPES:
+            if provider not in actors:
+                config = {"providerTenantKey": "corp-a", "credentialRef": "env:KB_SIX_SOURCE_WECOM_FIXTURE"} if provider == "WECOM" else {}
+                connection = self.connection(self.system, provider, **config)
+                actors[provider] = connection
+                readers = {"archive-reader": "reader"}
+                if provider in MEETINGS:
+                    readers["summary-viewer"] = "manager"
+                for source_user, employee in readers.items():
+                    status, _, result = self.mutate("PUT", f"/api/v1/admin/sources/{connection}/user-links", {
+                        "externalUserKey": source_user, "userId": str(self.users[employee]), "state": "VERIFIED",
+                        "verificationRef": "fixture-source-reader-proof",
+                    }, self.system)
+                    self.assertEqual(status, 200, result)
+            spec = self.scope_spec(kind=kind, ids=[external])
+            if kind == "MINUTES":
+                spec["selector"]["meetingLinks"] = {external: {
+                    "meetingId": MEETINGS[provider], "startedAt": OBSERVED.isoformat(),
+                }}
+            status, _, result = self.mutate("POST", f"/api/v1/admin/sources/{actors[provider]}/scopes", spec, self.system)
+            self.assertEqual(status, 201, result)
+            scopes[result["data"]["id"]] = (provider, external, count)
+        return scopes
+
+    def run_scopes(self, scopes, worker):
+        runs = {}
+        for scope, expected in scopes.items():
+            status, _, result = self.mutate("POST", f"/api/v1/admin/scopes/{scope}/runs", {
+                "kind": "BACKFILL", "from": START.isoformat(), "to": END.isoformat(),
+            }, self.system)
+            self.assertEqual(status, 202, result)
+            runs[result["data"]["runId"]] = expected
+        self.drain_archive(worker)
+        for run, (provider, selector, count) in runs.items():
+            status, _, result = self.request("GET", f"/api/v1/admin/runs/{run}", cookies={SESSION_COOKIE: self.system[0]})
+            self.assertEqual(status, 200, result)
+            data = result["data"]
+            self.assertEqual((data["state"], data["counts"]), ("COMPLETED", {"STORED": count}), (provider, selector, data))
+        return self.archived_rows(runs)
+
+    def write_archive_acl(self, item, revision, snapshot):
+        status, _, result = self.request("PUT", f"/api/v1/items/{item}/source-acl",
+                                         cookies={SESSION_COOKIE: self.manager[0]}, csrf=self.manager[1],
+                                         headers={"If-Match": str(revision), "Idempotency-Key": f"archive-{item}"},
+                                         payload=snapshot)
+        self.assertEqual(status, 200, result)
+
+    def file_response(self, path, actor):
+        return self.raw_archive_file(path, actor[0])
 
     def check_archived_access(self, rows):
         reader = self.login_as("reader")
@@ -190,15 +229,7 @@ class SixSourceArchiveTests(IngestFixture, unittest.TestCase):
             with self.subTest(provider=row["provider"], kind=row["kind"], version=row["version_no"]):
                 response, headers, raw = self.file_response(path + "/download", reader)
                 self.assertEqual(response, 200)
-                self.assertEqual(int(headers["Content-Length"]), len(raw))
-                if row["object_key"]:
-                    self.assertEqual((len(raw), hashlib.sha256(raw).hexdigest()), (row["size_bytes"], row["sha256"]))
-                    self.assertEqual(headers["ETag"], f'"{row["sha256"]}"')
-                elif row["kind"] == "MEETING_TRANSCRIPT":
-                    expected = SEGMENTS[row["provider"]]
-                    self.assertEqual(json.loads(raw), [dict(zip(("startMs", "endMs", "text"), expected, strict=True))])
-                else:
-                    self.assertEqual(raw.decode(), row["body_text"])
+                self.check_download(row, headers, raw)
                 for denied in (self.manager, other):
                     status, denied_headers, _ = self.file_response(path + "/download", denied)
                     expected = 403 if denied == self.manager and row["kind"] == "MEETING_MINUTES" else 404
@@ -239,16 +270,7 @@ class SixSourceArchiveTests(IngestFixture, unittest.TestCase):
         self.assertEqual(len(self.storage.objects), 10)
         self.release(rows)
 
-        sources.expired = True
-        for provider in ("WECOM", "TENCENT_MEETING", "FEISHU_MEETING"):
-            with self.assertRaisesRegex(PermanentTaskError, f"{provider}_MEDIA_HTTP_403"):
-                with sources.media(provider).download(sources.link(provider)):
-                    self.fail("Expired source link was accepted")
-        for provider in ("DINGTALK", "FEISHU", "DINGTALK_MEETING"):
-            identifier = next(key for key, values in scopes.items() if values[0] == provider)
-            scope = load_scope(self.db, UUID(identifier), uuid4().hex)
-            with self.assertRaisesRegex(PermanentTaskError, "FIXTURE_SOURCE_ACCESS_EXPIRED"):
-                adapters[provider].discover(scope, START, END, None)
+        self.expire_source_access(sources, adapters, scopes)
         last_origin_call = sources.calls
         self.check_archived_access(rows)
         self.assertEqual(sources.calls, last_origin_call)

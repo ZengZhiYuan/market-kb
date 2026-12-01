@@ -147,6 +147,8 @@ def consume_state(
     browser_token: str | None,
     authorization_code: str | None,
     trace_id: str,
+    *,
+    local_identity: bool = False,
 ) -> tuple[str, str]:
     if not token_matches_format(state):
         raise AuthError(400, "INVALID_ARGUMENT", "OAUTH_STATE_INVALID", trace_id)
@@ -161,8 +163,7 @@ def consume_state(
                     SELECT id, context ->> 'browser_digest', context ->> 'return_to', consumed_at
                     FROM public.auth_request
                     WHERE kind = 'DINGTALK_STATE' AND digest = %s AND client_id = %s AND redirect_uri = %s
-                    FOR UPDATE
-                    """,
+                    """ + (" AND identity_source='LOCAL'" if local_identity else "") + " FOR UPDATE",
                     (digest_token(state), config.client_id, config.redirect_uri),
                 ).fetchone()
                 if record is None:
@@ -173,7 +174,7 @@ def consume_state(
                     raise AuthError(400, "INVALID_ARGUMENT", "OAUTH_BROWSER_MISMATCH", trace_id)
                 if consumed_at is not None:
                     raise AuthError(400, "INVALID_ARGUMENT", "OAUTH_STATE_REPLAY", trace_id)
-                if not valid_return_path(return_to):
+                if not (valid_local_return_path(return_to) if local_identity else valid_return_path(return_to)):
                     raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", "OAUTH_STORED_RETURN_PATH_INVALID", trace_id)
                 context = {"authorization_code_digest": digest_token(authorization_code)} if authorization_code else {}
                 consumed = connection.execute(
@@ -331,10 +332,21 @@ def valid_return_path(target: str | None) -> bool:
     return isinstance(target, str) and (target in RETURN_PATHS or MCP_CONTINUE_PATH.fullmatch(target) is not None)
 
 
-def begin_dingtalk(request: Request, database_url: str, oauth: DingTalkClient | None, return_to: str) -> RedirectResponse:
+def valid_local_return_path(target: str | None) -> bool:
+    if not isinstance(target, str) or len(target) > 2048 or any(char.isspace() or char == "\\" for char in target):
+        return False
+    if re.fullmatch(r"/(?:codex/)?oauth/continue\?resume=[A-Za-z0-9_-]{43}", target):
+        return True
+    path, _, _query = target.partition("?")
+    return "#" not in target and (path in {"/kb", "/kb/workspace", "/kb/account", "/kb/admin/users"}
+                                  or re.fullmatch(r"/kb/items/[0-9a-fA-F-]{36}", path) is not None)
+
+
+def begin_dingtalk(request: Request, database_url: str, oauth: DingTalkClient | None, return_to: str, *,
+                   local_identity: bool = False) -> RedirectResponse:
     request_id = uuid4()
     trace_id = request_id.hex
-    if not valid_return_path(return_to):
+    if not (valid_local_return_path(return_to) if local_identity else valid_return_path(return_to)):
         raise ValueError("Invalid internal DingTalk return path")
     provider = require_oauth(oauth, trace_id)
     config = provider.config
@@ -344,10 +356,11 @@ def begin_dingtalk(request: Request, database_url: str, oauth: DingTalkClient | 
         browser_token = secrets.token_urlsafe(32)
     context = {"browser_digest": digest_token(browser_token), "return_to": return_to}
     with auth_connection(database_url, trace_id) as connection:
+        identity_column, identity_value = (", identity_source", ", 'LOCAL'") if local_identity else ("", "")
         connection.execute(
-            """
-            INSERT INTO public.auth_request (id, kind, digest, client_id, redirect_uri, context, expires_at)
-            VALUES (%s, 'DINGTALK_STATE', %s, %s, %s, %s, clock_timestamp() + make_interval(secs => %s))
+            f"""
+            INSERT INTO public.auth_request (id, kind, digest, client_id, redirect_uri, context, expires_at{identity_column})
+            VALUES (%s, 'DINGTALK_STATE', %s, %s, %s, %s, clock_timestamp() + make_interval(secs => %s){identity_value})
             """,
             (request_id, digest_token(state), config.client_id, config.redirect_uri, Jsonb(context), STATE_TTL_SECONDS),
         )

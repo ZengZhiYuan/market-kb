@@ -17,6 +17,7 @@
     <p id="notice" role="status" aria-live="polite" class="identity-note" hidden></p>
     <section id="guest" class="identity-section" hidden>
       <h1 id="guest-heading">登录</h1>
+      <div class="identity-actions" id="scan-login" hidden><a class="primary action" id="scan-login-link" href="/auth/dingtalk/start">钉钉扫码登录</a></div>
       <form id="sign-in" class="identity-form" method="post">
         <label>登录名<input name="loginName" autocomplete="username" maxlength="128" required></label>
         <label>密码<input type="password" name="password" autocomplete="current-password" maxlength="128" required></label>
@@ -81,6 +82,13 @@
           <label>一次性凭据<input id="issued-token" readonly autocomplete="off"></label>
           <p id="issued-expiry" class="identity-note"></p>
         </div>
+      </form>
+      <form id="bind-dingtalk-login" class="identity-form" method="post" hidden>
+        <h2>钉钉登录绑定</h2>
+        <p id="dingtalk-login-status" class="identity-note"></p>
+        <label>钉钉企业员工 ID<input name="externalUserId" autocomplete="off" maxlength="256"></label>
+        <label>核验依据或变更原因<input name="reason" autocomplete="off" maxlength="500" required></label>
+        <div class="identity-actions"><button class="primary" type="submit" value="BIND">保存绑定</button><button type="submit" value="REVOKE" id="revoke-dingtalk-login" hidden>撤销绑定</button></div>
       </form>
       <section id="source-links" class="identity-section" hidden>
         <h2>来源账号绑定</h2>

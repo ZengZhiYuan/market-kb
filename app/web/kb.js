@@ -23,6 +23,7 @@ const stateNames = { ACTIVE: '已上架', PENDING: '待审核', TRASHED: '已下
 const viewTitles = { directory: '资料目录', starred: '我的收藏', trash: '已下架', manage: '资料管理', audit: '审计记录', search: '搜索结果', jobs: '采集任务' };
 const sourceNames = { DINGTALK: '钉钉', DINGTALK_MEETING: '钉钉会议', WECOM: '企业微信', TENCENT_MEETING: '腾讯会议',
   FEISHU: '飞书', FEISHU_MEETING: '飞书会议' };
+const declaredSourceNames = { ...sourceNames, OTHER: '其他平台' };
 const jobNames = { BACKFILL: '历史回补', INCREMENTAL: '增量采集', IMPORT: '授权导入' };
 const jobStates = { QUEUED: '待执行', RUNNING: '执行中', COMPLETED: '已完成', FAILED: '失败', NEEDS_ATTENTION: '待处理',
   WAITING_SOURCE: '等待来源产物', PENDING: '待归档', STORED: '已归档', BLOCKED: '授权受限', NOT_GENERATED: '源端未生成' };
@@ -587,6 +588,7 @@ function showVersion(item, selected, versions, locator = null) {
   const metadata = [
     ['空间', workspace?.name],
     ['来源', sourceName(item)],
+    ['来源平台（上传人填写）', declaredSourceNames[selected.declaredSourcePlatform]],
     ['更新时间', shortDate.format(new Date(item.updatedAt))],
     ['版本', `V${selected.versionNo}${selected.id === item.defaultVersionId ? '（默认）' : ''}`],
   ];
@@ -944,8 +946,18 @@ function editUpload(item) {
   };
   if (item) Object.assign(destination, { targetItemId: item.id, expectedVersionId: item.defaultVersionId });
   const file = input('选择文件', 'file', { type: 'file', accept: Object.keys(mimeTypes).map((ext) => `.${ext}`).join(',') });
-  edit(item ? '上传新版本' : '上传文件', item?.title || '', [file],
-    (form) => upload(destination, form.get('file')));
+  const fields = [file];
+  if (localWorkspace) {
+    const source = Object.assign(node('select'), { name: 'declaredSourcePlatform' });
+    source.add(new Option('不填写', ''));
+    for (const [platform, name] of Object.entries(declaredSourceNames)) source.add(new Option(name, platform));
+    fields.push(field('来源平台（选填）', source));
+  }
+  edit(item ? '上传新版本' : '上传文件', item?.title || '', fields, (form) => {
+    const declaredSourcePlatform = form.get('declaredSourcePlatform');
+    if (declaredSourcePlatform) destination.declaredSourcePlatform = declaredSourcePlatform;
+    return upload(destination, form.get('file'));
+  });
 }
 
 async function signedPut(signature, body, traceId, part) {

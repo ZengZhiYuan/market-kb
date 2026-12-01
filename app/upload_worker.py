@@ -31,7 +31,8 @@ def record_failure(connection: Connection, upload: Upload, task: OutboxTask, cod
 
 
 def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) -> None:
-    upload = load_upload(connection, task.aggregate_id, task.trace_id)
+    corp = task.payload["corpId"]
+    upload = load_upload(connection, task.aggregate_id, task.trace_id, local_identity=corp is None)
     if upload.state != "VERIFYING":
         if upload.state in {"FAILED", "COMPLETED"}:
             return
@@ -40,7 +41,6 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
         record_failure(connection, upload, task, "UPLOAD_STORAGE_OR_MANIFEST_INVALID")
         return
 
-    corp = task.payload["corpId"]
     if corp is not None and connection.execute("SELECT to_regclass('public.kb_user') IS NOT NULL").fetchone()[0]:
         record_failure(connection, upload, task, "UPLOAD_LEGACY_IDENTITY_REVOKED")
         return
@@ -84,7 +84,7 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
         connection.execute("SELECT id FROM public.source_connection WHERE id=%s FOR SHARE", (imported.connection_id,)).fetchone()
         connection.execute("SELECT id FROM public.source_scope WHERE id=%s FOR SHARE", (imported.scope_id,)).fetchone()
     lock_destination(connection, upload)
-    upload = load_upload(connection, upload.id, task.trace_id, lock=True)
+    upload = load_upload(connection, upload.id, task.trace_id, local_identity=corp is None, lock=True)
     if upload.state != "VERIFYING":
         return
     try:
@@ -122,6 +122,9 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
         """,
         (item, blob, upload.user_id, imported.revision if imported else None, publish, item),
     ).fetchone()
+    if upload.declared_source_platform is not None:
+        connection.execute("UPDATE public.kb_version SET declared_source_platform=%s WHERE id=%s",
+                           (upload.declared_source_platform, version))
     (revision,) = connection.execute(
         """
         UPDATE public.kb_item SET current_version_id = CASE WHEN %s THEN %s ELSE current_version_id END,
@@ -146,7 +149,8 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
             payload=payload, trace_id=task.trace_id)
     append_audit(connection, actor_kind="SYSTEM", actor_user_id=upload.user_id, space_id=upload.space_id,
                  resource_id=upload.id, version_id=version, action="UPLOAD_VERIFY", result="SUCCESS", trace_id=task.trace_id,
-                 details=payload)
+                 details={**payload, "declaredSourcePlatform": upload.declared_source_platform}
+                 if upload.declared_source_platform else payload)
 
 
 def finish_export_upload(connection: Connection, task: OutboxTask, upload: Upload, imported: ImportTarget,

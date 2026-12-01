@@ -149,9 +149,10 @@ def item_metadata(access: ItemAccess, decisions: list[ItemRead]) -> list[dict]:
 def version_metadata(access: ItemAccess, decisions: tuple[ItemRead, ...]) -> list[dict]:
     if not decisions:
         return []
+    source_column = "v.declared_source_platform" if access.local_source_identity else "NULL"
     rows = access.connection.execute(
-        """
-        SELECT v.id, v.version_no, v.created_at, v.released_at, v.content_at,
+        f"""
+        SELECT v.id, v.version_no, v.created_at, v.released_at, v.content_at, {source_column},
                CASE WHEN b.id IS NOT NULL THEN b.content_type
                     WHEN v.body_text IS NOT NULL THEN 'text/plain'
                     WHEN v.source_payload IS NOT NULL THEN 'application/json' END,
@@ -166,10 +167,11 @@ def version_metadata(access: ItemAccess, decisions: tuple[ItemRead, ...]) -> lis
     versions = {row[0]: row[1:] for row in rows}
     result = []
     for decision in decisions:
-        number, created_at, released_at, content_at, content_type, size_bytes = versions[decision.version_id]
+        number, created_at, released_at, content_at, declared_source, content_type, size_bytes = versions[decision.version_id]
         result.append({
             "id": str(decision.version_id), "versionNo": number, "contentType": content_type, "sizeBytes": size_bytes,
             "createdAt": created_at.isoformat(), "releasedAt": released_at.isoformat(),
+            "declaredSourcePlatform": declared_source,
             "contentAt": content_at.isoformat() if content_at is not None else None, "actions": list(decision.actions),
         })
     return result

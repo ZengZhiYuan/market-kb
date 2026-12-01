@@ -31,6 +31,7 @@ let citationVersionPath;
 let activeModules = new Set();
 let moduleChoices;
 let selectedPermission;
+let loginOptions = { dingtalkScan: false, password: true };
 
 function notice(message = '') {
   $('notice').textContent = message;
@@ -86,9 +87,17 @@ async function perform(button, operation) {
 }
 
 function showEnrollment(visible) {
-  $('sign-in').hidden = visible;
+  $('sign-in').hidden = visible || !loginOptions.password;
+  $('scan-login').hidden = visible || !loginOptions.dingtalkScan;
   $('enrollment').hidden = !visible;
   $('guest-heading').textContent = visible ? '设置密码' : '登录';
+}
+
+function scanReturnPath() {
+  if (agentContinue) return agentContinue;
+  if (location.pathname !== '/kb/login') return location.pathname + location.search;
+  const workspace = sessionStorage.getItem('kb-workspace-return');
+  return workspace?.startsWith('/kb/workspace?') ? workspace : '/kb/workspace';
 }
 
 function continueLogin() {
@@ -207,19 +216,26 @@ function selectUser(user) {
   clearCredential();
   const previous = selected?.userId === user.userId ? selected : null;
   selected = { ...user, sourceLinks: user.sourceLinks ?? previous?.sourceLinks ?? [],
-    spaceRoles: user.spaceRoles ?? previous?.spaceRoles ?? [] };
+    spaceRoles: user.spaceRoles ?? previous?.spaceRoles ?? [],
+    dingTalkLogin: Object.hasOwn(user, 'dingTalkLogin') ? user.dingTalkLogin : previous?.dingTalkLogin };
   $('edit-user').reset();
   $('edit-user').hidden = !activeModules.has('accounts');
   $('edit-heading').textContent = `${user.displayName} · ${states[user.status]}`;
   $('edit-user').elements.displayName.value = user.displayName;
   const issue = $('issue-token');
-  issue.hidden = user.status === 'DISABLED';
+  issue.hidden = user.status === 'DISABLED' || user.loginMethod === 'DINGTALK' || !loginOptions.password;
   issue.value = user.status === 'ACTIVE' ? 'RESET' : 'ACTIVATE';
   issue.textContent = issue.value === 'RESET' ? '重置密码' : '签发激活凭据';
   const change = $('change-state');
   change.hidden = !user.loginName;
   change.value = user.status === 'DISABLED' ? 'ACTIVE' : 'DISABLED';
   change.textContent = change.value === 'ACTIVE' ? '重新启用' : '停用';
+  const loginBinding = $('bind-dingtalk-login');
+  loginBinding.reset();
+  loginBinding.hidden = !loginOptions.dingtalkScan || !activeModules.has('accounts');
+  loginBinding.elements.externalUserId.value = selected.dingTalkLogin?.externalUserId ?? '';
+  $('dingtalk-login-status').textContent = selected.dingTalkLogin ? '已核验绑定' : '尚未绑定';
+  $('revoke-dingtalk-login').hidden = !selected.dingTalkLogin;
   if (activeModules.has('source_identities')) renderSourceLinks();
   if (activeModules.has('space_roles')) renderSpaceRoles();
   $('module-heading').textContent = `${selected.displayName}的模块权限`;
@@ -331,7 +347,13 @@ async function loadUsers(append = false) {
     name.textContent = user.loginName ? `${user.displayName} · ${user.loginName}` : user.displayName;
     status.textContent = states[user.status];
     button.append(name, status);
-    button.addEventListener('click', () => perform(button, async () => selectUser(await api(`${usersPath}/${user.userId}`))));
+    button.addEventListener('click', () => perform(button, async () => {
+      const path = `${usersPath}/${user.userId}`;
+      const [account, identity] = await Promise.all([
+        api(path), loginOptions.dingtalkScan && activeModules.has('accounts') ? api(`${path}/dingtalk-login`) : null,
+      ]);
+      selectUser({ ...account, ...identity });
+    }));
     row.append(button);
     $('user-rows').append(row);
   }
@@ -486,6 +508,9 @@ async function loadDirectory(space, trail, cursor = null) {
 
 $('show-enrollment').addEventListener('click', () => { notice(); showEnrollment(true); });
 $('show-login').addEventListener('click', () => { notice(); $('enrollment').reset(); showEnrollment(false); });
+$('scan-login-link').addEventListener('click', () => {
+  sessionStorage.removeItem('kb-workspace-return');
+});
 $('sign-in').addEventListener('submit', (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -565,6 +590,20 @@ $('bind-source').addEventListener('submit', (event) => {
   void perform(event.submitter, () => saveSourceLink(userId, { connectionId, provider: source.provider,
     providerTenantKey: source.providerTenantKey, externalUserKey, verificationRef }, 'VERIFIED'));
 });
+$('bind-dingtalk-login').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const { userId, revision } = selected;
+  const { externalUserId, reason } = Object.fromEntries(new FormData(event.currentTarget));
+  const action = event.submitter.value;
+  if (action === 'BIND' && !externalUserId.trim()) return notice('请填写钉钉企业员工 ID。');
+  const body = action === 'BIND' ? { action, externalUserId, reason } : { action, reason };
+  void perform(event.submitter, async () => {
+    const account = await api(`${usersPath}/${userId}/dingtalk-login`, { method: 'POST', body, revision });
+    if (selected?.userId === userId) selectUser(account);
+    notice(action === 'BIND' ? '钉钉登录绑定已保存。' : '钉钉登录绑定已撤销。');
+    await loadUsers();
+  });
+});
 $('configure-spaces').addEventListener('submit', (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -588,6 +627,9 @@ window.addEventListener('pageshow', (event) => {
 
 async function boot() {
   try {
+    loginOptions = await api(`${sessionPath}/login-options`);
+    $('scan-login-link').href = `/auth/dingtalk/start?${new URLSearchParams({ returnTo: scanReturnPath() })}`;
+    showEnrollment(false);
     session = await api(sessionPath);
     if (agentContinue || sessionStorage.getItem('kb-workspace-return')) {
       if (continueLogin()) return;

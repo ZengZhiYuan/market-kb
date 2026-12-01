@@ -9,11 +9,12 @@ from app.catalog import register_catalog
 from app.catalog_mutations import register_catalog_mutations
 from app.config import require_database_url
 from app.dingtalk import DingTalkClient
+from app.dingtalk_login import configured_scan_client, register_dingtalk_login, scan_admin_ready
 from app.file_gateway import register_file_gateway
 from app.ingest_routes import register_ingest
 from app.item_lifecycle import register_item_lifecycle
 from app.local_accounts import register_local_accounts
-from app.local_auth import register_local_auth
+from app.local_auth import register_local_auth, scan_only
 from app.local_source_links import register_local_source_links
 from app.local_spaces import register_local_spaces
 from app.mcp_api import register_mcp
@@ -38,6 +39,7 @@ def create_app(
     *,
     database_url: str | None = None,
     dingtalk: DingTalkClient | None = None,
+    dingtalk_login: DingTalkClient | None = None,
     storage: ObjectStore | None = None,
     workbuddy: WorkBuddyConfig | None = None,
     codex: CodexConfig | None = None,
@@ -47,9 +49,12 @@ def create_app(
     migrations = load_migrations()
     app = FastAPI(title="宋城企业知识库", docs_url=None, redoc_url=None, openapi_url=None)
     objects = storage if storage is not None else OSSStorage.from_env()
+    scan_client = None
     if dingtalk is None:
         register_local_auth(app, database_url)
         register_local_accounts(app, database_url)
+        scan_client = dingtalk_login if dingtalk_login is not None else configured_scan_client()
+        register_dingtalk_login(app, database_url, scan_client)
         register_local_source_links(app, database_url)
         register_local_spaces(app, database_url)
         register_module_permissions(app, database_url)
@@ -85,6 +90,11 @@ def create_app(
         try:
             with psycopg.connect(database_url, connect_timeout=3, options="-c statement_timeout=3000") as connection:
                 verify_schema(connection, migrations)
+                if scan_client is not None and scan_only() and not scan_admin_ready(connection, scan_client.config.corp_id):
+                    LOGGER.error("health_dingtalk_admin_not_ready trace_id=%s", trace_id)
+                    return JSONResponse(status_code=503, content={
+                        "status": "unavailable", "code": "DINGTALK_ADMIN_NOT_READY", "traceId": trace_id,
+                    })
         except MigrationError as error:
             LOGGER.error("health_schema_not_ready trace_id=%s reason=%s", trace_id, error)
             return JSONResponse(

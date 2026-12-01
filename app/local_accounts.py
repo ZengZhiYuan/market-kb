@@ -17,13 +17,16 @@ from app.audit import append_audit
 from app.module_access import effective_modules, require_module
 from app.config import require_database_url
 from app.idempotency import complete_request, request_key_digest, reserve_request
-from app.local_auth import ENROLLMENT_SECONDS, AuthInput, LocalAuthRoute, LocalSession, NamedLoginInput, auth_result, login_key, read_local_session
+from app.local_auth import (
+    ENROLLMENT_SECONDS, AuthInput, LocalAuthRoute, LocalSession, NamedLoginInput, auth_result, login_key, read_local_session,
+    require_password_login, scan_only,
+)
 from app.space_access import local_role_assignments
 from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token, verify_web_csrf
 
 
 ADMIN_USERS_PATH = "/api/v1/admin/users"
-USER_FIELDS = "id, login_name, display_name, status, revision"
+USER_FIELDS = "id, login_name, display_name, status, revision, login_method"
 REVISION_PATTERN = re.compile(r'(?:([0-9]{1,19})|"([0-9]{1,19})")')
 DisplayName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
@@ -74,7 +77,7 @@ def account_conflict(trace: str, reason: str, message: str) -> AuthError:
 
 def user_data(row: dict) -> dict:
     return {"userId": str(row["id"]), "loginName": row["login_name"], "displayName": row["display_name"],
-            "status": row["status"], "revision": row["revision"]}
+            "status": row["status"], "revision": row["revision"], "loginMethod": row["login_method"]}
 
 
 def get_user(connection: Connection, user: UUID, trace: str) -> dict:
@@ -160,18 +163,23 @@ def revoke_enrollment(connection: Connection, user: UUID) -> None:
     )
 
 
+def require_alternate_admin(connection: Connection, user: UUID, trace: str) -> None:
+    connection.execute("SELECT pg_advisory_xact_lock(7011,23)")
+    last_admin, = connection.execute(
+        """SELECT EXISTS (SELECT FROM public.kb_system_admin WHERE user_id=%s AND revoked_at IS NULL)
+                  AND NOT EXISTS (SELECT FROM public.kb_system_admin a JOIN public.kb_user u ON u.id=a.user_id
+                                  WHERE a.user_id<>%s AND a.revoked_at IS NULL AND u.status='ACTIVE'
+                                    AND (NOT %s OR u.login_method='DINGTALK'))""",
+        (user, user, scan_only()),
+    ).fetchone()
+    if last_admin:
+        raise account_conflict(trace, "LOCAL_LAST_ADMIN", "请先保留另一名有效的系统管理员。")
+
+
 def update_account(connection: Connection, user: UUID, row: dict, body: UserUpdate, trace: str) -> dict:
     status = row["status"]
     if body.status == "DISABLED" and status != "DISABLED":
-        last_admin, = connection.execute(
-            """
-            SELECT EXISTS (SELECT FROM public.kb_system_admin WHERE user_id=%s AND revoked_at IS NULL)
-               AND NOT EXISTS (SELECT FROM public.kb_system_admin a JOIN public.kb_user u ON u.id=a.user_id
-                               WHERE a.user_id<>%s AND a.revoked_at IS NULL AND u.status='ACTIVE')
-            """, (user, user),
-        ).fetchone()
-        if last_admin:
-            raise account_conflict(trace, "LOCAL_LAST_ADMIN", "请先保留另一名有效的系统管理员。")
+        require_alternate_admin(connection, user, trace)
         revoke_sessions_and_codes(connection, user)
         revoke_enrollment(connection, user)
         status = "DISABLED"
@@ -202,6 +210,9 @@ def issue_credential(connection: Connection, user: UUID, issuer: UUID, kind: str
 
 
 def issue_for_account(connection: Connection, user: UUID, issuer: UUID, row: dict, body: EnrollmentIssue, trace: str) -> tuple[dict, dict]:
+    require_password_login(trace)
+    if row["login_method"] != "PASSWORD":
+        raise account_conflict(trace, "LOCAL_PASSWORD_ENROLLMENT_DISABLED", "该员工使用钉钉扫码登录。")
     kind = body.kind
     status = row["status"]
     if kind == "RESET" and status == "PENDING":
@@ -227,7 +238,8 @@ def admin_write(request: Request, database_url: str, action: str, body: AuthInpu
     if key is None:
         raise AuthError(400, "INVALID_ARGUMENT", "LOCAL_ACCOUNT_IDEMPOTENCY_KEY_INVALID", trace,
                         public_message="请提供有效的幂等键。")
-    fingerprint = digest_token(json.dumps([str(target), revision, body.model_dump(mode="json")], sort_keys=True))
+    inputs = body.model_dump(mode="json")
+    fingerprint = digest_token(json.dumps([str(target), revision, inputs], sort_keys=True))
     with auth_connection(database_url, trace, failure_reason="LOCAL_ACCOUNT_DATABASE_ERROR") as connection, connection.transaction():
         actor = require_admin(connection, request, trace, write=True, target=target, module="accounts")
         slot = (actor.user_id, action, key)
@@ -242,8 +254,8 @@ def admin_write(request: Request, database_url: str, action: str, body: AuthInpu
             return auth_result(recorded[0], replay, status)
         data, transient = change(connection, actor.user_id, trace)
         details = {"response": data}
-        if isinstance(body, (UserUpdate, EnrollmentIssue)):
-            details["reason"] = body.reason
+        if "reason" in inputs:
+            details["reason"] = inputs["reason"]
         append_audit(connection, actor_kind="USER", actor_user_id=actor.user_id, action=action, result="SUCCESS",
                      resource_id=UUID(data["userId"]), trace_id=trace, details=details)
         complete_request(connection, slot, trace, status_code=status)

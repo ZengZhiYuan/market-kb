@@ -1,7 +1,7 @@
 import json
 from contextlib import contextmanager
 from datetime import datetime
-from typing import Annotated, NamedTuple
+from typing import Annotated, Literal, NamedTuple
 from unicodedata import normalize
 from uuid import UUID, uuid4
 
@@ -19,12 +19,14 @@ from app.item_web_access import lock_item_web_actor, read_item_web_actor
 from app.module_access import require_module
 from app.object_storage import ObjectStore, StorageError
 from app.outbox import enqueue
+from app.source_contract import Provider
 from app.upload_validation import FORMATS
 from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token
 
 PART_SIZE = 8 * 1024 * 1024
 MAX_SIZE = 1024 * 1024 * 1024
 UPLOAD_VERIFY = "UPLOAD_VERIFY"
+DeclaredSource = Provider | Literal["OTHER"]
 
 
 class UploadSpec(BaseModel):
@@ -38,6 +40,7 @@ class UploadSpec(BaseModel):
     content_type: Annotated[str, StringConstraints(strict=True, max_length=120)] = Field(alias="contentType")
     size: int = Field(alias="sizeBytes", strict=True, ge=1, le=MAX_SIZE)
     sha256: Annotated[str, StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$")]
+    declared_source_platform: DeclaredSource | None = Field(alias="declaredSourcePlatform", default=None)
 
 
 class Part(BaseModel):
@@ -77,6 +80,7 @@ class Upload(NamedTuple):
     trace_id: str
     error_code: str | None
     parts: list[dict] | None
+    declared_source_platform: DeclaredSource | None
 
     @property
     def part_count(self) -> int:
@@ -99,12 +103,13 @@ def invalid_upload(reason: str, trace_id: str) -> AuthError:
     return AuthError(400, "INVALID_ARGUMENT", reason, trace_id, public_message="上传参数无效。")
 
 
-def load_upload(connection: Connection, upload_id: UUID, trace_id: str, *, lock: bool = False) -> Upload:
+def load_upload(connection: Connection, upload_id: UUID, trace_id: str, *, local_identity: bool, lock: bool = False) -> Upload:
+    source_column = "declared_source_platform" if local_identity else "NULL"
     row = connection.execute(
-        """
+        f"""
         SELECT id,user_id,space_id,parent_id,target_item_id,expected_version_id,import_item_id,file_name,
                declared_content_type,declared_size_bytes,declared_sha256,staging_bucket,staging_key,multipart_id,
-               state,expires_at,result_version_id,trace_id,error_code,completion_parts
+               state,expires_at,result_version_id,trace_id,error_code,completion_parts,{source_column}
         FROM public.upload_session WHERE id = %s
         """ + (" FOR NO KEY UPDATE" if lock else ""), (upload_id,),
     ).fetchone()
@@ -250,6 +255,7 @@ def upload_status(connection: Connection, upload: Upload, now: datetime) -> dict
 def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | None, storage: ObjectStore | None) -> None:
     router = APIRouter(route_class=CatalogRoute)
     corp_id = oauth.config.corp_id if oauth is not None else None
+    local_identity = corp_id is None
 
     @contextmanager
     def authorized(request: Request, trace_id: str, *, write: bool = False):
@@ -273,7 +279,13 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
             raise invalid_upload("UPLOAD_FORMAT_NOT_SUPPORTED", trace_id)
         if (spec.target_id is None) != (spec.expected_version is None) or (spec.import_id is not None and spec.target_id is not None):
             raise invalid_upload("UPLOAD_DESTINATION_INVALID", trace_id)
-        fingerprint = digest_token(json.dumps(spec.model_dump(mode="json"), sort_keys=True))
+        fields = spec.model_dump(mode="json")
+        if spec.declared_source_platform is None:
+            # Keep the request fingerprint for sessions created before 0022.
+            fields.pop("declared_source_platform")
+        elif not local_identity or spec.import_id is not None:
+            raise invalid_upload("UPLOAD_DECLARED_SOURCE_NOT_ALLOWED", trace_id)
+        fingerprint = digest_token(json.dumps(fields, sort_keys=True))
         with authorized(request, trace_id, write=True) as access:
             connection = access.connection
             authorize_target(access, spec, check_revision=False)
@@ -281,7 +293,8 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
             slot = (access.user_id, "UPLOAD_CREATE", key)
             replay = reserve_request(connection, slot, fingerprint, trace_id, "UPLOAD", status_code=201)
             if replay:
-                upload = load_upload(connection, replay_target(connection, access.user_id, slot[1], replay, trace_id), trace_id)
+                upload_id = replay_target(connection, access.user_id, slot[1], replay, trace_id)
+                upload = load_upload(connection, upload_id, trace_id, local_identity=local_identity)
             else:
                 authorize_target(access, spec)
                 upload_id = uuid4()
@@ -296,9 +309,13 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
                     """, (upload_id, access.user_id, spec.space_id, spec.parent_id, spec.target_id, spec.expected_version,
                           spec.import_id, spec.title, spec.content_type, spec.size, spec.sha256, stage, store.bucket, multipart, trace_id),
                 )
-                upload = load_upload(connection, upload_id, trace_id)
+                if spec.declared_source_platform is not None:
+                    connection.execute("UPDATE public.upload_session SET declared_source_platform=%s WHERE id=%s",
+                                       (spec.declared_source_platform, upload_id))
+                upload = load_upload(connection, upload_id, trace_id, local_identity=local_identity)
                 append_audit(connection, actor_kind="USER", actor_user_id=access.user_id, space_id=spec.space_id, resource_id=upload.id,
-                             action=slot[1], result="SUCCESS", trace_id=trace_id)
+                             action=slot[1], result="SUCCESS", trace_id=trace_id,
+                             details={"declaredSourcePlatform": upload.declared_source_platform} if upload.declared_source_platform else None)
                 complete_request(connection, slot, trace_id, status_code=201)
             return result(replay or trace_id, initiation_response(store, upload, access.now, trace_id), status_code=201)
 
@@ -306,7 +323,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
     def parts(request: Request, upload_id: UUID, body: PartsRequest):
         trace_id = uuid4().hex
         with authorized(request, trace_id, write=True) as access:
-            upload = load_upload(access.connection, upload_id, trace_id)
+            upload = load_upload(access.connection, upload_id, trace_id, local_identity=local_identity)
             authorize_target(access, upload)
             seconds = upload_seconds(upload, access.now, trace_id)
             if upload.multipart_id is None or len(set(body.partNumbers)) != len(body.partNumbers) or max(body.partNumbers) > upload.part_count:
@@ -328,7 +345,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
                     for part in sorted(body.parts, key=lambda part: part.partNumber)]
         with authorized(request, trace_id, write=True) as access:
             connection = access.connection
-            upload = load_upload(connection, upload_id, trace_id, lock=True)
+            upload = load_upload(connection, upload_id, trace_id, local_identity=local_identity, lock=True)
             authorize_target(access, upload, check_revision=False)
             expected = list(range(1, upload.part_count + 1)) if upload.multipart_id else []
             if [part["partNumber"] for part in manifest] != expected:
@@ -356,7 +373,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
     def status(request: Request, upload_id: UUID):
         trace_id = uuid4().hex
         with authorized(request, trace_id) as access:
-            upload = load_upload(access.connection, upload_id, trace_id)
+            upload = load_upload(access.connection, upload_id, trace_id, local_identity=local_identity)
             authorize_target(access, upload, check_revision=False)
             return result(trace_id, upload_status(access.connection, upload, access.now))
 

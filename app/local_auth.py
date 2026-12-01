@@ -105,6 +105,18 @@ def verify_local_origin(request: Request, trace: str) -> None:
         raise AuthError(403, "ACTION_FORBIDDEN", "LOCAL_AUTH_ORIGIN_INVALID", trace)
 
 
+def scan_only() -> bool:
+    value = os.environ.get("KB_DINGTALK_SCAN_ONLY", "false").strip().lower()
+    if value not in {"true", "false"}:
+        raise ValueError("KB_DINGTALK_SCAN_ONLY must be true or false")
+    return value == "true"
+
+
+def require_password_login(trace: str) -> None:
+    if scan_only():
+        raise AuthError(403, "ACTION_FORBIDDEN", "LOCAL_PASSWORD_LOGIN_DISABLED", trace, public_message="请使用钉钉扫码登录。")
+
+
 class LocalAuthRoute(APIRoute):
     def get_route_handler(self):
         handle = super().get_route_handler()
@@ -141,9 +153,9 @@ def read_local_session(connection: Connection, token: str | None, trace: str) ->
         FROM public.auth_session s JOIN public.kb_user u ON s.user_id = u.id
         WHERE s.client_kind = 'WEB' AND s.identity_source = 'LOCAL' AND s.client_id = %s
           AND s.credential_digest = %s AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp()
-          AND u.status = 'ACTIVE'
+          AND u.status = 'ACTIVE' AND (NOT %s OR (u.login_method='DINGTALK' AND s.web_auth_method='DINGTALK'))
         """,
-        (LOCAL_WEB_CLIENT, digest_token(token)),
+        (LOCAL_WEB_CLIENT, digest_token(token), scan_only()),
     ).fetchone()
     if session is None:
         raise AuthError(401, "SESSION_EXPIRED", "LOCAL_WEB_SESSION_INACTIVE", trace)
@@ -165,6 +177,27 @@ def lock_local_session(connection: Connection, session: LocalSession) -> None:
     connection.execute("SELECT id FROM public.auth_session WHERE id=%s FOR SHARE", (session.id,)).fetchone()
 
 
+def issue_local_web_session(connection: Connection, request: Request, user: UUID, method: str, trace: str) -> tuple[str, LocalSession]:
+    previous = request.cookies.get(SESSION_COOKIE)
+    if token_matches_format(previous):
+        connection.execute(
+            """UPDATE public.auth_session SET revoked_at=clock_timestamp()
+               WHERE client_kind='WEB' AND identity_source='LOCAL' AND client_id=%s
+                 AND credential_digest=%s AND revoked_at IS NULL""",
+            (LOCAL_WEB_CLIENT, digest_token(previous)),
+        )
+    token = secrets.token_urlsafe(32)
+    session = connection.execute(
+        """INSERT INTO public.auth_session (user_id,client_id,client_kind,identity_source,credential_digest,expires_at,web_auth_method)
+           VALUES (%s,%s,'WEB','LOCAL',%s,clock_timestamp()+make_interval(secs=>%s),%s) RETURNING id""",
+        (user, LOCAL_WEB_CLIENT, digest_token(token), SESSION_TTL_SECONDS, method),
+    ).fetchone()[0]
+    active = read_local_session(connection, token, trace)
+    append_audit(connection, actor_kind="USER", actor_user_id=user, action="WEB_LOGIN",
+                 result="SUCCESS", trace_id=trace, details={"sessionId": str(session), "authMethod": method})
+    return token, active
+
+
 def consume_attempt(connection: Connection, key: str, limit: int) -> bool:
     attempts, = connection.execute(
         """
@@ -179,9 +212,10 @@ def consume_attempt(connection: Connection, key: str, limit: int) -> bool:
     return attempts <= limit
 
 
-def limit_attempts(connection: Connection, request: Request, trace: str, *, username: str | None = None) -> None:
+def limit_attempts(connection: Connection, request: Request, trace: str, *, username: str | None = None,
+                   purpose: str | None = None) -> None:
     client = request.client.host if request.client is not None else "unknown"
-    flow = "login" if username is not None else "enrollment"
+    flow = purpose or ("login" if username is not None else "enrollment")
     limit = LOGIN_CLIENT_LIMIT if username is not None else ENROLL_CLIENT_LIMIT
     with connection.transaction():
         allowed = consume_attempt(connection, f"{flow}:client:{client}", limit)
@@ -229,7 +263,7 @@ def complete_enrollment(connection: Connection, body: EnrollmentInput, trace: st
         """
         SELECT e.id, e.user_id, e.kind FROM public.auth_enrollment e JOIN public.kb_user u ON u.id = e.user_id
         WHERE e.token_digest = %s AND e.consumed_at IS NULL AND e.revoked_at IS NULL
-          AND e.expires_at > clock_timestamp() AND u.status = 'PENDING'
+          AND e.expires_at > clock_timestamp() AND u.status = 'PENDING' AND u.login_method='PASSWORD'
         """, (digest_token(token),),
     ).fetchone()
     if target is None:
@@ -242,8 +276,8 @@ def complete_enrollment(connection: Connection, body: EnrollmentInput, trace: st
         raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", "LOCAL_PASSWORD_HASH_FAILED", trace) from None
     credential, user, kind = target
     with connection.transaction():
-        status, = connection.execute("SELECT status FROM public.kb_user WHERE id=%s FOR UPDATE", (user,)).fetchone()
-        if status != "PENDING":
+        eligibility = connection.execute("SELECT status,login_method FROM public.kb_user WHERE id=%s FOR UPDATE", (user,)).fetchone()
+        if eligibility != ("PENDING", "PASSWORD"):
             raise enrollment_error(trace)
         consumed = connection.execute(
             """
@@ -271,42 +305,25 @@ def register_local_auth(app: FastAPI, database_url: str) -> None:
     @router.post(f"{SESSION_PATH}/login")
     def login(body: LoginInput, request: Request) -> JSONResponse:
         trace = request.state.trace_id
+        require_password_login(trace)
         key = login_key(body.login_name)
         with auth_connection(database_url, trace, failure_reason="LOCAL_LOGIN_DATABASE_ERROR") as connection:
             limit_attempts(connection, request, trace, username=key)
             candidate = connection.execute(
-                "SELECT id, password_hash FROM public.kb_user WHERE login_name_key=%s AND status='ACTIVE'", (key,),
+                "SELECT id, password_hash FROM public.kb_user WHERE login_name_key=%s AND status='ACTIVE' AND login_method='PASSWORD'", (key,),
             ).fetchone()
             valid = check_password(password_bytes(body.password, trace), candidate[1] if candidate else dummy_hash, trace)
             invalid = AuthError(401, "INVALID_CREDENTIALS", "LOCAL_LOGIN_REJECTED", trace, public_message="账号或密码错误。")
             if candidate is None or not valid:
                 raise invalid
             user, expected_hash = candidate
-            token = secrets.token_urlsafe(32)
             with connection.transaction():
                 current = connection.execute(
-                    "SELECT password_hash FROM public.kb_user WHERE id=%s AND status='ACTIVE' FOR UPDATE", (user,),
+                    "SELECT password_hash FROM public.kb_user WHERE id=%s AND status='ACTIVE' AND login_method='PASSWORD' FOR UPDATE", (user,),
                 ).fetchone()
                 if current is None or not hmac.compare_digest(current[0], expected_hash):
                     raise invalid
-                previous = request.cookies.get(SESSION_COOKIE)
-                if token_matches_format(previous):
-                    connection.execute(
-                        """
-                        UPDATE public.auth_session SET revoked_at=clock_timestamp()
-                        WHERE client_kind='WEB' AND identity_source='LOCAL' AND client_id=%s
-                          AND credential_digest=%s AND revoked_at IS NULL
-                        """, (LOCAL_WEB_CLIENT, digest_token(previous)),
-                    )
-                sid, = connection.execute(
-                    """
-                    INSERT INTO public.auth_session (user_id, client_id, client_kind, identity_source, credential_digest, expires_at)
-                    VALUES (%s,%s,'WEB','LOCAL',%s,clock_timestamp()+make_interval(secs => %s)) RETURNING id
-                    """, (user, LOCAL_WEB_CLIENT, digest_token(token), SESSION_TTL_SECONDS),
-                ).fetchone()
-                active = read_local_session(connection, token, trace)
-                append_audit(connection, actor_kind="USER", actor_user_id=user, action="WEB_LOGIN",
-                             result="SUCCESS", trace_id=trace, details={"sessionId": str(sid)})
+                token, active = issue_local_web_session(connection, request, user, "PASSWORD", trace)
         response = auth_result(active.data(token), trace)
         response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL_SECONDS, path="/", httponly=True,
                             secure=secure_cookie(request), samesite="lax")
@@ -315,6 +332,7 @@ def register_local_auth(app: FastAPI, database_url: str) -> None:
     @router.post(f"{SESSION_PATH}/enrollment/complete", status_code=204)
     def enroll(body: EnrollmentInput, request: Request) -> Response:
         trace = request.state.trace_id
+        require_password_login(trace)
         with auth_connection(database_url, trace, failure_reason="LOCAL_ENROLLMENT_DATABASE_ERROR") as connection:
             limit_attempts(connection, request, trace)
             complete_enrollment(connection, body, trace)

@@ -21,7 +21,7 @@ from app.config import ORG_SNAPSHOT_MAX_SECONDS
 from app.dingtalk import DingTalkClient
 from app.item_web_access import read_item_web_actor
 from app.module_access import require_module
-from app.local_auth import LocalSession, lock_local_session, secure_cookie, verify_local_origin
+from app.local_auth import LocalSession, lock_local_session, scan_only, secure_cookie, verify_local_origin
 from app.web_auth import (
     KB_WEB_PATH, PRIVATE_HEADERS, SESSION_COOKIE, AuthError, auth_connection, begin_dingtalk, csrf_token, digest_token,
     lock_web_session, protect_auth_access_logs, token_matches_format,
@@ -270,8 +270,9 @@ def redirect_result(config: WorkBuddyConfig, state: str, code: str) -> RedirectR
 def read_employee(connection: Connection, corp: str | None, user: UUID, trace: str, *, lock=False):
     if corp is None:
         account = connection.execute(
-            "SELECT display_name FROM public.kb_user WHERE id=%s AND status='ACTIVE'" + (" FOR SHARE" if lock else ""),
-            (user,),
+            "SELECT display_name FROM public.kb_user WHERE id=%s AND status='ACTIVE' AND (NOT %s OR login_method='DINGTALK')"
+            + (" FOR SHARE" if lock else ""),
+            (user, scan_only()),
         ).fetchone()
         return account[0] if account is not None else None
     employee = connection.execute(

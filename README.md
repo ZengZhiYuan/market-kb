@@ -236,6 +236,10 @@ uv run --locked --env-file .env python -m unittest discover -s tests -p test_sea
 
 ## WorkBuddy 企业连接器
 
+试点字段、可选技能包和双账号验收步骤见 [WorkBuddy 接入与插件说明](integrations/workbuddy/README.md)。
+
+Codex 的独立 OAuth、MCP 直连配置和插件模板见 [Codex 接入说明](integrations/codex/README.md)。
+
 一期使用管理员预先登记回调地址的企业连接器。配置 `KB_PUBLIC_ORIGIN`、`WORKBUDDY_CLIENT_ID`、`WORKBUDDY_CLIENT_SECRET`、`WORKBUDDY_REDIRECT_URI`。在 WorkBuddy 控制台选择 OAuth 2.0 授权码方式，填写 `/oauth/authorize`、`/oauth/token` 与 `/oauth/userinfo` 的完整地址，作用域填 `knowledge.read`，用户名称字段填 `name`，MCP 地址填同域 `/mcp`，传输选择 HTTP。按照宋城试点控制台提供的真实回调地址逐字登记。 [WorkBuddy Enterprise 连接器管理](https://cloud.tencent.com/document/product/1831/134453) · [MCP HTTP 授权规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
 
 员工登录自建账号后确认授权。默认要求 S256 PKCE。若试点确认已登记的机密客户端只支持 OAuth 2.0 授权码与客户端密钥，`WORKBUDDY_REQUIRE_PKCE=false` 可用于该连接器配置。实时账号状态、资料 `AGENT_READ` 权限、令牌范围和受众在每次 MCP 请求重新校验。访问令牌 15 分钟过期，刷新凭据轮换且最长 7 天，可经 `/oauth/revoke` 撤销。调岗及资料撤权在下一次请求按新权限执行。停用或密码重置撤销旧 Agent 令牌、刷新凭据及未兑换授权码。WorkBuddy 真实租户回调、PKCE 模式、两个员工账号和宿主跳转仍按任务清单验收。

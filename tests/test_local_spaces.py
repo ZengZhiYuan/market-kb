@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
+from app.web_auth import csrf_token
 from test_local_auth import LocalAuthFixture, USERS
 
 
@@ -53,6 +54,25 @@ class LocalSpaceFixture(LocalAuthFixture):
 
 
 class LocalSpaceTests(LocalSpaceFixture):
+    def test_personal_space_is_unique_and_not_assignable(self) -> None:
+        _, owner = self.employee('owner')
+        outsider, other = self.employee('other')
+        path = '/api/v1/me/personal-space'
+        self.assertIsNone(self.me(owner)['personalSpace'])
+        self.assertEqual(self.request('POST', path, cookie=owner)[0], 403)
+        headers = {'X-CSRF-Token': csrf_token(owner)}
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            opened = list(executor.map(lambda _: self.request('POST', path, cookie=owner, headers=headers), range(2)))
+        self.assertEqual([status for status, _, _ in opened], [200, 200])
+        owned = opened[0][2]['data']
+        self.assertEqual(owned, opened[1][2]['data'])
+        self.assertEqual(self.me(owner)['personalSpace'], owned)
+        self.assertEqual(self.me(owner)['spaces'], [])
+        self.assertIsNone(self.me(other)['personalSpace'])
+        self.assertEqual(self.replace(outsider, {owned['id']: 'VIEWER'})[0], 404)
+        self.assertNotIn(owned['id'], [space['id'] for space in self.request('GET', '/api/v1/admin/spaces', cookie=self.admin)[2]['data']['items']])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM public.audit_event WHERE action='PERSONAL_SPACE_CREATE'").fetchone(), (1,))
+
     def test_parks_group_and_configuration_admin_use_separate_authority(self) -> None:
         documents = {code: self.document(code, "Private fixture " + code) for code in ("A", "B", "GROUP")}
         expected = ({"A": "VIEWER"}, {"B": "SPACE_ADMIN"}, {"A": "EDITOR", "B": "VIEWER"}, {"GROUP": "VIEWER"})

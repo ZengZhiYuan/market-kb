@@ -13,7 +13,9 @@ from starlette.concurrency import run_in_threadpool
 from app.catalog import folder_in_space, require_folder_creation
 from app.dingtalk import DingTalkClient
 from app.item_access import ItemAccess
+from app.module_access import require_any_module, require_module
 from app.search import SearchKind, SearchRequest, citation_path, excerpt, search
+from app.space_access import list_accessible_spaces
 from app.web_auth import PRIVATE_HEADERS, AuthError, auth_connection
 from app.workbuddy_auth import MCP_PATH, OAuthFailure, WorkBuddyConfig, read_agent_actor, required
 
@@ -29,7 +31,8 @@ class ToolInput(BaseModel):
 
 class SearchInput(ToolInput):
     query: str = Field(min_length=1, max_length=128)
-    space_ids: list[UUID] = Field(default_factory=list, max_length=100)
+    space_ids: list[UUID] = Field(default_factory=list, max_length=100,
+                                 description="景区或集团空间 ID，取自 list_knowledge_spaces。省略则搜索当前可访问的空间。")
     kinds: list[SearchKind] = Field(default_factory=list, max_length=7)
     since: datetime | None = Field(None, alias="from")
     until: datetime | None = Field(None, alias="to")
@@ -72,7 +75,15 @@ class OpenInput(ToolInput):
         return self
 
 
+def spaces_tool(access: ItemAccess, _arguments: ToolInput, _config: WorkBuddyConfig) -> dict:
+    if access.local_source_identity:
+        require_module(access.connection, access.user_id, "browse", access.trace_id)
+    return {"items": list_accessible_spaces(access.connection, access.corp_id, access.user_id)}
+
+
 def search_tool(access: ItemAccess, arguments: SearchInput, config: WorkBuddyConfig) -> dict:
+    if access.local_source_identity:
+        require_module(access.connection, access.user_id, "search", access.trace_id)
     request = SearchRequest.model_validate({"q": arguments.query, "spaceIds": arguments.space_ids, "kinds": arguments.kinds,
                                            "from": arguments.since, "to": arguments.until,
                                            "limit": arguments.limit, "cursor": arguments.cursor})
@@ -83,6 +94,8 @@ def search_tool(access: ItemAccess, arguments: SearchInput, config: WorkBuddyCon
 
 
 def excerpt_tool(access: ItemAccess, arguments: ExcerptInput, config: WorkBuddyConfig) -> dict:
+    if access.local_source_identity:
+        require_module(access.connection, access.user_id, "preview", access.trace_id)
     decision = access.read(arguments.item_id, "AGENT_READ", arguments.version_id)
     if decision.version_id is None:
         raise access.denied("MCP_EXCERPT_REQUIRES_VERSION")
@@ -105,6 +118,18 @@ def excerpt_tool(access: ItemAccess, arguments: ExcerptInput, config: WorkBuddyC
 
 def open_tool(access: ItemAccess, arguments: OpenInput, config: WorkBuddyConfig) -> dict:
     action = arguments.action
+    if access.local_source_identity:
+        if action == "manage":
+            require_any_module(access.connection, access.user_id, ("lifecycle", "publishing"), access.trace_id)
+        else:
+            require_module(access.connection, access.user_id, "browse" if action == "view" else action, access.trace_id)
+        if (action == "upload" and (arguments.item_id is not None or arguments.parent_id is not None)
+                or action == "manage" and arguments.parent_id is not None):
+            require_module(access.connection, access.user_id, "browse", access.trace_id)
+    space = access.item(arguments.item_id).space_id if arguments.item_id is not None else arguments.space_id
+    entry = access.space_entry(space)
+    if entry["kind"] == "PERSONAL":
+        raise access.denied("MCP_PERSONAL_SPACE_UNAVAILABLE")
     if arguments.item_id is not None:
         item = access.item(arguments.item_id)
         if item.kind == "FOLDER":
@@ -124,8 +149,7 @@ def open_tool(access: ItemAccess, arguments: OpenInput, config: WorkBuddyConfig)
                     raise AuthError(409, "VERSION_CONFLICT", "MCP_UPLOAD_BASE_CHANGED", access.trace_id)
             path = citation_path(item.id, decision.version_id) + f"&action={action}"
     else:
-        space = arguments.space_id
-        role = access.space_role(space)
+        role = entry["role"]
         if action == "manage" and role != "SPACE_ADMIN":
             raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_SPACE_ADMIN_REQUIRED", access.trace_id)
         if arguments.parent_id is not None:
@@ -139,7 +163,8 @@ def open_tool(access: ItemAccess, arguments: OpenInput, config: WorkBuddyConfig)
 
 
 TOOLS = {
-    "search_knowledge": (SearchInput, search_tool, "搜索你获准通过 Agent 使用的宋城知识，返回有限数量的摘录和引用。"),
+    "list_knowledge_spaces": (ToolInput, spaces_tool, "按当前账号列出可用景区和集团空间，返回名称、空间 ID 和角色。用于按空间搜索或打开网页入口。"),
+    "search_knowledge": (SearchInput, search_tool, "搜索获准通过 Agent 使用的宋城知识，返回摘录和版本引用。指定景区时使用已查询的空间 ID。"),
     "get_knowledge_excerpt": (ExcerptInput, excerpt_tool, "按资料、版本和段号、页码或会议时间读取一段获准正文。"),
     "open_knowledge_page": (OpenInput, open_tool, "返回知识库网页入口。上传、预览、下载和管理在网页中再次核对权限。"),
 }
@@ -233,7 +258,7 @@ def dispatch(request: Request, body: bytes | None, database_url: str, oauth: Din
 
 
 def register_mcp(app: FastAPI, database_url: str, oauth: DingTalkClient | None, config: WorkBuddyConfig | None) -> None:
-    @app.api_route(MCP_PATH, methods=["POST", "GET", "DELETE"])
+    @app.api_route(config.mcp_path if config is not None else MCP_PATH, methods=["POST", "GET", "DELETE"])
     async def mcp(request: Request):
         body: bytearray | None = bytearray()
         if request.method == "POST":

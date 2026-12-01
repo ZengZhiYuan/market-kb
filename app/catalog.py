@@ -106,12 +106,20 @@ def inherited_folder_path(access: ItemAccess, parent_id: UUID | None) -> bool:
 def item_metadata(access: ItemAccess, decisions: list[ItemRead]) -> list[dict]:
     if not decisions:
         return []
-    titles = dict(access.connection.execute(
-        "SELECT id, title FROM public.kb_item WHERE id = ANY(%s)", ([decision.item_id for decision in decisions],),
-    ).fetchall())
+    metadata = {key: (title, platform) for key, title, platform in access.connection.execute(
+        """
+        SELECT i.id, i.title, c.provider FROM public.kb_item i
+        LEFT JOIN public.source_object s ON s.id = coalesce(i.source_object_id, i.message_source_object_id)
+        LEFT JOIN public.kb_meeting m ON m.id = i.meeting_id
+        LEFT JOIN public.source_connection c ON c.id = coalesce(s.connection_id, m.connection_id)
+        WHERE i.id = ANY(%s)
+        """,
+        ([decision.item_id for decision in decisions],),
+    ).fetchall()}
     items = []
     for decision in decisions:
         item = access.item(decision.item_id)
+        title, platform = metadata[item.id]
         actions = list(decision.actions)
         if item.kind == "FOLDER":
             actions = ["VIEW"]
@@ -131,7 +139,7 @@ def item_metadata(access: ItemAccess, decisions: list[ItemRead]) -> list[dict]:
                     actions.append("APPEND_VERSION")
         items.append({
             "id": str(item.id), "spaceId": str(item.space_id), "parentId": str(item.parent_id) if item.parent_id else None,
-            "kind": item.kind, "title": titles[item.id], "revision": item.revision, "actions": actions,
+            "kind": item.kind, "title": title, "sourcePlatform": platform, "revision": item.revision, "actions": actions,
             "defaultVersionId": str(decision.version_id) if decision.version_id else None,
             "createdAt": item.created_at.isoformat(), "updatedAt": item.updated_at.isoformat(),
         })
@@ -289,7 +297,7 @@ def register_catalog(app: FastAPI, database_url: str, oauth: DingTalkClient | No
     corp_id = oauth.config.corp_id if oauth is not None else None
 
     def browse(request: Request, trace_id: str):
-        return item_web_access(request, database_url, oauth, trace_id, failure_reason="CATALOG_READ_DATABASE_ERROR")
+        return item_web_access(request, database_url, oauth, trace_id, failure_reason="CATALOG_READ_DATABASE_ERROR", module="browse")
 
     @router.get("/api/v1/spaces")
     def spaces(request: Request) -> JSONResponse:
@@ -345,7 +353,7 @@ def register_catalog(app: FastAPI, database_url: str, oauth: DingTalkClient | No
             auth_connection(database_url, trace_id, failure_reason="CATALOG_WRITE_DATABASE_ERROR") as connection,
             connection.transaction(),
         ):
-            actor = lock_item_web_actor(connection, oauth, request, trace_id)
+            actor = lock_item_web_actor(connection, oauth, request, trace_id, module="organize")
             initial = ItemAccess(connection, corp_id, actor.user_id, trace_id)
             require_folder_creation(initial, space_id, parent_id)
             lock_folder_destination(initial, space_id, parent_id)

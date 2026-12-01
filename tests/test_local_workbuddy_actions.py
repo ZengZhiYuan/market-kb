@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 import psycopg
 from fastapi import Request, Response
 
+from app.search_index import update_title_terms
 from app.upload_worker import verify_upload
 from app.uploads import PART_SIZE, UPLOAD_VERIFY
 from app.web_auth import csrf_token
@@ -89,6 +90,57 @@ class LocalWorkBuddyActionsFixture(LocalWorkBuddyFixture):
 
 
 class WorkBuddyActionsTests(LocalWorkBuddyActionsFixture):
+    @unittest.skipUnless(os.environ.get("KB_BROWSER_BINARY"), "set KB_BROWSER_BINARY for the Chromium fixture")
+    def test_personal_files_upload_preview_and_access_boundaries(self):
+        owner, cookie = self.employee("personal-owner")
+        _, outsider = self.employee("personal-outsider")
+        body = "personal document storage fixture"
+        with self.signed_upload_worker(expected_uploads=1):
+            self.run_browser({"personalFiles": {"body": body}})
+        space = self.me(cookie)["personalSpace"]["id"]
+        item, version, fingerprint = self.db.execute(
+            """SELECT i.id,v.id,b.sha256 FROM public.kb_item i JOIN public.kb_version v ON v.id=i.current_version_id
+               JOIN public.kb_blob b ON b.id=v.blob_id WHERE i.space_id=%s AND v.created_by=%s""",
+            (space, owner["userId"]),
+        ).fetchone()
+        self.assertEqual(fingerprint, hashlib.sha256(body.encode()).hexdigest())
+        update_title_terms(self.db, item, "personal-check.txt")
+        directory = f"/api/v1/spaces/{space}/items"
+        base = f"/api/v1/items/{item}/versions/{version}"
+        self.assertEqual(self.request("GET", base + "/download", cookie=cookie)[2], body.encode())
+        for unapproved in (outsider, self.admin):
+            for path in (directory, base, base + "/preview", base + "/download"):
+                self.assertEqual(self.request("GET", path, cookie=unapproved)[0], 404)
+            self.assertEqual(self.request("GET", base + "/download", cookie=unapproved, headers={"Range": "bytes=0-3"})[0], 404)
+            self.assertEqual(self.change(unapproved, f"/api/v1/spaces/{space}/folders", {"title": "Other folder"})[0], 404)
+        for reader, scope, expected in ((cookie, [space], [str(item)]), (cookie, [], []), (outsider, [space], [])):
+            status, _, result = self.change(reader, "/api/v1/search", {"q": "personal", "spaceIds": scope})
+            self.assertEqual(status, 200, result)
+            self.assertEqual([hit["itemId"] for hit in result["data"]["items"]], expected)
+        token = self.authorize_actor(cookie)["access_token"]
+        self.assertEqual(self.tool(token, "list_knowledge_spaces")["items"], [])
+        self.assertEqual(self.tool(token, "search_knowledge", query="personal", space_ids=[space])["items"], [])
+        self.tool(token, "open_knowledge_page", space_id=space, denied="RESOURCE_NOT_FOUND")
+        self.tool(token, "get_knowledge_excerpt", item_id=str(item), version_id=str(version), denied="ACTION_FORBIDDEN")
+        self.assertEqual(self.replace(owner, {"A": "SPACE_ADMIN"})[0], 200)
+        publication = self.change(cookie, f"/api/v1/items/{item}/publications", {
+            "versionId": str(version), "targetSpaceId": self.spaces["A"], "authorizationRef": "fixture",
+            "grants": [{"subjectType": "USER", "subjectId": owner["userId"], "action": "VIEW"}],
+        })
+        self.assertEqual(publication[0], 403, publication[2])
+        self.assertIn("个人资料空间", publication[2]["error"]["message"])
+        source = self.change(self.admin, "/api/v1/admin/sources", {
+            "provider": "DINGTALK", "providerTenantKey": "personal-fixture", "credentialRef": "env:KB_FIXTURE",
+        })
+        self.assertEqual(source[0], 201, source[2])
+        connection = source[2]["data"]["id"]
+        scope = self.change(self.admin, f"/api/v1/admin/sources/{connection}/scopes", {
+            "spaceId": space, "selector": {"kind": "DOCUMENT_FOLDER", "ids": ["fixture"]},
+            "historicalWindow": {"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"},
+            "authorizationRef": "fixture", "aclMaxAgeSeconds": 3600,
+        })
+        self.assertEqual(scope[0], 404, scope[2])
+
     def test_agent_roles_and_old_manage_or_multipart_urls_recheck_access(self):
         manager, manager_cookie = self.role("manager", {"A": "SPACE_ADMIN"})
         editor, editor_cookie = self.role("editor", {"A": "EDITOR"})

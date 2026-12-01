@@ -178,6 +178,15 @@ class LocalWorkBuddyTests(LocalWorkBuddyFixture):
         grant = self.authorize_actor(web)
         other = self.authorize_actor(other_web)["access_token"]
         token = grant["access_token"]
+        self.assertEqual(self.tool(token, "list_knowledge_spaces")["items"], [
+            {"id": self.spaces["A"], "code": "A", "name": "景区 A", "kind": "PARK", "role": "VIEWER"},
+            {"id": self.spaces["GROUP"], "code": "GROUP", "name": "集团共享", "kind": "GROUP", "role": "VIEWER"},
+        ])
+        self.assertEqual([space["id"] for space in self.tool(other, "list_knowledge_spaces")["items"]],
+                         [self.spaces["B"]])
+        administrator = self.authorize_actor(self.admin)["access_token"]
+        self.assertEqual(self.tool(administrator, "list_knowledge_spaces")["items"], [])
+        self.assertEqual(self.mcp(token, "list_knowledge_spaces", user_id=employee["userId"])[2]["error"]["code"], -32602)
         hits = self.tool(token, "search_knowledge", query="夜场")["items"]
         self.assertCountEqual([hit["itemId"] for hit in hits], [str(item_a), str(group)])
         self.assertEqual([hit["itemId"] for hit in self.tool(other, "search_knowledge", query="夜场")["items"]], [str(item_b)])
@@ -186,6 +195,10 @@ class LocalWorkBuddyTests(LocalWorkBuddyFixture):
         self.assertEqual(self.tool(token, "get_knowledge_excerpt", **target)["url"], citation["url"])
         self.assertEqual(self.request("GET", path_a + "/excerpts/0", cookie=web)[0], 200)
         self.assertEqual(self.replace(employee, {"B": "VIEWER", "GROUP": "VIEWER"})[0], 200)
+        self.assertEqual([space["id"] for space in self.tool(token, "list_knowledge_spaces")["items"]],
+                         [self.spaces["B"], self.spaces["GROUP"]])
+        self.assertEqual([hit["itemId"] for hit in self.tool(token, "search_knowledge", query="夜场",
+                                                            space_ids=[self.spaces["B"]])["items"]], [str(item_b)])
         self.assertCountEqual([hit["itemId"] for hit in self.tool(token, "search_knowledge", query="夜场")["items"]],
                               [str(item_b), str(group)])
         self.tool(token, "open_knowledge_page", denied="RESOURCE_NOT_FOUND", **target)
@@ -198,6 +211,7 @@ class LocalWorkBuddyTests(LocalWorkBuddyFixture):
         with self.assertLogs("app.workbuddy_auth", level="WARNING") as logs:
             unavailable = self.mcp(token, "search_knowledge", query="夜场")
         self.assertEqual((unavailable[0], unavailable[2]["error"]), (401, "invalid_token"))
+        self.assertEqual(self.mcp(token, "list_knowledge_spaces")[0], 401)
         self.assertIn(unavailable[2]["traceId"], logs.output[0])
         self.assertNotIn(token, logs.output[0])
         self.assertEqual(self.rotate(grant)[2]["error"], "invalid_grant")

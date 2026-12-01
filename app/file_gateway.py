@@ -133,7 +133,7 @@ def register_file_gateway(app: FastAPI, database_url: str, oauth: DingTalkClient
     @contextmanager
     def authorized(request, trace, item_id, version_id, action, *, write=False):
         with item_web_access(
-            request, database_url, oauth, trace, failure_reason="FILE_GATEWAY_DATABASE_ERROR", read_only=not write,
+            request, database_url, oauth, trace, failure_reason="FILE_GATEWAY_DATABASE_ERROR", module=action.lower(), read_only=not write,
         ) as (access, _):
             access.read(item_id, action, version_id)
             yield access

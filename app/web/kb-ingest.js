@@ -21,7 +21,7 @@ function localTime(value) {
 }
 
 export function createIngestWorkspace(ui) {
-  const { $, model, button, node, input, field, edit: showEditor, request, notice, closeDetails, loadCollection, openJob, upload, RequestFailure } = ui;
+  const { $, model, button, node, input, field, edit: showEditor, request, notice, closeDetails, loadCollection, openJob, upload, RequestFailure, allows } = ui;
 
   function edit(title, description, fields, submit, confirmLabel) {
     showEditor(title, description, fields, submit, confirmLabel, true);
@@ -195,7 +195,7 @@ export function createIngestWorkspace(ui) {
     const card = node('section');
     const title = `${providers[connection.provider]} · ${states[connection.state]}`;
     card.append(node('h3', connection.providerTenantKey ? `${title} · ${connection.providerTenantKey}` : title));
-    if (model.systemAdmin) {
+    if (model.systemAdmin && allows('source_config')) {
       const controls = node('div');
       controls.className = 'actions';
       controls.append(button('更新连接', () => editConnection(connection)), button('登记范围', () => editScope(connection)));
@@ -206,12 +206,12 @@ export function createIngestWorkspace(ui) {
       row.className = 'actions';
       const space = model.spaces.find(({ id }) => id === scope.spaceId);
       row.append(node('p', `${states[scope.state]} · ${space?.name ?? scope.spaceId} · ${scope.selector?.ids.join('、') ?? scope.id}`));
-      if (model.systemAdmin) row.append(button('更新范围', () => editScope(connection, scope)));
+      if (model.systemAdmin && allows('source_config')) row.append(button('更新范围', () => editScope(connection, scope)));
       const active = connection.state === 'ACTIVE' && scope.state === 'ACTIVE'
         && (!scope.authorizationExpiresAt || Date.parse(scope.authorizationExpiresAt) > Date.now());
       const manualMeetingScope = ['DINGTALK_MEETING', 'FEISHU_MEETING'].includes(connection.provider) && scope.selector?.kind !== 'MINUTES';
-      if (active && model.systemAdmin && !manualMeetingScope) row.append(button('发起采集', () => editRun(connection, scope)));
-      if (active && space?.role === 'SPACE_ADMIN') row.append(button('授权导入', () => editImport(connection, scope)));
+      if (active && allows('source_tasks') && model.systemAdmin && !manualMeetingScope) row.append(button('发起采集', () => editRun(connection, scope)));
+      if (active && allows('source_tasks') && space?.role === 'SPACE_ADMIN') row.append(button('授权导入', () => editImport(connection, scope)));
       card.append(row);
     }
     return card;
@@ -220,7 +220,7 @@ export function createIngestWorkspace(ui) {
   async function open(cursor = null) {
     if (!cursor) closeDetails();
     const ticket = model.details;
-    const query = new URLSearchParams({ includeConfiguration: 'true' });
+    const query = new URLSearchParams({ includeConfiguration: String(allows('source_config')) });
     if (cursor) query.set('cursor', cursor);
     const { data } = await request(`${sourcePath}?${query}`);
     if (ticket !== model.details) return;
@@ -229,7 +229,7 @@ export function createIngestWorkspace(ui) {
     if (!list.children.length) list.append(node('p', '暂无已登记的来源。'));
     const actions = $('source-actions');
     actions.replaceChildren();
-    if (model.systemAdmin) actions.append(button('新建连接', () => editConnection(), 'primary'));
+    if (model.systemAdmin && allows('source_config')) actions.append(button('新建连接', () => editConnection(), 'primary'));
     if (data.nextCursor) actions.append(button('加载更多来源', () => open(data.nextCursor)));
     $('source-details').hidden = false;
     if (!cursor) $('source-title').focus();

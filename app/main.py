@@ -18,6 +18,7 @@ from app.local_source_links import register_local_source_links
 from app.local_spaces import register_local_spaces
 from app.mcp_api import register_mcp
 from app.migrate import MigrationError, load_migrations, verify_schema
+from app.module_permissions import register_module_permissions
 from app.object_storage import OSSStorage, ObjectStore
 from app.policy_routes import register_policy_routes
 from app.publications import register_publications
@@ -28,7 +29,7 @@ from app.space_access import register_space_access
 from app.uploads import register_uploads
 from app.web_auth import register_web_auth
 from app.web_routes import register_web
-from app.workbuddy_auth import WorkBuddyConfig, register_workbuddy_auth
+from app.workbuddy_auth import CodexConfig, WorkBuddyConfig, register_workbuddy_auth
 
 LOGGER = logging.getLogger("uvicorn.error")
 
@@ -39,6 +40,7 @@ def create_app(
     dingtalk: DingTalkClient | None = None,
     storage: ObjectStore | None = None,
     workbuddy: WorkBuddyConfig | None = None,
+    codex: CodexConfig | None = None,
 ) -> FastAPI:
     if database_url is None:
         database_url = require_database_url()
@@ -50,6 +52,7 @@ def create_app(
         register_local_accounts(app, database_url)
         register_local_source_links(app, database_url)
         register_local_spaces(app, database_url)
+        register_module_permissions(app, database_url)
     else:
         # An explicitly injected adapter exercises the legacy 0013 fixtures.
         migrations = migrations[:13]
@@ -60,6 +63,11 @@ def create_app(
     connector = workbuddy if workbuddy is not None else WorkBuddyConfig.from_env()
     register_workbuddy_auth(app, database_url, dingtalk, connector)
     register_mcp(app, database_url, dingtalk, connector)
+    if dingtalk is None:
+        codex_connector = codex if codex is not None else CodexConfig.from_env()
+        if codex_connector is not None:
+            register_workbuddy_auth(app, database_url, None, codex_connector)
+            register_mcp(app, database_url, None, codex_connector)
     register_policy_routes(app, database_url, dingtalk)
     register_source_acl(app, database_url, dingtalk)
     register_catalog(app, database_url, dingtalk)

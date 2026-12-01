@@ -8,7 +8,8 @@ from psycopg import Connection
 
 from app.audit import require_transaction
 from app.config import ORG_SNAPSHOT_MAX_SECONDS
-from app.space_access import list_accessible_spaces, matching_space_units
+from app.space_access import list_accessible_spaces, matching_space_units, personal_space
+from app.module_access import require_module
 from app.web_auth import AuthError
 
 ReadAction = Literal["VIEW", "PREVIEW", "DOWNLOAD", "AGENT_READ"]
@@ -115,7 +116,7 @@ class ItemAccess:
         if not fresh:
             raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", "ORG_SNAPSHOT_STALE", trace_id)
         self._items: dict[UUID, Item] = {}
-        self._roles: dict[UUID, str | None] = {}
+        self._spaces: dict[UUID, dict[str, str] | None] = {}
         self._units: dict[UUID, set[tuple[UUID, bool]]] = {}
         self._sources: dict[UUID, Source] = {}
         self._version_rows: dict[UUID, Version] = {}
@@ -154,14 +155,23 @@ class ItemAccess:
             seen.add(parent.id)
         return tuple(path)
 
-    def space_role(self, space_id: UUID) -> str:
-        if space_id not in self._roles:
+    def space_entry(self, space_id: UUID) -> dict[str, str]:
+        if space_id not in self._spaces:
             spaces = list_accessible_spaces(self.connection, self.corp_id, self.user_id, space_id=space_id)
-            self._roles[space_id] = spaces[0]["role"] if spaces else None
-        role = self._roles[space_id]
-        if role is None:
+            space = spaces[0] if spaces else None
+            if space is None and self.local_source_identity:
+                owned = personal_space(self.connection, self.user_id)
+                if owned is not None and owned["id"] == str(space_id):
+                    require_module(self.connection, self.user_id, "personal", self.trace_id)
+                    space = owned
+            self._spaces[space_id] = space
+        space = self._spaces[space_id]
+        if space is None:
             raise self.denied("ITEM_SPACE_FORBIDDEN")
-        return role
+        return space
+
+    def space_role(self, space_id: UUID) -> str:
+        return self.space_entry(space_id)["role"]
 
     def item_for_management(self, item_id: UUID) -> Item:
         item = self.item(item_id)
@@ -346,6 +356,8 @@ class ItemAccess:
         item = path[0]
         published = item.mode == "PUBLISHED"
         actions = ALL_ACTIONS
+        if self.space_entry(item.space_id)["kind"] == "PERSONAL":
+            actions -= {"AGENT_READ"}
         for level in path:
             if level.state != "ACTIVE":
                 return "ITEM_STATE_NOT_READABLE", frozenset()

@@ -57,6 +57,8 @@ flowchart LR
 
 ### 2.3 访问判定
 
+自建身份在既有数据授权外增加 `0021` 模块权限。19 个业务模块可以分别启用，生效时还要检查账号、空间角色、个人所有权、版本和来源 ACL。系统管理员配置他人的模块并保留恢复入口。套用模板复制模块集合并保存模板版本，修改模板只影响后续套用。权限关闭后，后续请求和待入库上传按当前状态执行。模块分组与试点缺口见 [一期完整性复核](phase-1-completeness-review.md)。
+
 - 通用条件为**账号有效、会话有效、空间角色允许操作、目标及目录路径授权通过**。请求读取本地当前状态，来源授权过期或判权服务异常时受影响的请求显式失败。账号停用与凭据重置撤销 Web 会话、MCP 访问和刷新凭据及未使用授权码，重新启用后重新登录和授权。调岗只调整受影响的空间角色，旧会话在下一次请求按当前授权处理。
 - 资料策略为 `INHERIT`、`SOURCE` 或 `PUBLISHED`。`INHERIT` 沿用祖先目录和空间权限。`SOURCE` 还要求有效的来源授权快照，用户命中该连接上已核验的来源人员及相应版本、动作。`PUBLISHED` 依据批准的发布范围按本地用户开放，并校验原件和来源状态。受限祖先目录需要通过 `VIEW` 和所请求的读操作授权，写入需要目标可见且目录允许人工写入。
 - `PREVIEW`、`DOWNLOAD` 都以 `VIEW` 为前提。`AGENT_READ` 还要求 `PREVIEW` 及资料级 Agent 使用许可。搜索标题要求 `VIEW`，正文参与匹配、排序及摘录要求 `PREVIEW`。Agent 检索只在具备 `AGENT_READ` 的范围执行。版本、预览文件和下载流沿用资源权限，历史版本按具体版本授权判断。
@@ -210,7 +212,10 @@ Web 使用知识库会话，已登录的写请求校验跨站请求保护凭据�
 | 新增 | `GET /api/v1/admin/users/{userId}` | 返回账号状态、修订号、`spaceRoles` 和 `sourceLinks`。每条空间角色包含绑定 ID、空间身份、启用状态和角色。 | `SYSTEM_ADMIN`，仅返回管理绑定所需的字段。 |
 | 新增 | `PATCH /api/v1/admin/users/{userId}`、`POST /api/v1/admin/users/{userId}/enrollment` | 更新显示名、开停用及原因。登记 `{kind,reason}` 后一次性返回激活或重置凭据及有效期，交由管理员经受控渠道送达。 | `SYSTEM_ADMIN`，账号状态写入带 `If-Match`。停用撤销已有凭据。重置登记后立即撤销旧密码及 Web／MCP 凭据，凭新密码完成后重新登录。首次激活后才能进入 `ACTIVE`。 |
 | 调整 | `GET /api/v1/session`、`POST /api/v1/session/logout` | 返回本地用户、系统配置权、到期时间及 CSRF 凭据。退出撤销当前 Web 会话并清除 Cookie，返回 `204`。 | 读取当前本地账号状态，退出校验 `X-CSRF-Token`。MCP 单独撤销由 `/oauth/revoke` 处理。 |
-| 调整 | `GET /api/v1/me` | 返回 `userId`、`displayName`、会话 `scopes`、`systemAdmin` 与当前可进入的 `spaces`。空间含 `id`、`code`、`name`、`kind`、`role`。 | 通过有效会话读取本地空间角色。 |
+| 调整 | `GET /api/v1/me` | 返回 `userId`、`displayName`、会话 `scopes`、`systemAdmin`、`spaces`、`personalSpace` 和生效的 `modules`。空间含 `id`、`code`、`name`、`kind`、`role`。 | 通过有效会话读取本地空间角色和模块策略。 |
+| 新增 | `GET /api/v1/admin/module-permissions` | 返回模块代码、名称、默认值和模板列表。 | `SYSTEM_ADMIN`。 |
+| 新增 | `GET`、`PUT /api/v1/admin/users/{userId}/module-permissions` | 读取当前模块与修订号。保存传 `reason` 和 `modules`，或传 `templateId` 与 `templateRevision` 套用快照。 | `SYSTEM_ADMIN`，保存使用 CSRF、`If-Match` 与 `Idempotency-Key`，与审计同事务。 |
+| 新增 | `POST /api/v1/admin/module-templates`、`PUT /api/v1/admin/module-templates/{templateId}` | 新建或更新自定义模板，传 `name`、`modules` 和 `reason`。 | `SYSTEM_ADMIN`，更新校验修订号，内置模板可套用或另存。 |
 | 新增 | `GET /api/v1/admin/spaces` | 分页返回已登记空间的 ID、编码、名称、类型和启用状态。 | `SYSTEM_ADMIN`，仅提供配置所需的空间元数据。 |
 | 调整 | `PUT /api/v1/admin/spaces/{spaceId}/roles`、`DELETE /api/v1/admin/spaces/{spaceId}/roles/{bindingId}` | 新增、更新或收回某空间的个人角色。设置请求提交 `subjectType=USER`、`subjectId`、`role`，返回绑定 ID 和用户新修订号。 | `SYSTEM_ADMIN`，使用 `If-Match` 和 `Idempotency-Key`，审计 `SPACE_ROLE_SET` ／ `SPACE_ROLE_REVOKE`。 |
 | 新增 | `PUT /api/v1/admin/users/{userId}/space-roles` | 提交 `roles[{spaceId,role}]` 和 `reason`，按用户 `If-Match` 原子替换该人空间角色。空集合表示收回全部空间授权。 | `SYSTEM_ADMIN`，逐项校验空间、角色和重复项。与单条绑定写入使用同一用户修订号，确保并发配置和调岗可追踪。 |
@@ -219,7 +224,7 @@ Web 使用知识库会话，已登录的写请求校验跨站请求保护凭据�
 
 已登录的管理员写入校验 CSRF 和当前授权。账号状态、授权、审计及适用的幂等结果同事务提交。激活和重置的明文凭据仅在签发响应中展示一次，响应标记 `Cache-Control: no-store`。幂等重放只返回编号及状态，需再次交付时重新签发并撤销前一份。日志以追踪号记录失败阶段和错误码，排除密码、会话或外部访问凭据。切换前后都复查旧 URL、旧会话、下载续传和 Agent 令牌的边界。
 
-默认 Web 入口提供本地账号登录、激活和员工账号管理。首个管理员通过 `python -m app.local_accounts` 受控开通，设置密码后获得账号配置权。一次性凭据有效 30 分钟，Web 会话最长 8 小时。密码至少 15 字符并使用带随机盐的 Argon2id 散列。非回环环境校验配置的 `KB_PUBLIC_ORIGIN`，以 HTTPS 入口发放 `Secure` Cookie。 [Argon2 密码散列接口](https://argon2-cffi.readthedocs.io/en/stable/api.html)
+默认 Web 入口提供本地账号登录、激活和员工账号管理。首个管理员通过 `python -m app.local_accounts` 受控开通，设置密码后获得账号配置权。一次性凭据有效 30 分钟，Web 会话最长 8 小时。激活和重置密码须使用 8 至 128 个字符，存储使用带随机盐的 Argon2id 散列。非回环环境校验配置的 `KB_PUBLIC_ORIGIN`，以 HTTPS 入口发放 `Secure` Cookie。 [Argon2 密码散列接口](https://argon2-cffi.readthedocs.io/en/stable/api.html)
 
 员工账号管理页可一次保存某人的全部空间授权。调岗撤销旧角色、设置新角色、增加账号修订号和写入审计均在一个事务内完成。`/api/v1/me`、目录、版本元数据、Web 搜索及摘录和文件流读取用单次请求内的一致快照核对当前权限。目录和 Web 搜索游标绑定会话及筛选条件，继续分页重新判权。预览状态、下载和预览文件在处理字节范围、输出元数据或打开存储对象之前核对所属版本及操作权限。撤权提交后的新请求，包括旧直链、HEAD、Range 和 `If-Range` 续传，均按当前权限执行。资料策略和来源 ACL 的授权、修订号、审计、权限变更事件与幂等记录同事务提交。MCP 在同一次请求中校验令牌、账号及资料权限。引用链接定位资料、版本和段号，浏览器以自建 Web 会话重新判权。
 
@@ -228,11 +233,11 @@ Web 使用知识库会话，已登录的写请求校验跨站请求保护凭据�
 | 方法与路径 | 请求和返回 | 判定 |
 |---|---|---|
 | `GET /api/v1/spaces` | 返回当前员工可进入的空间 `id`、`code`、`name`、`role`。 | 有效员工及空间角色。 |
-| `GET /api/v1/spaces/{spaceId}/items` | `parentId` 省略或为空时列根目录。`kinds` 可重复传入，按任一指定资料类型匹配。支持 `cursor` 和 `limit`，默认 50 条，范围 1 到 100。返回授权子项的 `id`、`kind`、`title`、`defaultVersionId`、`revision` 及可用动作。 | 对路径和各子项校验 `VIEW`。先按类型和授权筛选，再按名称键和 ID 分页。游标绑定员工、空间、父目录和筛选类型。 |
+| `GET /api/v1/spaces/{spaceId}/items` | `parentId` 省略或为空时列根目录。`kinds` 可重复传入，按任一指定资料类型匹配。支持 `cursor` 和 `limit`，默认 50 条，范围 1 到 100。返回授权子项的 `id`、`kind`、`title`、`defaultVersionId`、`revision`、可用动作和 `sourcePlatform`。无直接来源时 `sourcePlatform` 为 `null`。 | 对路径和各子项校验 `VIEW`。先按类型和授权筛选，再按名称键和 ID 分页。游标绑定员工、空间、父目录和筛选类型。 |
 | `POST /api/v1/spaces/{spaceId}/folders` | `{parentId,title}`，创建后返回 `201` 和目录 `id`、`revision`。 | 需编辑或空间管理员角色、目录写权限、`X-CSRF-Token` 和 `Idempotency-Key`。同级名称冲突返回 `409 FOLDER_NAME_CONFLICT`。 |
 | `PATCH /api/v1/items/{itemId}` | 提交 `title`、`parentId` 至少一项。`parentId: null` 表示移到本空间根目录。返回 `itemId`、`parentId`、`revision`。 | 沿用手工写权限，需 `X-CSRF-Token`、`Idempotency-Key` 及 `If-Match`。移动限同空间继承权限的可写路径，拒绝自身、下级目录及受限路径。同名和陈旧修订号返回 `409`。 |
 | `POST /api/v1/spaces/{spaceId}/items/batch-move` | 提交 `parentId` 和 `items[]`。`parentId: null` 表示空间根目录，`items` 含同一原目录下 1–50 个不同的 `itemId` 和 `revision`。返回目标目录、移动数量及逐项新修订号。 | 需 `X-CSRF-Token` 和 `Idempotency-Key`。复用单项移动判权，逐项校验修订号和循环。整批事务提交，同名或其他任一失败则回滚。成功写 `ITEM_BATCH_MOVE`，失败响应带追踪号。 |
-| `GET /api/v1/items/{itemId}`、`GET /api/v1/items/{itemId}/versions` | 返回资料元数据和可默认打开的 `defaultVersionId`，或返回授权历史版本及版本号、格式、字节数、时间和可用动作。 | `VIEW`，按版本逐项校验。 |
+| `GET /api/v1/items/{itemId}`、`GET /api/v1/items/{itemId}/versions` | 返回资料元数据（含 `sourcePlatform`）和可默认打开的 `defaultVersionId`，或返回授权历史版本及版本号、格式、字节数、时间和可用动作。 | `VIEW`，按版本逐项校验。 |
 | `GET /api/v1/items/{itemId}/versions/{versionId}` | 返回指定版本的编号、`contentType`、`sizeBytes`、时间和可用动作。 | 校验版本归属、已发布状态及 `VIEW`。 |
 | `POST /api/v1/uploads` | `spaceId`、`parentId`、`fileName`、`contentType`、`sizeBytes`、`sha256`。追加版本传 `targetItemId` 和 `expectedVersionId`。来源导入传 `importItemId`。返回 `201`、`uploadId`、`mode`、`expiresAt` 及直传参数。 | 对创建、追加或导入执行相应权限检查，固定目标与文件声明。 |
 | `POST /api/v1/uploads/{uploadId}/parts` | 提交 `partNumbers`，返回对应分片的短时上传 URL 和必需请求头。 | 当前会话发起人，上传会话有效且为分片模式。 |
@@ -319,13 +324,16 @@ Web 使用知识库会话，已登录的写请求校验跨站请求保护凭据�
 
 | 工具 | 参数与结果 | 访问控制 |
 |---|---|---|
+| `list_knowledge_spaces` | 无参数。返回当前员工可用空间的 `id`、`code`、`name`、`kind` 和 `role`。供搜索和网页入口选定空间。 | 复用 Web 的当前有效空间角色，系统配置权限单独计算。 |
 | `search_knowledge` | `query`、可选 `space_ids`、`kinds` 和时间范围。返回有限条授权摘录和引用。 | `AGENT_READ`，复用搜索查询与当前员工身份。 |
 | `get_knowledge_excerpt` | `item_id`、可选 `version_id` 和 `locator`。返回限定长度的正文片段和出处。 | `AGENT_READ`，逐版校验。 |
 | `open_knowledge_page` | `item_id` 与可选 `version_id`，或 `space_id` 与可选 `parent_id`，另可指定 `action`。上传、管理链接进入 `/kb/workspace`，自建登录后回到指定位置。 | 工具先检查目标权限，工作区按自建 Web 会话再次判权。上传继续检查目录及追加基准，后台到数据库提交前再判权。资料管理、下架、恢复及审计要求当前空间管理员角色。 |
 
-三种工具由知识库同一授权服务处理。Agent 的正文输入限于获准发送至宿主的摘录，引用使用知识库地址。大文件与管理操作由带登录态的网页承接。
+四种工具由知识库同一授权服务处理。Agent 的正文输入限于获准发送至宿主的摘录，引用使用知识库地址。大文件与管理操作由带登录态的网页承接。[WorkBuddy 企业连接器与技能](../integrations/workbuddy/README.md)
 
 使用 `/mcp` 的 Streamable HTTP JSON 响应。保护资源与授权服务元数据分别位于 `/.well-known/oauth-protected-resource/mcp` 和 `/.well-known/oauth-authorization-server`。资源请求使用 `Authorization: Bearer`，验证本服务受众、作用域、时效和在职状态。 [MCP 授权](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization) · [MCP 传输](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+
+Codex 通过 `/codex/mcp` 使用同一工具集及资料判权。授权发行者为知识库源下的 `/codex`，令牌绑定各自的客户端与资源。Codex 使用预登记公开客户端、精确回环回调和 S256 PKCE，WorkBuddy 沿用独立的机密客户端配置。[Codex 客户端接入](../integrations/codex/README.md)
 
 ## 6. 六路接入验收
 

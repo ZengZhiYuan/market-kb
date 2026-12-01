@@ -15,6 +15,7 @@ from app.catalog import CatalogRoute, page, result
 from app.dingtalk import DingTalkClient
 from app.idempotency import complete_request, reserve_request
 from app.item_web_access import lock_item_web_actor, read_item_web_actor
+from app.module_access import effective_modules, require_any_module
 from app.outbox import enqueue
 from app.policy_routes import expected_revision, key_digest, replay_response, validate_evidence
 from app.source_contract import SELECTOR_KINDS, CaptureScope, ExternalID, Provider, Selector
@@ -68,8 +69,11 @@ def source_missing(trace: str, reason: str) -> AuthError:
     return AuthError(404, "RESOURCE_NOT_FOUND", reason, trace)
 
 
-def require_system_admin(connection: Connection, user: UUID, trace: str) -> None:
-    if connection.execute("SELECT user_id FROM public.kb_system_admin WHERE user_id=%s FOR SHARE", (user,)).fetchone() is None:
+def require_system_admin(connection: Connection, user: UUID, trace: str, *, local: bool) -> None:
+    query = "SELECT user_id FROM public.kb_system_admin WHERE user_id=%s"
+    if local:
+        query += " AND revoked_at IS NULL"
+    if connection.execute(query + " FOR SHARE", (user,)).fetchone() is None:
         raise AuthError(403, "ACTION_FORBIDDEN", "SYSTEM_ADMIN_REQUIRED", trace)
 
 
@@ -126,8 +130,8 @@ def capture_config_write(app_url: str, oauth: DingTalkClient | None, request: Re
         fingerprint.append(revision)
     digest = digest_token(json.dumps(fingerprint, sort_keys=True))
     with auth_connection(app_url, trace, failure_reason="SOURCE_CONFIG_DATABASE_ERROR") as connection, connection.transaction():
-        actor = lock_item_web_actor(connection, oauth, request, trace)
-        require_system_admin(connection, actor.user_id, trace)
+        actor = lock_item_web_actor(connection, oauth, request, trace, module="source_config")
+        require_system_admin(connection, actor.user_id, trace, local=oauth is None)
         read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
         slot = (actor.user_id, action, key)
         replay = reserve_request(connection, slot, digest, trace, "SOURCE_CONFIG", status_code=status)
@@ -194,7 +198,7 @@ def create_scope(connection: Connection, identity: UUID, spec: ScopeCreate, trac
         raise source_missing(trace, "SOURCE_CONNECTION_NOT_FOUND")
     if spec.selector.kind not in SELECTOR_KINDS[record[0]]:
         raise source_invalid(trace, "SOURCE_SELECTOR_KIND_UNSUPPORTED")
-    if connection.execute("SELECT 1 FROM public.kb_space WHERE id=%s AND active FOR SHARE", (spec.space_id,)).fetchone() is None:
+    if connection.execute("SELECT 1 FROM public.kb_space WHERE id=%s AND active AND kind<>'PERSONAL' FOR SHARE", (spec.space_id,)).fetchone() is None:
         raise source_missing(trace, "SOURCE_TARGET_SPACE_NOT_FOUND")
     if spec.parent_id is not None and connection.execute(
         "SELECT 1 FROM public.kb_item WHERE id=%s AND space_id=%s AND state='ACTIVE' AND kind='FOLDER' FOR SHARE",
@@ -268,7 +272,17 @@ def register_source_scopes(app: FastAPI, database_url: str, oauth: DingTalkClien
         with auth_connection(database_url, trace, failure_reason="SOURCE_CONFIG_DATABASE_ERROR") as connection, connection.transaction():
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
-            administrator = connection.execute("SELECT 1 FROM public.kb_system_admin WHERE user_id=%s", (actor.user_id,)).fetchone() is not None
+            administrator = actor.system_admin if oauth is None else connection.execute(
+                "SELECT 1 FROM public.kb_system_admin WHERE user_id=%s", (actor.user_id,),
+            ).fetchone() is not None
+            modules = set()
+            if oauth is None:
+                allowed = ("source_config", "source_tasks", "source_identities", "source_acl") if administrator else ("source_tasks", "source_acl")
+                require_any_module(connection, actor.user_id, allowed, trace)
+                modules = set(effective_modules(connection, actor.user_id))
+            show_configuration = oauth is not None or "source_config" in modules
+            show_scopes = oauth is not None or bool({"source_tasks", "source_acl", "source_config"} & modules)
+            show_scope_details = administrator and (show_configuration or "source_tasks" in modules)
             space_ids = [UUID(s["id"]) for s in list_accessible_spaces(connection, corp_id, actor.user_id) if s["role"] == "SPACE_ADMIN"]
             if not administrator and not space_ids:
                 raise AuthError(403, "ACTION_FORBIDDEN", "SOURCE_ADMIN_REQUIRED", trace)
@@ -284,12 +298,12 @@ def register_source_scopes(app: FastAPI, database_url: str, oauth: DingTalkClien
                 scope_rows = connection.execute(
                     f"""SELECT {SCOPE_COLUMNS} FROM public.source_scope WHERE connection_id=%s AND (%s OR space_id=ANY(%s::uuid[]))
                         ORDER BY id""", (key, administrator, space_ids),
-                ).fetchall()
+                ).fetchall() if show_scopes else []
                 item = {"id": str(key), "provider": provider, "state": state, "revision": revision,
-                        "scopes": [scope_status(row, reveal_config=administrator) for row in scope_rows]}
+                        "scopes": [scope_status(row, reveal_config=show_scope_details) for row in scope_rows]}
                 if administrator:
                     item["providerTenantKey"] = tenant
-                    if oauth is not None or include_configuration and re.fullmatch(CREDENTIAL_REF_PATTERN, credential):
+                    if oauth is not None or include_configuration and show_configuration and re.fullmatch(CREDENTIAL_REF_PATTERN, credential):
                         item["credentialRef"] = credential
                 items.append(item)
             next_cursor = items[-1]["id"] if page_size is not None and len(rows) > page_size else None

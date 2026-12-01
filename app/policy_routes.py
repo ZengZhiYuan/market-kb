@@ -296,7 +296,7 @@ def register_policy_routes(app: FastAPI, database_url: str, oauth: DingTalkClien
             auth_connection(database_url, trace_id, failure_reason="ITEM_POLICY_DATABASE_ERROR") as connection,
             connection.transaction(),
         ):
-            actor = lock_item_web_actor(connection, oauth, request, trace_id)
+            actor = lock_item_web_actor(connection, oauth, request, trace_id, module="publishing")
             initial = ItemAccess(connection, corp_id, actor.user_id, trace_id).item_for_management(item_id)
             # Serialize writes to policy and catalogue state for this space and item.
             space = connection.execute(

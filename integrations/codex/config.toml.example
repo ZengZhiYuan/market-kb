@@ -1,0 +1,9 @@
+[mcp_servers.songcheng_kb]
+url = "https://kb.example.invalid/codex/mcp"
+scopes = ["knowledge.read"]
+enabled_tools = ["list_knowledge_spaces", "search_knowledge", "get_knowledge_excerpt", "open_knowledge_page"]
+
+[mcp_servers.songcheng_kb.oauth]
+client_id = "songcheng-kb-codex"
+callback_url = "http://127.0.0.1:14567/callback"
+callback_port = 14567

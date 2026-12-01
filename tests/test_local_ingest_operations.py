@@ -166,6 +166,11 @@ class LocalIngestOperationsTests(LocalPolicyFixture):
         self.assertEqual(granted[0], 200, granted[2])
         self.assertEqual(self.request("GET", download, cookie=viewer)[2], "获准导入的正文".encode())
         self.assertEqual(self.request("GET", download, cookie=other)[0], 404)
+        directory = f"/api/v1/spaces/{self.spaces['A']}/items"
+        visible, = self.request("GET", directory, cookie=viewer)[2]["data"]["items"]
+        self.assertEqual((visible["id"], visible["sourcePlatform"]), (item, "DINGTALK"))
+        self.assertNotIn("credentialRef", visible)
+        self.assertEqual(self.request("GET", directory, cookie=other)[2]["data"]["items"], [])
 
     def test_file_verification_failure_reports_the_upload_trace(self):
         _, manager = self.actor("file-manager", "A", "SPACE_ADMIN")

@@ -136,7 +136,7 @@ def register_catalog_mutations(app: FastAPI, database_url: str, oauth: DingTalkC
             changes["title"] = name[0]
         fingerprint = digest_token(json.dumps([str(item_id), revision, changes], sort_keys=True))
         with auth_connection(database_url, trace, failure_reason="CATALOG_ITEM_WRITE_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_item_web_actor(connection, oauth, request, trace)
+            actor = lock_item_web_actor(connection, oauth, request, trace, module="organize")
             initial = ItemAccess(connection, corp_id, actor.user_id, trace)
             initial.require_manual_write(item_id)
             lock_folder_destination(initial, initial.item(item_id).space_id, None)
@@ -185,7 +185,7 @@ def register_catalog_mutations(app: FastAPI, database_url: str, oauth: DingTalkC
         entries = [(str(item_id), revisions[item_id]) for item_id in item_ids]
         fingerprint = digest_token(json.dumps([str(space_id), str(parent), entries]))
         with auth_connection(database_url, trace, failure_reason="CATALOG_BATCH_WRITE_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_item_web_actor(connection, oauth, request, trace)
+            actor = lock_item_web_actor(connection, oauth, request, trace, module="organize")
             initial = ItemAccess(connection, corp_id, actor.user_id, trace)
             initial.space_role(space_id)
             lock_folder_destination(initial, space_id, None)

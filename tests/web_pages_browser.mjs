@@ -296,7 +296,8 @@ try {
     assert.equal(await visible('create-folder'), false);
     assert.equal(await evaluate('document.querySelectorAll("#list .row-actions").length'), 0);
     assert.equal(await visible('selection-tools'), false);
-    assert.equal(await visible('tabs'), false);
+    assert.equal(await visible('tabs'), true);
+    assert.equal(await visible('admin-tabs'), false);
     assert.equal(await textExists('#spaces', 'B'), false);
     const withoutRole = await call('Page.navigate', { url: fixture.origin + '/kb?spaceId=' + fixture.otherSpace });
     assert.equal(Boolean(withoutRole.errorText), false);
@@ -420,7 +421,7 @@ try {
     await rowButton(fixture.moveFolder, movedFolder);
     await waitFor(() => textExists('#list', '0b 批量文件夹'), 'show both relocated items');
     assert.equal(await textExists('#list', '0a 批量资料'), true);
-    await click('#tabs button', '审计记录');
+    await click('#admin-tabs button', '审计记录');
     await waitFor(() => textExists('#list', 'ITEM_BATCH_MOVE'), 'show the completed batch audit');
     await viewport(768, 900);
     assert.equal(await evaluate(`(() => {

@@ -95,7 +95,7 @@ def list_accessible_spaces(
                 """
                 SELECT s.id,s.code,s.name,s.kind,r.role FROM public.kb_space_role r
                 JOIN public.kb_space s ON s.id=r.space_id JOIN public.kb_user u ON u.id=r.user_id
-                WHERE r.user_id=%s AND r.revoked_at IS NULL AND s.active AND u.status='ACTIVE'
+                WHERE r.user_id=%s AND r.revoked_at IS NULL AND s.active AND u.status='ACTIVE' AND s.kind<>'PERSONAL'
                   AND (%s::uuid IS NULL OR s.id=%s) ORDER BY s.code
                 """, (user_id, space_id, space_id),
             )
@@ -111,7 +111,7 @@ def list_accessible_spaces(
         )
         SELECT s.id, s.code, s.name, s.kind, r.rank
         FROM public.kb_space s JOIN effective_roles r ON r.space_id = s.id
-        WHERE s.active ORDER BY s.code
+        WHERE s.active AND s.kind<>'PERSONAL' ORDER BY s.code
         """,
         {"corp_id": corp_id, "user_id": user_id, "space_id": space_id},
     )
@@ -119,6 +119,19 @@ def list_accessible_spaces(
         {"id": str(space_id), "code": code, "name": name, "kind": kind, "role": SPACE_ROLES[rank - 1]}
         for space_id, code, name, kind, rank in rows
     ]
+
+
+def personal_space(connection: Connection, user: UUID) -> dict[str, str] | None:
+    row = connection.execute(
+        """
+        SELECT s.id,s.code,s.name FROM public.kb_space s JOIN public.kb_user u ON u.id=s.personal_owner_id
+        WHERE s.personal_owner_id=%s AND s.kind='PERSONAL' AND s.active AND u.status='ACTIVE'
+        """, (user,),
+    ).fetchone()
+    if row is None:
+        return None
+    identity, code, name = row
+    return {"id": str(identity), "code": code, "name": name, "kind": "PERSONAL", "role": "EDITOR"}
 
 
 def local_role_assignments(connection: Connection, user: UUID) -> list[dict]:

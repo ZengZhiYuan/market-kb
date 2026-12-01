@@ -7,6 +7,7 @@ import re
 import secrets
 from dataclasses import dataclass, field
 from html import escape
+from typing import ClassVar
 from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
@@ -19,6 +20,7 @@ from app.audit import append_audit
 from app.config import ORG_SNAPSHOT_MAX_SECONDS
 from app.dingtalk import DingTalkClient
 from app.item_web_access import read_item_web_actor
+from app.module_access import require_module
 from app.local_auth import LocalSession, lock_local_session, secure_cookie, verify_local_origin
 from app.web_auth import (
     KB_WEB_PATH, PRIVATE_HEADERS, SESSION_COOKIE, AuthError, auth_connection, begin_dingtalk, csrf_token, digest_token,
@@ -54,17 +56,34 @@ class WorkBuddyConfig:
     redirect_uri: str
     issuer: str
     require_pkce: bool = True
+    path_prefix: ClassVar[str] = ""
+    display_name: ClassVar[str] = "WorkBuddy"
+    permission_module: ClassVar[str] = "workbuddy"
+    resume_parameter: ClassVar[str] = "workbuddyResume"
+    client_auth_methods: ClassVar[tuple[str, ...]] = ("client_secret_basic", "client_secret_post")
 
     def __post_init__(self):
         issuer = urlsplit(self.issuer)
         if (not self.client_id or len(self.client_secret) < 24 or not is_redirect(self.redirect_uri)
                 or not is_redirect(self.issuer) or issuer.path or issuer.query or "\\" in self.redirect_uri
                 or not ORIGIN_AUTHORITY.fullmatch(issuer.netloc) or not ORIGIN_AUTHORITY.fullmatch(urlsplit(self.redirect_uri).netloc)):
-            raise ValueError("Invalid WorkBuddy OAuth configuration")
+            raise ValueError(f"Invalid {self.display_name} OAuth configuration")
+
+    @property
+    def authorization_issuer(self) -> str:
+        return self.issuer + self.path_prefix
+
+    @property
+    def mcp_path(self) -> str:
+        return self.path_prefix + MCP_PATH
+
+    @property
+    def resource_metadata(self) -> str:
+        return "/.well-known/oauth-protected-resource" + self.mcp_path
 
     @property
     def audience(self) -> str:
-        return self.issuer + MCP_PATH
+        return self.issuer + self.mcp_path
 
     @classmethod
     def from_env(cls):
@@ -80,15 +99,41 @@ class WorkBuddyConfig:
         return cls(*values, require_pkce=(pkce == "true"))
 
 
+class CodexConfig(WorkBuddyConfig):
+    path_prefix = "/codex"
+    display_name = "Codex"
+    permission_module = "codex"
+    resume_parameter = "codexResume"
+    client_auth_methods = ("none",)
+
+    def __post_init__(self):
+        super().__post_init__()
+        callback = urlsplit(self.redirect_uri)
+        if (not self.require_pkce or callback.scheme != "http" or not callback.port
+                or callback.netloc != f"127.0.0.1:{callback.port}" or callback.path != "/callback" or callback.query):
+            raise ValueError("Codex requires S256 PKCE and an exact http://127.0.0.1:<port>/callback URI")
+
+    @classmethod
+    def from_env(cls):
+        names = ("CODEX_MCP_CLIENT_ID", "CODEX_MCP_CURSOR_SECRET", "CODEX_MCP_REDIRECT_URI", "KB_PUBLIC_ORIGIN")
+        values = tuple(os.environ.get(name, "").strip() for name in names)
+        if not any(values[:3]):
+            return None
+        if not all(values):
+            raise RuntimeError("Configure all Codex MCP variables and the knowledge base public origin")
+        return cls(*values)
+
+
 class OAuthFailure(ValueError):
     def __init__(self, trace: str, error: str, reason: str, *, status: int = 400, bearer: str | None = None):
         super().__init__(reason)
         self.trace, self.error, self.reason, self.status, self.bearer = trace, error, reason, status, bearer
 
 
-def oauth_error(_: Request, error: OAuthFailure) -> JSONResponse:
+def oauth_error(request: Request, error: OAuthFailure) -> JSONResponse:
     LOGGER.log(logging.ERROR if error.status >= 500 else logging.WARNING,
-               "workbuddy_oauth_failed trace_id=%s error=%s reason=%s status=%s", error.trace, error.error, error.reason, error.status)
+               "agent_oauth_failed path=%r trace_id=%s error=%s reason=%s status=%s",
+               request.url.path, error.trace, error.error, error.reason, error.status)
     headers = {**PRIVATE_HEADERS, "X-Trace-Id": error.trace}
     if error.bearer is not None:
         headers["WWW-Authenticate"] = error.bearer
@@ -102,7 +147,7 @@ def required(config: WorkBuddyConfig | None, trace: str) -> WorkBuddyConfig:
 
 
 def bearer_challenge(config: WorkBuddyConfig, error: str | None = None) -> str:
-    challenge = f'Bearer resource_metadata="{config.issuer}{RESOURCE_METADATA}", scope="{SCOPE}"'
+    challenge = f'Bearer resource_metadata="{config.issuer}{config.resource_metadata}", scope="{SCOPE}"'
     return challenge if error is None else f'{challenge}, error="{error}"'
 
 
@@ -148,6 +193,10 @@ async def read_form(request: Request) -> Form:
 def authenticate_client(request: Request, form: Form, config: WorkBuddyConfig) -> None:
     client, secret = form.values.get("client_id", ""), form.values.get("client_secret", "")
     values = request.headers.getlist("Authorization")
+    if config.client_auth_methods == ("none",):
+        if values or "client_secret" in form.values or client != config.client_id:
+            raise invalid_client(form.trace)
+        return
     if values:
         if len(values) != 1 or not values[0].lower().startswith("basic ") or client or secret or len(values[0]) > 8192:
             raise invalid_client(form.trace)
@@ -199,11 +248,12 @@ def load_intent(connection: Connection, config: WorkBuddyConfig, resume: str, br
     return row
 
 
-def consent_page(resume: str, csrf: str, employee: str) -> HTMLResponse:
+def consent_page(resume: str, csrf: str, employee: str, config: WorkBuddyConfig) -> HTMLResponse:
+    host = escape(config.display_name)
     body = f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>授权 WorkBuddy</title><link rel="stylesheet" href="/kb/assets/kb.css">
-    <main class="entry"><div><h1>授权 WorkBuddy</h1><p>当前员工 {escape(employee)}。授权后，WorkBuddy 可查找和引用你有权通过 Agent 使用的知识。</p>
-    <form method="post" action="/oauth/continue"><input type="hidden" name="resume" value="{escape(resume)}">
+    <title>授权 {host}</title><link rel="stylesheet" href="/kb/assets/kb.css">
+    <main class="entry"><div><h1>授权 {host}</h1><p>当前员工 {escape(employee)}。授权后，{host} 可查找和引用你有权通过 Agent 使用的知识。</p>
+    <form method="post" action="{config.path_prefix}/oauth/continue"><input type="hidden" name="resume" value="{escape(resume)}">
     <input type="hidden" name="csrf" value="{escape(csrf)}"><button class="primary" type="submit">确认授权</button></form></div></main></html>"""
     return HTMLResponse(body, headers={**PRIVATE_HEADERS, "Referrer-Policy": "strict-origin", "Content-Security-Policy":
                         "default-src 'none'; style-src 'self'; font-src 'self'; form-action 'self'; "
@@ -212,7 +262,7 @@ def consent_page(resume: str, csrf: str, employee: str) -> HTMLResponse:
 
 def redirect_result(config: WorkBuddyConfig, state: str, code: str) -> RedirectResponse:
     target = urlsplit(config.redirect_uri)
-    suffix = urlencode({"code": code, "state": state, "iss": config.issuer})
+    suffix = urlencode({"code": code, "state": state, "iss": config.authorization_issuer})
     return RedirectResponse(urlunsplit(target._replace(query=f"{target.query}&{suffix}" if target.query else suffix)),
                             status_code=303, headers=PRIVATE_HEADERS)
 
@@ -236,6 +286,17 @@ def read_employee(connection: Connection, corp: str | None, user: UUID, trace: s
     return employee[0] if employee is not None and employee[1] == "ACTIVE" else None
 
 
+def require_agent_module(connection, user, config, corp, trace, *, token_request=False):
+    if corp is None:
+        try:
+            require_module(connection, user, config.permission_module, trace)
+        except AuthError as error:
+            if token_request:
+                raise OAuthFailure(trace, "invalid_grant", error.reason) from error
+            raise OAuthFailure(trace, "insufficient_scope", error.reason, status=403,
+                               bearer=bearer_challenge(config, "insufficient_scope")) from error
+
+
 def read_agent_actor(connection: Connection, request: Request, config: WorkBuddyConfig, corp: str | None, trace: str) -> tuple[UUID, str]:
     headers = request.headers.getlist("Authorization")
     scheme, _, token = headers[0].partition(" ") if len(headers) == 1 else ("", "", "")
@@ -254,6 +315,7 @@ def read_agent_actor(connection: Connection, request: Request, config: WorkBuddy
     if SCOPE not in row[1]:
         raise OAuthFailure(trace, "insufficient_scope", "WORKBUDDY_TOKEN_SCOPE_DENIED", status=403,
                            bearer=bearer_challenge(config, "insufficient_scope"))
+    require_agent_module(connection, row[0], config, corp, trace)
     return row[0], employee
 
 
@@ -283,6 +345,7 @@ def exchange_code(connection: Connection, form: Form, config: WorkBuddyConfig, c
     request_id, user, _, _ = row
     if read_employee(connection, corp, user, form.trace, lock=True) is None:
         raise OAuthFailure(form.trace, "invalid_grant", "WORKBUDDY_EMPLOYEE_INACTIVE")
+    require_agent_module(connection, user, config, corp, form.trace, token_request=True)
     # Credential invalidation locks the account first, then consumes codes.
     changed = connection.execute(
         """UPDATE public.auth_request SET consumed_at=clock_timestamp()
@@ -316,6 +379,7 @@ def rotate_refresh(connection: Connection, form: Form, config: WorkBuddyConfig, 
     ).fetchone()
     if row is None or read_employee(connection, corp, row[1], form.trace, lock=True) is None:
         raise invalid
+    require_agent_module(connection, row[1], config, corp, form.trace, token_request=True)
     session = connection.execute(
         """UPDATE public.auth_session SET credential_digest=%s, refresh_digest=%s, expires_at=clock_timestamp()+make_interval(secs=>%s)
            WHERE id=%s AND refresh_digest=%s AND revoked_at IS NULL AND refresh_expires_at>clock_timestamp()
@@ -336,26 +400,33 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
     local_identity = oauth is None
     corp = oauth.config.corp_id if oauth is not None else None
     identity_column, identity_value = (",identity_source", ",'LOCAL'") if local_identity else ("", "")
+    prefix = configured.path_prefix if configured is not None else ""
+    oauth_path = prefix + "/oauth"
+    continue_path = oauth_path + "/continue"
+    metadata_path = configured.resource_metadata if configured is not None else RESOURCE_METADATA
 
-    @router.get("/.well-known/oauth-authorization-server")
+    @router.get("/.well-known/oauth-authorization-server" + prefix)
     def authorization_metadata():
         config = required(configured, uuid4().hex)
-        return JSONResponse({"issuer": config.issuer, "authorization_endpoint": config.issuer + "/oauth/authorize",
-                             "token_endpoint": config.issuer + "/oauth/token", "revocation_endpoint": config.issuer + "/oauth/revoke",
-                             "userinfo_endpoint": config.issuer + "/oauth/userinfo", "scopes_supported": [SCOPE],
+        return JSONResponse({"issuer": config.authorization_issuer, "authorization_endpoint": config.issuer + oauth_path + "/authorize",
+                             "token_endpoint": config.issuer + oauth_path + "/token",
+                             "revocation_endpoint": config.issuer + oauth_path + "/revoke",
+                             "userinfo_endpoint": config.issuer + oauth_path + "/userinfo", "scopes_supported": [SCOPE],
                              "response_types_supported": ["code"], "grant_types_supported": ["authorization_code", "refresh_token"],
-                             "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
-                             "revocation_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
+                             "token_endpoint_auth_methods_supported": list(config.client_auth_methods),
+                             "revocation_endpoint_auth_methods_supported": list(config.client_auth_methods),
                              "code_challenge_methods_supported": ["S256"], "authorization_response_iss_parameter_supported": True})
 
-    @router.get(RESOURCE_METADATA)
-    @router.get("/.well-known/oauth-protected-resource")
+    @router.get(metadata_path)
     def protected_metadata():
         config = required(configured, uuid4().hex)
-        return JSONResponse({"resource": config.audience, "authorization_servers": [config.issuer],
+        return JSONResponse({"resource": config.audience, "authorization_servers": [config.authorization_issuer],
                              "bearer_methods_supported": ["header"], "scopes_supported": [SCOPE]})
 
-    @router.get("/oauth/authorize")
+    if not prefix:
+        router.add_api_route("/.well-known/oauth-protected-resource", protected_metadata, methods=["GET"])
+
+    @router.get(oauth_path + "/authorize")
     def authorize(request: Request):
         request_id = uuid4()
         trace = request_id.hex
@@ -372,14 +443,14 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
                     VALUES (%s,'MCP_LOGIN',%s,%s,%s,%s,%s,clock_timestamp()+make_interval(secs=>%s){identity_value})""",
                 (request_id, digest_token(resume), config.client_id, config.redirect_uri, challenge, Jsonb(context), FLOW_TTL),
             )
-        response = RedirectResponse(f"/oauth/continue?resume={resume}", status_code=303, headers=PRIVATE_HEADERS)
+        response = RedirectResponse(f"{continue_path}?resume={resume}", status_code=303, headers=PRIVATE_HEADERS)
         secure = secure_cookie(request) if oauth is None else oauth.config.secure_cookies
-        response.set_cookie(FLOW_COOKIE, browser, max_age=FLOW_TTL, path="/oauth", secure=secure,
+        response.set_cookie(FLOW_COOKIE, browser, max_age=FLOW_TTL, path=oauth_path, secure=secure,
                             httponly=True, samesite="lax")
-        LOGGER.info("workbuddy_oauth_started trace_id=%s", trace)
+        LOGGER.info("agent_oauth_started trace_id=%s host=%s", trace, config.display_name)
         return response
 
-    @router.get("/oauth/continue")
+    @router.get(continue_path)
     def show_consent(request: Request):
         trace = uuid4().hex
         config = required(configured, trace)
@@ -393,12 +464,13 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
                 if error.status != 401:
                     raise
             else:
-                return consent_page(resume, csrf_token(credential), employee.display_name)
+                require_agent_module(connection, employee.user_id, config, corp, trace)
+                return consent_page(resume, csrf_token(credential), employee.display_name, config)
         if local_identity:
-            return RedirectResponse(f"{KB_WEB_PATH}/login?workbuddyResume={resume}", status_code=303, headers=PRIVATE_HEADERS)
+            return RedirectResponse(f"{KB_WEB_PATH}/login?{config.resume_parameter}={resume}", status_code=303, headers=PRIVATE_HEADERS)
         return begin_dingtalk(request, database_url, oauth, f"/oauth/continue?resume={resume}")
 
-    @router.post("/oauth/continue")
+    @router.post(continue_path)
     def consent(request: Request, form: Form = Depends(read_form)):
         trace = form.trace
         config = required(configured, trace)
@@ -417,6 +489,7 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
             else:
                 lock_web_session(connection, employee)
             employee = read_item_web_actor(connection, oauth, credential, trace)
+            require_agent_module(connection, employee.user_id, config, corp, trace)
             intent, challenge, context = load_intent(connection, config, resume, browser, trace, consume=True, local_identity=local_identity)
             changed = connection.execute("UPDATE public.auth_request SET consumed_at=clock_timestamp() WHERE id=%s AND expires_at>clock_timestamp() RETURNING id",
                                          (intent,)).fetchone()
@@ -432,7 +505,7 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
                          result="SUCCESS", trace_id=trace, details={"requestId": str(intent)})
         return redirect_result(config, context["state"], code)
 
-    @router.post("/oauth/token")
+    @router.post(oauth_path + "/token")
     def token(request: Request, form: Form = Depends(read_form)):
         trace = form.trace
         config = required(configured, trace)
@@ -453,7 +526,7 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
         return JSONResponse({"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_TTL,
                              "scope": SCOPE, "refresh_token": refresh}, headers={**PRIVATE_HEADERS, "Pragma": "no-cache", "X-Trace-Id": trace})
 
-    @router.post("/oauth/revoke")
+    @router.post(oauth_path + "/revoke")
     def revoke(request: Request, form: Form = Depends(read_form)):
         trace = form.trace
         config = required(configured, trace)
@@ -482,7 +555,7 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
                                  trace_id=trace, details={"sessionId": str(session)})
         return JSONResponse({}, headers={**PRIVATE_HEADERS, "X-Trace-Id": trace})
 
-    @router.get("/oauth/userinfo")
+    @router.get(oauth_path + "/userinfo")
     def userinfo(request: Request):
         trace = uuid4().hex
         config = required(configured, trace)

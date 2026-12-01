@@ -13,8 +13,9 @@ from app.catalog import CatalogRoute, ContentKind as SearchKind, page, result
 from app.dingtalk import DingTalkClient
 from app.item_access import ItemAccess
 from app.item_web_access import item_web_access
+from app.module_access import effective_modules
 from app.search_terms import terms
-from app.space_access import list_accessible_spaces
+from app.space_access import list_accessible_spaces, personal_space
 from app.web_auth import AuthError
 
 
@@ -37,8 +38,8 @@ def invalid_search(trace_id: str, reason: str) -> AuthError:
     return AuthError(400, "INVALID_ARGUMENT", reason, trace_id, public_message="检索词、筛选条件或游标无效。")
 
 
-def cursor_context(spec: SearchRequest, query: str, access: ItemAccess, agent: bool) -> bytes:
-    return json.dumps(["kb-search-v1", access.corp_id, str(access.user_id), agent, query,
+def cursor_context(spec: SearchRequest, query: str, access: ItemAccess, agent: bool, *, preview_enabled: bool = True) -> bytes:
+    return json.dumps(["kb-search-v2", access.corp_id, str(access.user_id), agent, preview_enabled, query,
                        sorted({str(key) for key in spec.spaces}), sorted(set(spec.kinds)),
                        spec.since.isoformat() if spec.since else None, spec.until.isoformat() if spec.until else None],
                       ensure_ascii=True, separators=(",", ":")).encode()
@@ -63,7 +64,7 @@ def cursor_position(token: str, context: bytes, secret: str, trace: str) -> Sear
         raise invalid_search(trace, "SEARCH_CURSOR_INVALID") from None
 
 
-def candidate_versions(access: ItemAccess, spaces: list[UUID], kinds: list[str], query: str, *, agent: bool):
+def candidate_versions(access: ItemAccess, spaces: list[UUID], kinds: list[str], query: str, *, agent: bool, preview_enabled: bool):
     ids, include_body = [], []
     withheld: dict[str, int] = {}
     with access.connection.cursor(name="kb_search_candidates") as cursor:
@@ -73,14 +74,14 @@ def candidate_versions(access: ItemAccess, spaces: list[UUID], kinds: list[str],
             WITH matched AS (
                 SELECT id FROM public.kb_version WHERE search_title_terms @@ to_tsquery('simple', %(query)s)
                 UNION
-                SELECT version_id FROM public.kb_search_chunk WHERE terms @@ to_tsquery('simple', %(query)s)
+                SELECT version_id FROM public.kb_search_chunk WHERE %(preview_enabled)s AND terms @@ to_tsquery('simple', %(query)s)
             )
             SELECT DISTINCT i.id FROM matched JOIN public.kb_version v ON matched.id=v.id
             JOIN public.kb_item i ON i.id=v.item_id
             WHERE i.state='ACTIVE' AND i.kind <> 'FOLDER' AND i.space_id=ANY(%(spaces)s::uuid[])
               AND v.released_at <= %(now)s
               AND (cardinality(%(kinds)s::text[]) = 0 OR i.kind=ANY(%(kinds)s::text[]))
-            """, {"query": query, "spaces": spaces, "now": access.now, "kinds": kinds},
+            """, {"query": query, "spaces": spaces, "now": access.now, "kinds": kinds, "preview_enabled": preview_enabled},
         )
         for (item,) in cursor:
             try:
@@ -92,7 +93,7 @@ def candidate_versions(access: ItemAccess, spaces: list[UUID], kinds: list[str],
                     withheld[error.reason] = withheld.get(error.reason, 0) + 1
                 continue
             ids.append(decision.version_id)
-            include_body.append("PREVIEW" in decision.actions)
+            include_body.append(preview_enabled and "PREVIEW" in decision.actions)
     if withheld:
         LOGGER.warning("search_candidates_unavailable trace_id=%s reasons=%s", access.trace_id, withheld)
     return ids, include_body
@@ -198,14 +199,20 @@ def search(access: ItemAccess, spec: SearchRequest, signing_secret: str, *, agen
         raise invalid_search(access.trace_id, "SEARCH_FILTER_INVALID")
     if spec.since is not None and spec.until is not None and spec.since >= spec.until:
         raise invalid_search(access.trace_id, "SEARCH_DATE_RANGE_INVALID")
-    context = cursor_context(spec, query, access, agent)
+    modules = set(effective_modules(access.connection, access.user_id)) if access.local_source_identity else set()
+    preview_enabled = not access.local_source_identity or "preview" in modules
+    context = cursor_context(spec, query, access, agent, preview_enabled=preview_enabled)
     position = cursor_position(spec.cursor, context, signing_secret, access.trace_id) if spec.cursor else None
     accessible = {UUID(space["id"]) for space in list_accessible_spaces(access.connection, access.corp_id, access.user_id)}
     if spec.spaces:
+        if not agent and "personal" in modules:
+            owned = personal_space(access.connection, access.user_id)
+            if owned is not None:
+                accessible.add(UUID(owned["id"]))
         accessible.intersection_update(spec.spaces)
     if not accessible:
         return page([])
-    versions, include_body = candidate_versions(access, list(accessible), spec.kinds, query, agent=agent)
+    versions, include_body = candidate_versions(access, list(accessible), spec.kinds, query, agent=agent, preview_enabled=preview_enabled)
     if not versions:
         return page([])
     rows = rank_versions(access, versions, include_body, query, spec, position)
@@ -234,14 +241,14 @@ def register_search(app: FastAPI, database_url: str, oauth: DingTalkClient | Non
     @router.post("/api/v1/search")
     def web_search(request: Request, spec: SearchRequest):
         trace_id = uuid4().hex
-        with item_web_access(request, database_url, oauth, trace_id, failure_reason="SEARCH_DATABASE_ERROR") as (access, cursor_key):
+        with item_web_access(request, database_url, oauth, trace_id, failure_reason="SEARCH_DATABASE_ERROR", module="search") as (access, cursor_key):
             payload = search(access, spec, cursor_key)
         return result(trace_id, payload)
 
     @router.get("/api/v1/items/{item}/versions/{version}/excerpts/{ordinal}")
     def web_excerpt(request: Request, item: UUID, version: UUID, ordinal: int = Path(ge=0, le=2**31 - 1)):
         trace_id = uuid4().hex
-        with item_web_access(request, database_url, oauth, trace_id, failure_reason="SEARCH_EXCERPT_DATABASE_ERROR") as (access, _):
+        with item_web_access(request, database_url, oauth, trace_id, failure_reason="SEARCH_EXCERPT_DATABASE_ERROR", module="preview") as (access, _):
             payload = excerpt(access, item, version, ordinal)
         return result(trace_id, payload)
 

@@ -13,6 +13,7 @@ from app.ingest import FAILED_INCREMENTAL_CHECKPOINTS, RunRequest, begin_run, lo
 from app.ingest_ops import RetryRequest, retry_artifacts
 from app.item_access import ItemAccess
 from app.item_web_access import lock_item_web_actor, read_item_web_actor
+from app.module_access import require_any_module
 from app.policy_routes import expected_revision, key_digest, replay_response
 from app.source_contract import CaptureScope
 from app.source_scopes import check_config_revision, load_scope, require_system_admin, source_invalid, source_missing
@@ -43,10 +44,20 @@ def authorize_run_read(connection, actor, corp, identity, trace):
     if run is None:
         raise source_missing(trace, "INGEST_RUN_NOT_FOUND")
     space, = connection.execute("SELECT space_id FROM public.source_scope WHERE id=%s", (run.scope_id,)).fetchone()
-    system = connection.execute("SELECT 1 FROM public.kb_system_admin WHERE user_id=%s", (actor,)).fetchone() is not None
+    query = "SELECT 1 FROM public.kb_system_admin WHERE user_id=%s"
+    if corp is None:
+        query += " AND revoked_at IS NULL"
+    system = connection.execute(query, (actor,)).fetchone() is not None
     if not system and ItemAccess(connection, corp, actor, trace).space_role(space) != "SPACE_ADMIN":
         raise AuthError(403, "ACTION_FORBIDDEN", "INGEST_ADMIN_REQUIRED", trace)
     return run, space, system
+
+
+def read_run_actor(connection, oauth, request, trace):
+    actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
+    if oauth is None:
+        require_any_module(connection, actor.user_id, ("source_tasks", "source_acl"), trace)
+    return actor
 
 
 def register_ingest(app: FastAPI, app_url: str, oauth: DingTalkClient | None) -> None:
@@ -59,8 +70,10 @@ def register_ingest(app: FastAPI, app_url: str, oauth: DingTalkClient | None) ->
         trace = uuid4().hex
         with auth_connection(app_url, trace, failure_reason="INGEST_RUN_DATABASE_ERROR") as connection, connection.transaction():
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
-            system = connection.execute("SELECT 1 FROM public.kb_system_admin WHERE user_id=%s", (actor.user_id,)).fetchone() is not None
+            actor = read_run_actor(connection, oauth, request, trace)
+            system = actor.system_admin if oauth is None else connection.execute(
+                "SELECT 1 FROM public.kb_system_admin WHERE user_id=%s", (actor.user_id,),
+            ).fetchone() is not None
             spaces = [UUID(row["id"]) for row in list_accessible_spaces(connection, corp_id, actor.user_id) if row["role"] == "SPACE_ADMIN"]
             if not system and (not spaces or space is not None and space not in spaces):
                 raise AuthError(403, "ACTION_FORBIDDEN", "INGEST_ADMIN_REQUIRED", trace)
@@ -83,8 +96,8 @@ def register_ingest(app: FastAPI, app_url: str, oauth: DingTalkClient | None) ->
         key = key_digest(request, trace)
         revisions, fingerprint = scope_submission(request, oauth, identity, spec, trace)
         with auth_connection(app_url, trace, failure_reason="INGEST_RUN_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_item_web_actor(connection, oauth, request, trace)
-            require_system_admin(connection, actor.user_id, trace)
+            actor = lock_item_web_actor(connection, oauth, request, trace, module="source_tasks")
+            require_system_admin(connection, actor.user_id, trace, local=oauth is None)
             scope = lock_scope_for_run(connection, identity, trace)
             check_scope_submission(scope, revisions, trace)
             validate_window(scope, spec, trace)
@@ -106,7 +119,7 @@ def register_ingest(app: FastAPI, app_url: str, oauth: DingTalkClient | None) ->
         key = key_digest(request, trace)
         revisions, fingerprint = scope_submission(request, oauth, identity, spec, trace)
         with auth_connection(app_url, trace, failure_reason="INGEST_IMPORT_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_item_web_actor(connection, oauth, request, trace)
+            actor = lock_item_web_actor(connection, oauth, request, trace, module="source_tasks")
             target = load_scope(connection, identity, trace, require_active=False)
             access = ItemAccess(connection, corp_id, actor.user_id, trace)
             if access.space_role(target.space_id) != "SPACE_ADMIN":
@@ -135,7 +148,7 @@ def register_ingest(app: FastAPI, app_url: str, oauth: DingTalkClient | None) ->
         trace = uuid4().hex
         with auth_connection(app_url, trace, failure_reason="INGEST_RUN_DATABASE_ERROR") as connection, connection.transaction():
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
+            actor = read_run_actor(connection, oauth, request, trace)
             run, space, system = authorize_run_read(connection, actor.user_id, corp_id, identity, trace)
             row = connection.execute("SELECT started_at,finished_at,error_code FROM public.ingest_run WHERE id=%s", (identity,)).fetchone()
             counts = dict(connection.execute("SELECT state,count(*) FROM public.ingest_item WHERE run_id=%s GROUP BY state", (identity,)).fetchall())
@@ -163,7 +176,7 @@ def register_ingest(app: FastAPI, app_url: str, oauth: DingTalkClient | None) ->
         trace = uuid4().hex
         with auth_connection(app_url, trace, failure_reason="INGEST_RUN_DATABASE_ERROR") as connection, connection.transaction():
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
+            actor = read_run_actor(connection, oauth, request, trace)
             run, space, system = authorize_run_read(connection, actor.user_id, corp_id, identity, trace)
             may_publish = any(spec["role"] == "SPACE_ADMIN" for spec in list_accessible_spaces(connection, corp_id, actor.user_id, space_id=space))
             parent, available = connection.execute(
@@ -214,8 +227,8 @@ def register_ingest(app: FastAPI, app_url: str, oauth: DingTalkClient | None) ->
         key = key_digest(request, trace)
         fingerprint = digest_token(json.dumps([str(identity), sorted(str(key) for key in spec.ids)]))
         with auth_connection(app_url, trace, failure_reason="INGEST_RETRY_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_item_web_actor(connection, oauth, request, trace)
-            require_system_admin(connection, actor.user_id, trace)
+            actor = lock_item_web_actor(connection, oauth, request, trace, module="source_tasks")
+            require_system_admin(connection, actor.user_id, trace, local=oauth is None)
             run = run_record(connection, identity)
             if run is None:
                 raise source_missing(trace, "INGEST_RUN_NOT_FOUND")

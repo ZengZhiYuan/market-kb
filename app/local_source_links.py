@@ -90,7 +90,7 @@ def register_local_source_links(app: FastAPI, database_url: str) -> None:
         key = key_digest(request, trace)
         fingerprint = digest_token(json.dumps([str(connection_id), update.model_dump(mode="json")], sort_keys=True))
         with auth_connection(database_url, trace, failure_reason="SOURCE_LINK_DATABASE_ERROR") as connection, connection.transaction():
-            actor = require_admin(connection, request, trace, write=True, target=update.user_id)
+            actor = require_admin(connection, request, trace, write=True, target=update.user_id, module="source_identities")
             # The connection lock covers first bind as well as updates of an existing mapping or its ACL.
             source = connection.execute(
                 "SELECT provider,provider_tenant_key,state FROM public.source_connection WHERE id=%s FOR NO KEY UPDATE",

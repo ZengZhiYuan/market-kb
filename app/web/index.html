@@ -14,7 +14,15 @@
       <span data-icon="search"></span>
       <input type="search" id="query" name="q" maxlength="128" required aria-label="搜索知识库" placeholder="搜索资料">
     </form>
-    <div class="account" id="account" hidden><span id="avatar" class="avatar" aria-hidden="true"></span><span id="username"></span><button id="global-jobs" class="quiet" hidden>采集运维</button><button id="logout" class="quiet">退出</button></div>
+    <details class="account" id="account" hidden>
+      <summary class="profile" aria-label="账号菜单"><span id="avatar" class="avatar" aria-hidden="true"></span><span id="username"></span><span data-icon="down"></span></summary>
+      <div class="account-actions">
+        <a id="account-link" class="action quiet" href="/kb/account" hidden>我的账号</a>
+        <a id="user-admin-link" class="action quiet" href="/kb/admin/users" hidden>账号管理</a>
+        <button id="global-jobs" class="quiet" hidden>采集运维</button>
+        <button id="logout" class="quiet">退出</button>
+      </div>
+    </details>
   </header>
 
   <section class="notice" id="notice" hidden aria-live="polite"></section>
@@ -27,15 +35,22 @@
   </main>
 
   <div class="workspace" id="workspace" hidden>
-    <aside class="sidebar">
-      <nav class="sidebar-nav" id="tabs" aria-label="空间视图" hidden>
+    <aside class="sidebar" aria-label="导航">
+      <nav class="sidebar-nav" id="tabs" aria-label="工作台">
         <button data-view="directory" aria-pressed="true"><span data-icon="layers"></span>全部资料</button>
+        <a id="personal-files" class="action" href="/kb/workspace?view=personal" hidden><span data-icon="folder"></span>个人资料</a>
+        <button data-view="starred" aria-pressed="false"><span data-icon="star"></span>我的收藏</button>
+        <button data-view="trash" aria-pressed="false" hidden><span data-icon="archive"></span>已下架</button>
+      </nav>
+      <div>
+        <h2>空间</h2>
+        <nav class="sidebar-nav" id="spaces" aria-label="知识空间"></nav>
+      </div>
+      <nav class="sidebar-nav" id="admin-tabs" aria-label="空间管理" hidden>
         <button data-view="manage" aria-pressed="false"><span data-icon="file"></span>资料管理</button>
         <button data-view="audit" aria-pressed="false"><span data-icon="history"></span>审计记录</button>
         <button data-view="jobs" aria-pressed="false"><span data-icon="archive"></span>采集任务</button>
       </nav>
-      <h2>知识空间</h2>
-      <nav class="sidebar-nav" id="spaces" aria-label="知识空间"></nav>
     </aside>
 
     <main class="content">

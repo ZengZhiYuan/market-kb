@@ -84,6 +84,9 @@ def release_manual_draft(access: ItemAccess, item_id: UUID, version: UUID, body:
 
 def check_publication(access: ItemAccess, item_id: UUID, data: Publication) -> None:
     access.read(item_id, "PREVIEW", data.version)
+    if access.space_entry(access.item(item_id).space_id)["kind"] == "PERSONAL":
+        raise AuthError(403, "ACTION_FORBIDDEN", "PERSONAL_SPACE_PUBLICATION_FORBIDDEN", access.trace_id,
+                        public_message="个人资料空间不支持跨空间发布。")
     if access.space_role(data.space) != "SPACE_ADMIN":
         raise AuthError(403, "ACTION_FORBIDDEN", "PUBLICATION_TARGET_ADMIN_REQUIRED", access.trace_id)
     if data.parent is not None:
@@ -165,7 +168,7 @@ def register_publications(app: FastAPI, url: str, oauth: DingTalkClient | None) 
         key = key_digest(request, trace)
         fingerprint = digest_token(json.dumps([str(item_id), body.model_dump(mode="json")], sort_keys=True))
         with auth_connection(url, trace, failure_reason="PUBLICATION_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_item_web_actor(connection, oauth, request, trace)
+            actor = lock_item_web_actor(connection, oauth, request, trace, module="publishing")
             access = ItemAccess(connection, corp_id, actor.user_id, trace)
             check_publication(access, item_id, body)
             original_space = access.item(item_id).space_id
@@ -198,7 +201,7 @@ def register_publications(app: FastAPI, url: str, oauth: DingTalkClient | None) 
         revision = expected_revision(request, trace)
         fingerprint = digest_token(json.dumps([str(item_id), str(version_id), revision, body.model_dump(mode="json")], sort_keys=True))
         with auth_connection(url, trace, failure_reason="RELEASE_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_item_web_actor(connection, oauth, request, trace)
+            actor = lock_item_web_actor(connection, oauth, request, trace, module="publishing")
             item = ItemAccess(connection, corp_id, actor.user_id, trace).item_for_management(item_id)
             connection.execute("SELECT id FROM public.kb_space WHERE id=%s FOR NO KEY UPDATE", (item.space_id,)).fetchone()
             connection.execute("SELECT id FROM public.kb_item WHERE id=%s FOR NO KEY UPDATE", (item.id,)).fetchone()

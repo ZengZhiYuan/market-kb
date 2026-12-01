@@ -16,6 +16,7 @@ from app.dingtalk import DingTalkClient
 from app.idempotency import complete_request, request_key_digest, reserve_request
 from app.item_access import ItemAccess
 from app.item_web_access import lock_item_web_actor, read_item_web_actor
+from app.module_access import require_module
 from app.object_storage import ObjectStore, StorageError
 from app.outbox import enqueue
 from app.upload_validation import FORMATS
@@ -114,6 +115,10 @@ def load_upload(connection: Connection, upload_id: UUID, trace_id: str, *, lock:
 
 def authorize_target(access: ItemAccess, destination: UploadSpec | Upload, *, check_revision: bool = True,
                      lock_import: bool = False) -> ImportTarget | None:
+    if access.local_source_identity:
+        require_module(access.connection, access.user_id, "upload", access.trace_id)
+        if destination.import_id is not None:
+            require_module(access.connection, access.user_id, "source_tasks", access.trace_id)
     if isinstance(destination, Upload) and access.user_id != destination.user_id:
         raise access.denied("UPLOAD_NOT_FOUND")
     if destination.import_id is not None:
@@ -251,10 +256,10 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
         with auth_connection(database_url, trace_id, failure_reason="UPLOAD_DATABASE_ERROR") as connection:
             with connection.transaction(), storage_api(trace_id):
                 if write:
-                    actor = lock_item_web_actor(connection, oauth, request, trace_id)
+                    actor = lock_item_web_actor(connection, oauth, request, trace_id, module="upload")
                 else:
                     connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-                    actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace_id)
+                    actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace_id, module="upload")
                 yield ItemAccess(connection, corp_id, actor.user_id, trace_id)
 
     @router.post("/api/v1/uploads", status_code=201)

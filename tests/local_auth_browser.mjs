@@ -121,6 +121,11 @@ try {
   }
 
   async function accountChecks() {
+    async function openAccount() {
+      await waitFor(() => shown('account-link'), 'signed-in knowledge workspace');
+      await click('#account summary');
+      await click('#account-link');
+    }
     await viewport(390, 844);
     await call('Page.navigate', { url: `${fixture.origin}/kb/login` });
     await waitFor(() => shown('guest'), 'login form');
@@ -128,6 +133,7 @@ try {
     await snapshot('scai-kb-local-login-mobile.png');
     await fill('#sign-in', { loginName: 'operator', password: fixture.password });
     await click('#sign-in button[type=submit]');
+    await openAccount();
     await waitFor(() => shown('manage-users'), 'administrator profile');
     await viewport(1440, 900);
     await click('#manage-users');
@@ -149,6 +155,7 @@ try {
     await waitFor(() => run('document.getElementById("notice").textContent.includes("密码已设置")'), 'activation result');
     await fill('#sign-in', { loginName: 'browser-employee', password: fixture.password });
     await click('#sign-in button[type=submit]');
+    await openAccount();
     await waitFor(() => shown('profile'), 'employee session');
     assert.equal(await run('document.getElementById("profile-name").textContent'), '浏览器验收员工');
     assert.equal(await shown('manage-users'), false);
@@ -157,6 +164,7 @@ try {
 
     await fill('#sign-in', { loginName: 'operator', password: fixture.password });
     await click('#sign-in button[type=submit]');
+    await openAccount();
     await waitFor(() => shown('manage-users'), 'administrator re-login');
     await click('#manage-users');
     await waitFor(() => run('Array.from(document.querySelectorAll("#user-rows button")).some(button => button.textContent.includes("browser-employee"))'),
@@ -187,11 +195,62 @@ try {
     await run('document.getElementById("space-role-config").scrollIntoView()');
     await snapshot('scai-kb-local-space-roles-desktop.png');
 
+    await click('#open-module-config');
+    await waitFor(() => shown('module-form'), 'module permissions editor');
+    await run(`(() => {
+      const select = document.getElementById('module-template');
+      select.value = Array.from(select.options).find(option => option.textContent === '内容编辑').value;
+      select.dispatchEvent(new Event('change'));
+    })()`);
+    assert.equal(await run('document.querySelector("#module-options input[value=publishing]").checked'), false);
+    assert.equal(await run('document.querySelector("#module-options input[value=upload]").checked'), true);
+    await fill('#module-form', { reason: '浏览器模板验收', templateName: '浏览器自定义模板' });
+    await click('#create-module-template');
+    await waitFor(() => noticeIncludes('权限模板已保存'), 'custom template saved');
+    await click('#module-form button[type=submit]');
+    await waitFor(() => noticeIncludes('员工模块权限已保存'), 'employee module assignment saved');
+    await snapshot('scai-kb-module-permissions.png');
+
     await click('#sign-out');
     await waitFor(() => shown('guest'), 'administrator logout');
+    await viewport(1440, 900);
     await fill('#sign-in', { loginName: 'browser-employee', password: fixture.password });
     await click('#sign-in button[type=submit]');
+    await waitFor(() => shown('details'), 'initial authorized desktop detail');
+    await waitFor(() => run('document.getElementById("list").textContent.includes("A 景区活动资料")'), 'authorized workspace list');
+    assert.equal(await run('location.pathname'), '/kb/workspace');
+    assert.deepEqual(await run('Array.from(document.querySelectorAll("#spaces button"), node => node.textContent)'), ['景区 A', '集团共享']);
+    assert.equal(await shown('upload'), false);
+    assert.equal(await run('document.querySelector(\'[data-view="trash"]\').hidden'), true);
+    assert.equal(await run('document.getElementById("list-head").rows[0].cells[1].textContent'), '来源');
+    assert.equal(await run('document.querySelector("#version-actions button")?.textContent'), '预览');
+    await snapshot('scai-kb-prototype-workspace-desktop.png');
+    await click('#list .favorite');
+    await click('[data-view="starred"]');
+    await waitFor(() => run('document.getElementById("list").textContent.includes("夜场运营手册")'), 'favorite resolves through current item access');
+    await call('Page.reload');
+    await waitFor(() => shown('workspace'), 'reloaded workspace');
+    await click('[data-view="starred"]');
+    await waitFor(() => run('document.querySelector(\'#list .favorite[aria-pressed="true"]\') !== null'), 'favorite persists for this account and browser');
+    await click('#list .favorite');
+    await waitFor(() => run('document.getElementById("empty").textContent.includes("暂无可访问的收藏")'), 'favorite removed');
+    await click('[data-view="directory"]');
+    await waitFor(() => shown('list-container'), 'return from favorites to the directory');
+    await viewport(390, 844);
+    await waitFor(() => run('innerWidth === 390'), 'mobile viewport resize');
+    await snapshot('scai-kb-prototype-workspace-mobile.png');
+    const workspaceWidth = await run(`({scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth,
+      overflowing: [...document.querySelectorAll('body *')].filter(node => node.getBoundingClientRect().right > innerWidth).map(node => node.id || node.className).slice(0, 12)})`);
+    assert.ok(workspaceWidth.scroll <= workspaceWidth.client, JSON.stringify(workspaceWidth));
+    const workspaceLinks = await run('Array.from(document.querySelectorAll("#tabs > :not([hidden])"), node => node.textContent.trim())');
+    assert.deepEqual(workspaceLinks, ['全部资料', '个人资料', '我的收藏']);
+    await click('#personal-files');
+    await waitFor(() => shown('upload'), 'personal directory upload');
+    assert.equal(await run('document.getElementById("heading").textContent'), '个人资料');
+    assert.equal(await run('document.getElementById("personal-files").getAttribute("aria-current")'), 'true');
+    await openAccount();
     await waitFor(() => shown('my-spaces'), 'employee space list');
+    assert.equal(await run('location.pathname'), '/kb/account');
     const labels = await run('Array.from(document.querySelectorAll("#profile-space-rows button span"), node => node.textContent)');
     assert.deepEqual(labels, ['景区 A', '集团共享']);
     await run('document.querySelector("#profile-space-rows button").click()');
@@ -213,6 +272,20 @@ try {
   const tableHas = (value) => run(`Array.from(document.querySelectorAll('#list tr')).some(row =>
     row.textContent.includes(${JSON.stringify(value)}))`);
 
+  async function moduleCitationChecks() {
+    await navigate('/kb/login');
+    await waitFor(() => shown('guest'), 'module citation login');
+    await fill('#sign-in', { loginName: 'module-citation', password: fixture.password });
+    await click('#sign-in button[type=submit]');
+    await waitFor(() => shown('workspace'), 'signed in before opening the assigned module link');
+    await navigate(fixture.moduleCitation.preview);
+    await waitFor(async () => await shown('citation') && await shown('citation-asset'), 'preview module can open original preview without browse');
+    assert.equal(await shown('citation-download'), false);
+    await navigate(fixture.moduleCitation.download);
+    await waitFor(() => shown('citation-download'), 'download module can open the download link without browse');
+    assert.equal(await shown('citation-preview'), false);
+  }
+
   async function chooseFile(name, content) {
     await run(`(() => {
       const selection = new DataTransfer();
@@ -221,6 +294,35 @@ try {
     })()`);
     await click('#confirm');
     await waitFor(() => run('document.getElementById("transfer-status")?.textContent.includes("版本已入库")'), 'verified upload');
+  }
+
+  async function personalFilesChecks() {
+    await viewport(1440, 900);
+    await navigate('/kb/workspace?view=personal');
+    await waitFor(() => shown('login'), 'personal directory requires sign-in');
+    await click('#login');
+    await waitFor(() => shown('guest'), 'login form');
+    await fill('#sign-in', { loginName: 'personal-owner', password: fixture.password });
+    await click('#sign-in button[type=submit]');
+    await waitFor(() => shown('create-folder'), 'personal folder creation');
+    assert.equal(await run('document.getElementById("heading").textContent'), '个人资料');
+    assert.equal(await run('document.querySelectorAll("#spaces button").length'), 0);
+    await click('#create-folder');
+    await waitFor(() => editor('新建文件夹'), 'folder editor');
+    await fill('#editor-form', { title: '私有目录' });
+    await click('#confirm');
+    await waitFor(() => tableHas('私有目录'), 'created personal folder');
+    await click('#list .link-button');
+    await waitFor(() => run('document.getElementById("heading").textContent === "私有目录"'), 'open personal folder');
+    await click('#upload');
+    await waitFor(() => editor('上传文件'), 'personal upload editor');
+    await chooseFile('personal-check.txt', fixture.personalFiles.body);
+    await waitFor(() => tableHas('personal-check.txt'), 'personal file appears in directory');
+    await click('#list .link-button');
+    await waitFor(() => shown('details'), 'personal file version details');
+    await click('#version-actions button');
+    await waitFor(() => run(`document.getElementById('preview-body').textContent.includes(${JSON.stringify(fixture.personalFiles.body)})`), 'personal file preview');
+    await snapshot('scai-kb-personal-preview.png');
   }
 
   async function lifecycle(label, state, rowText) {
@@ -261,6 +363,9 @@ try {
     assert.equal(await run('document.getElementById("heading").textContent'), '资料管理');
     await snapshot('scai-kb-workbuddy-manage-desktop.png');
     await lifecycle('下架', '已下架', 'workbuddy.txt');
+    await click('[data-view="trash"]');
+    await waitFor(() => tableHas('已下架'), 'trash view shows the removed item');
+    assert.equal(await tableHas('已上架'), false);
     await lifecycle('恢复', '已上架', '已下架');
     await click('[data-view="audit"]');
     await waitFor(() => tableHas('ITEM_RESTORE'), 'space audit');
@@ -276,7 +381,8 @@ try {
     await viewport(390, 844);
     await navigate(actions.manage);
     await waitFor(() => noticeIncludes('没有该空间的管理权限'), 'stale management link');
-    assert.equal(await run('document.getElementById("tabs").hidden'), true);
+    assert.equal(await shown('admin-tabs'), false);
+    assert.equal(await shown('tabs'), true);
     await navigate(actions.upload);
     await waitFor(() => noticeIncludes('没有该位置的上传权限'), 'stale folder upload link');
     assert.equal(await run('document.getElementById("editor").open'), false);
@@ -483,17 +589,15 @@ try {
       await waitFor(loginPage, `${login} login`);
       await fill('#sign-in', { loginName: login, password: fixture.password });
       await click('#sign-in button[type=submit]');
-      await waitFor(() => run(`location.pathname === '/kb' && document.getElementById('profile')?.hidden === false
-        && document.getElementById('profile-name')?.textContent === ${JSON.stringify(login === 'operator' ? 'Fixture administrator' : login)}`), `${login} profile`);
+      await waitFor(() => run(`location.pathname === '/kb/workspace' && document.getElementById('workspace')?.hidden === false
+        && document.getElementById('username')?.textContent === ${JSON.stringify(login === 'operator' ? 'Fixture administrator' : login)}`), `${login} workspace`);
     }
     async function signOut(selector) {
       await click(selector);
       await waitFor(loginPage, 'completed sign-out');
     }
     async function openOperations() {
-      await waitFor(() => shown('profile-operations'), 'operator navigation');
-      const link = await run('document.getElementById("profile-operations").getAttribute("href")');
-      await navigate(link);
+      await navigate('/kb/workspace?view=jobs');
       await waitFor(() => shown('source-settings'), 'capture operations workspace');
       await click('#source-settings');
       await waitFor(() => shown('source-details'), 'sources and scopes');
@@ -657,7 +761,9 @@ try {
     await waitFor(() => noticeIncludes('追踪号'), 'old reference denied after revocation');
   }
 
-  if (fixture.ingest) await ingestChecks();
+  if (fixture.moduleCitation) await moduleCitationChecks();
+  else if (fixture.personalFiles) await personalFilesChecks();
+  else if (fixture.ingest) await ingestChecks();
   else if (fixture.rolloutCitations) await replayRolloutCitations();
   else if (fixture.dualPark) await dualParkChecks();
   else if (fixture.actions) await actionChecks();

@@ -50,6 +50,10 @@ def register_web(app: FastAPI, *, local_identity: bool = False) -> None:
                 if value := request.query_params.get(key):
                     target[key] = value
             return RedirectResponse(f"{KB_WEB_PATH}/workspace?{urlencode(target)}", status_code=303, headers=PRIVATE_HEADERS)
+        if local_identity and request.url.path == KB_WEB_PATH:
+            query = str(request.query_params)
+            target = f"{KB_WEB_PATH}/workspace"
+            return RedirectResponse(f"{target}?{query}" if query else target, status_code=303, headers=PRIVATE_HEADERS)
         page = "identity.html" if local_identity else "index.html"
         return FileResponse(WEB_DIRECTORY / page, media_type="text/html", headers=WEB_HEADERS)
 
@@ -59,6 +63,7 @@ def register_web(app: FastAPI, *, local_identity: bool = False) -> None:
             return FileResponse(WEB_DIRECTORY / "index.html", media_type="text/html", headers=WEB_HEADERS)
 
         app.add_api_route(f"{KB_WEB_PATH}/login", library, methods=["GET"])
+        app.add_api_route(f"{KB_WEB_PATH}/account", library, methods=["GET"])
         app.add_api_route(f"{KB_WEB_PATH}/admin/users", library, methods=["GET"])
 
     @app.get(f"{KB_WEB_PATH}/assets/{{asset:path}}")

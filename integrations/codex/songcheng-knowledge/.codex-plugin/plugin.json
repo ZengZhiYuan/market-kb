@@ -1,0 +1,7 @@
+{
+  "name": "songcheng-knowledge",
+  "version": "0.1.0",
+  "description": "查找宋城企业知识库中的获准资料，返回版本引用和知识库网页入口。",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}

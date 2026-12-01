@@ -3,3 +3,7 @@
 /outputs/phase-1-pilot-*/compose.0013.yaml -text
 /outputs/phase-1-pilot-*/pilot-spaces.example.json -text whitespace=cr-at-eol
 /outputs/phase-1-pilot-*/README.md -text whitespace=cr-at-eol
+/outputs/phase-1-pilot-*/compose.source-ops.yaml -text
+/outputs/phase-1-pilot-*/image-verification.json -text whitespace=cr-at-eol
+/outputs/phase-1-pilot-*/smoke-evidence.json -text whitespace=cr-at-eol
+/outputs/phase-1-pilot-*/source-schedule.example.json -text

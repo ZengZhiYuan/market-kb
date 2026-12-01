@@ -5,11 +5,17 @@ const sessionPath = '/api/v1/session';
 const usersPath = '/api/v1/admin/users';
 const sourcesPath = '/api/v1/admin/sources';
 const adminSpacesPath = '/api/v1/admin/spaces';
+const moduleChoicesPath = '/api/v1/admin/module-permissions';
+const moduleTemplatesPath = '/api/v1/admin/module-templates';
 const adminPage = location.pathname === '/kb/admin/users';
 const query = new URLSearchParams(location.search);
 const citationItem = /^\/kb\/items\/([a-f0-9-]{36})$/i.exec(location.pathname)?.[1];
-const workbuddyResume = location.pathname === '/kb/login' && query.get('workbuddyResume');
-const workbuddyContinue = /^[A-Za-z0-9_-]{43}$/.test(workbuddyResume) ? `/oauth/continue?resume=${workbuddyResume}` : null;
+const workbuddyResume = query.get('workbuddyResume');
+const codexResume = query.get('codexResume');
+const agentResume = codexResume ?? workbuddyResume;
+const agentContinue = location.pathname === '/kb/login' && /^[A-Za-z0-9_-]{43}$/.test(agentResume)
+  ? `${codexResume === null ? '/oauth' : '/codex/oauth'}/continue?resume=${agentResume}`
+  : null;
 const states = { ACTIVE: '有效', PENDING: '待激活', DISABLED: '已停用' };
 const providers = { DINGTALK: '钉钉', DINGTALK_MEETING: '钉钉会议', FEISHU: '飞书', FEISHU_MEETING: '飞书会议', WECOM: '企业微信', TENCENT_MEETING: '腾讯会议' };
 const linkStates = { VERIFIED: '已核验', PENDING: '待核验', REVOKED: '已撤销' };
@@ -22,6 +28,9 @@ let nextCursor;
 let directory;
 let directoryRequest = 0;
 let citationVersionPath;
+let activeModules = new Set();
+let moduleChoices;
+let selectedPermission;
 
 function notice(message = '') {
   $('notice').textContent = message;
@@ -32,7 +41,7 @@ async function api(path, { method = 'GET', body, revision } = {}) {
   const headers = new Headers();
   if (body) headers.set('Content-Type', 'application/json');
   if (method !== 'GET' && session) headers.set('X-CSRF-Token', session.csrfToken);
-  if (method !== 'GET' && (path.startsWith(usersPath) || path.startsWith(sourcesPath))) {
+  if (method !== 'GET' && (path.startsWith(usersPath) || path.startsWith(sourcesPath) || path.startsWith(moduleTemplatesPath))) {
     headers.set('Idempotency-Key', crypto.randomUUID());
   }
   if (revision !== undefined) headers.set('If-Match', String(revision));
@@ -83,8 +92,8 @@ function showEnrollment(visible) {
 }
 
 function continueLogin() {
-  if (workbuddyContinue) {
-    location.replace(workbuddyContinue);
+  if (agentContinue) {
+    location.replace(agentContinue);
     return true;
   }
   if (location.pathname !== '/kb/login') return false;
@@ -99,13 +108,108 @@ function clearCredential() {
   $('issued-credential').hidden = true;
 }
 
+function drawModuleOptions(modules) {
+  const granted = new Set(modules);
+  $('module-options').replaceChildren(...moduleChoices.modules.map(({ code, label }) => {
+    const row = document.createElement('label');
+    const checkbox = Object.assign(document.createElement('input'), { type: 'checkbox', name: 'module', value: code, checked: granted.has(code) });
+    row.append(checkbox, label);
+    return row;
+  }));
+}
+
+function drawModuleTemplates(templateId = '') {
+  $('module-template').replaceChildren(new Option('手动选择', ''), ...moduleChoices.templates.map(({ name, id }) => new Option(name, id)));
+  $('module-template').value = templateId;
+  const template = moduleChoices.templates.find(({ id }) => id === templateId);
+  $('module-form').elements.templateName.value = template?.name ?? '';
+  $('update-module-template').hidden = !template || template.builtIn;
+}
+
+function selectedModules() {
+  return new FormData($('module-form')).getAll('module');
+}
+
+$('open-module-config').addEventListener('click', (event) => void perform(event.currentTarget, async () => {
+  const { userId } = selected;
+  const [options, permissions] = await Promise.all([api(moduleChoicesPath), api(`${usersPath}/${userId}/module-permissions`)]);
+  if (selected?.userId !== userId) return;
+  moduleChoices = options;
+  selectedPermission = permissions;
+  $('module-form').reset();
+  const template = options.templates.find(({ id, revision }) => id === permissions.templateId && revision === permissions.templateRevision);
+  drawModuleTemplates(template?.id);
+  drawModuleOptions(permissions.modules);
+  $('module-form').hidden = false;
+}));
+
+$('module-template').addEventListener('change', (event) => {
+  const template = moduleChoices.templates.find(({ id }) => id === event.currentTarget.value);
+  drawModuleTemplates(template?.id);
+  drawModuleOptions(template?.modules ?? selectedPermission.modules);
+});
+
+$('module-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const { userId, revision } = selectedPermission;
+  const modules = selectedModules();
+  const template = moduleChoices.templates.find(({ id }) => id === $('module-template').value);
+  const matches = template && [...modules].sort().join(',') === [...template.modules].sort().join(',');
+  const reason = event.currentTarget.elements.reason.value.trim();
+  const assignment = matches ? { templateId: template.id, templateRevision: template.revision } : { modules };
+  void perform(event.submitter, async () => {
+    const saved = await api(`${usersPath}/${userId}/module-permissions`, { method: 'PUT', body: { ...assignment, reason }, revision });
+    if (selected?.userId === userId) {
+      selectedPermission = saved;
+      drawModuleTemplates(saved.templateId ?? '');
+      drawModuleOptions(saved.modules);
+    }
+    notice('员工模块权限已保存。');
+    if (userId === session?.userId) {
+      const profile = await api('/api/v1/me');
+      activeModules = new Set(profile.modules);
+      $('create-user').hidden = !activeModules.has('accounts');
+      await loadAdminConfigurationOptions();
+      const shownUser = selected?.userId;
+      if (!shownUser) return;
+      const detail = await api(`${usersPath}/${shownUser}`);
+      if (selected?.userId !== shownUser) return;
+      selected = { ...selected, sourceLinks: detail.sourceLinks, spaceRoles: detail.spaceRoles };
+      $('edit-user').hidden = !activeModules.has('accounts');
+      $('source-links').hidden = !activeModules.has('source_identities');
+      $('space-role-config').hidden = !activeModules.has('space_roles');
+      if (activeModules.has('source_identities')) renderSourceLinks();
+      if (activeModules.has('space_roles')) renderSpaceRoles();
+    }
+  });
+});
+
+for (const action of ['create', 'update']) {
+  $(`${action}-module-template`).addEventListener('click', (event) => void perform(event.currentTarget, async () => {
+    const { userId } = selected;
+    const form = $('module-form');
+    const name = form.elements.templateName.value.trim();
+    const reason = form.elements.reason.value.trim();
+    if (!name || !reason) throw new Error('填写模板名称和变更原因后保存。');
+    const current = moduleChoices.templates.find(({ id }) => id === $('module-template').value);
+    const options = { body: { name, reason, modules: selectedModules() } };
+    const edit = action === 'update';
+    const path = edit ? `${moduleTemplatesPath}/${current.id}` : moduleTemplatesPath;
+    const saved = await api(path, { ...options, method: edit ? 'PUT' : 'POST', revision: edit ? current.revision : undefined });
+    if (selected?.userId !== userId) return;
+    moduleChoices.templates = [...moduleChoices.templates.filter(({ id }) => id !== saved.id), saved];
+    drawModuleTemplates(saved.id);
+    notice('权限模板已保存。');
+  }));
+}
+
 function selectUser(user) {
   clearCredential();
   const previous = selected?.userId === user.userId ? selected : null;
   selected = { ...user, sourceLinks: user.sourceLinks ?? previous?.sourceLinks ?? [],
     spaceRoles: user.spaceRoles ?? previous?.spaceRoles ?? [] };
   $('edit-user').reset();
-  $('edit-user').hidden = false;
+  $('edit-user').hidden = !activeModules.has('accounts');
   $('edit-heading').textContent = `${user.displayName} · ${states[user.status]}`;
   $('edit-user').elements.displayName.value = user.displayName;
   const issue = $('issue-token');
@@ -116,8 +220,12 @@ function selectUser(user) {
   change.hidden = !user.loginName;
   change.value = user.status === 'DISABLED' ? 'ACTIVE' : 'DISABLED';
   change.textContent = change.value === 'ACTIVE' ? '重新启用' : '停用';
-  renderSourceLinks();
-  renderSpaceRoles();
+  if (activeModules.has('source_identities')) renderSourceLinks();
+  if (activeModules.has('space_roles')) renderSpaceRoles();
+  $('module-heading').textContent = `${selected.displayName}的模块权限`;
+  $('module-config').hidden = false;
+  $('module-form').hidden = true;
+  selectedPermission = null;
 }
 
 async function loadAdminOptions(path) {
@@ -131,6 +239,13 @@ async function loadAdminOptions(path) {
     cursor = data.nextCursor;
   } while (cursor);
   return entries;
+}
+
+async function loadAdminConfigurationOptions() {
+  [sources, adminSpaces] = await Promise.all([
+    activeModules.has('source_identities') ? loadAdminOptions(sourcesPath) : [],
+    activeModules.has('space_roles') ? loadAdminOptions(adminSpacesPath) : [],
+  ]);
 }
 
 function renderSpaceRoles() {
@@ -226,13 +341,16 @@ async function loadUsers(append = false) {
 async function showSession() {
   $('guest').hidden = true;
   $('sign-out').hidden = false;
+  const profile = await api('/api/v1/me');
+  activeModules = new Set(profile.modules);
   if (citationItem) {
     await showCitation();
     return;
   }
   if (adminPage && session.systemAdmin) {
     $('admin-users').hidden = false;
-    [sources, adminSpaces] = await Promise.all([loadAdminOptions(sourcesPath), loadAdminOptions(adminSpacesPath)]);
+    $('create-user').hidden = !activeModules.has('accounts');
+    await loadAdminConfigurationOptions();
     await loadUsers();
     return;
   }
@@ -241,8 +359,9 @@ async function showSession() {
   $('manage-users').hidden = !session.systemAdmin;
   if (adminPage) notice('当前账号没有系统管理权限。');
   else {
-    const { spaces } = await api('/api/v1/me');
-    $('profile-operations').hidden = !(session.systemAdmin || spaces.some((space) => space.role === 'SPACE_ADMIN'));
+    const { spaces } = profile;
+    $('profile-operations').hidden = !(session.systemAdmin || spaces.some((space) => space.role === 'SPACE_ADMIN'))
+      || !['source_tasks', 'source_acl', 'source_config'].some((code) => activeModules.has(code));
     renderProfileSpaces(spaces);
   }
 }
@@ -251,12 +370,36 @@ async function showCitation() {
   const itemPath = `/api/v1/items/${citationItem}`;
   const requested = query.get('versionId');
   if (requested !== null && !/^[a-f0-9-]{36}$/i.test(requested)) throw new Error('版本链接无效。');
+  const action = query.get('action');
+  if (!activeModules.has('browse') && requested && ['preview', 'download'].includes(action)) {
+    citationVersionPath = `${itemPath}/versions/${requested}`;
+    const preview = action === 'preview';
+    $('citation-title').textContent = preview ? '资料预览' : '资料下载';
+    $('citation-version').hidden = true;
+    $('citation-excerpt').hidden = true;
+    $('citation-preview').hidden = !preview;
+    const download = $('citation-download');
+    download.hidden = preview;
+    if (preview) await refreshCitationPreview();
+    else {
+      const path = `${citationVersionPath}/download`;
+      const check = await fetch(path, { method: 'HEAD' });
+      if (!check.ok) {
+        const error = new Error(`无法下载资料（HTTP ${check.status}）。`);
+        Object.assign(error, { status: check.status, traceId: check.headers.get('X-Trace-Id') });
+        throw error;
+      }
+      download.href = path;
+    }
+    $('citation').hidden = false;
+    return;
+  }
   const item = await api(itemPath);
   const versionId = requested ?? item.defaultVersionId;
   citationVersionPath = versionId ? `${itemPath}/versions/${versionId}` : null;
   const version = citationVersionPath ? await api(citationVersionPath) : null;
   const ordinal = query.get('ordinal');
-  const canPreview = version?.actions.includes('PREVIEW');
+  const canPreview = activeModules.has('preview') && version?.actions.includes('PREVIEW');
   const excerpt = canPreview && /^\d{1,10}$/.test(ordinal)
     ? await api(`${citationVersionPath}/excerpts/${ordinal}`) : null;
   $('citation-title').textContent = item.title;
@@ -266,20 +409,20 @@ async function showCitation() {
   $('citation-excerpt').hidden = !excerpt;
   $('citation-preview').hidden = !canPreview;
   const download = $('citation-download');
-  download.hidden = !version?.actions.includes('DOWNLOAD');
+  download.hidden = !activeModules.has('download') || !version?.actions.includes('DOWNLOAD');
   if (!download.hidden) download.href = `${citationVersionPath}/download`;
   $('citation').hidden = false;
 }
 
-$('citation-preview').addEventListener('click', (event) => {
-  void perform(event.currentTarget, async () => {
-    const result = await api(`${citationVersionPath}/preview`);
-    const link = $('citation-asset');
-    link.hidden = result.state !== 'READY';
-    if (!link.hidden) link.href = result.path;
-    else notice(result.state === 'PENDING' ? '预览正在生成，请稍后重试。' : `无法预览 · ${result.errorCode}`);
-  });
-});
+async function refreshCitationPreview() {
+  const result = await api(`${citationVersionPath}/preview`);
+  const link = $('citation-asset');
+  link.hidden = result.state !== 'READY';
+  if (!link.hidden) link.href = result.path;
+  else notice(result.state === 'PENDING' ? '预览正在生成，请稍后重试。' : `无法预览 · ${result.errorCode}`);
+}
+
+$('citation-preview').addEventListener('click', (event) => void perform(event.currentTarget, refreshCitationPreview));
 
 function renderProfileSpaces(spaces) {
   directory = null;
@@ -446,7 +589,7 @@ window.addEventListener('pageshow', (event) => {
 async function boot() {
   try {
     session = await api(sessionPath);
-    if (workbuddyContinue || sessionStorage.getItem('kb-workspace-return')) {
+    if (agentContinue || sessionStorage.getItem('kb-workspace-return')) {
       if (continueLogin()) return;
     }
     await showSession();

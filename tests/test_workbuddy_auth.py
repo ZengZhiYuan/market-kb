@@ -204,7 +204,9 @@ class WorkBuddyAuthTests(ItemAccessFixture, unittest.TestCase):
         self.assertEqual((status, body["result"]["protocolVersion"]), (200, "2025-11-25"))
         self.assertEqual(self.mcp(token, "notifications/initialized", message_id=None)[0], 202)
         tools = self.mcp(token, "tools/list")[2]["result"]["tools"]
-        self.assertEqual({tool["name"] for tool in tools}, {"search_knowledge", "get_knowledge_excerpt", "open_knowledge_page"})
+        self.assertEqual({tool["name"] for tool in tools}, {
+            "list_knowledge_spaces", "search_knowledge", "get_knowledge_excerpt", "open_knowledge_page",
+        })
         self.assertEqual(self.mcp(token, "tools/list", headers={"Origin": "https://unregistered.invalid"})[0], 403)
         self.assertEqual(self.mcp(token, "tools/list", headers={"MCP-Protocol-Version": "1900-01-01"})[0], 400)
         self.assertEqual(self.http("GET", "/mcp", authorization=f"Bearer {token}")[0], 405)

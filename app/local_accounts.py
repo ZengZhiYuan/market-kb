@@ -14,6 +14,7 @@ from psycopg.rows import dict_row
 from pydantic import Field, StringConstraints, ValidationError, field_validator, model_validator
 
 from app.audit import append_audit
+from app.module_access import effective_modules, require_module
 from app.config import require_database_url
 from app.idempotency import complete_request, request_key_digest, reserve_request
 from app.local_auth import ENROLLMENT_SECONDS, AuthInput, LocalAuthRoute, LocalSession, NamedLoginInput, auth_result, login_key, read_local_session
@@ -85,7 +86,7 @@ def get_user(connection: Connection, user: UUID, trace: str) -> dict:
 
 
 def require_admin(connection: Connection, request: Request, trace: str, *, write: bool = False,
-                  target: UUID | None = None) -> LocalSession:
+                  target: UUID | None = None, module: str | None = None) -> LocalSession:
     token = request.cookies.get(SESSION_COOKIE)
     actor = read_local_session(connection, token, trace)
     if not actor.system_admin:
@@ -100,6 +101,8 @@ def require_admin(connection: Connection, request: Request, trace: str, *, write
                                      (actor.user_id,)).fetchone()
         if allowed is None:
             raise AuthError(403, "ACTION_FORBIDDEN", "SYSTEM_ADMIN_REQUIRED", trace)
+    if module is not None:
+        require_module(connection, actor.user_id, module, trace)
     return actor
 
 
@@ -226,7 +229,7 @@ def admin_write(request: Request, database_url: str, action: str, body: AuthInpu
                         public_message="请提供有效的幂等键。")
     fingerprint = digest_token(json.dumps([str(target), revision, body.model_dump(mode="json")], sort_keys=True))
     with auth_connection(database_url, trace, failure_reason="LOCAL_ACCOUNT_DATABASE_ERROR") as connection, connection.transaction():
-        actor = require_admin(connection, request, trace, write=True, target=target)
+        actor = require_admin(connection, request, trace, write=True, target=target, module="accounts")
         slot = (actor.user_id, action, key)
         replay = reserve_request(connection, slot, fingerprint, trace, "LOCAL_ACCOUNT", status_code=status)
         if replay is not None:
@@ -266,16 +269,17 @@ def register_local_accounts(app: FastAPI, database_url: str) -> None:
         trace = request.state.trace_id
         with auth_connection(database_url, trace) as connection, connection.transaction():
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            require_admin(connection, request, trace)
+            actor = require_admin(connection, request, trace)
+            modules = effective_modules(connection, actor.user_id)
             account = user_data(get_user(connection, user_id, trace))
-            roles = local_role_assignments(connection, user_id)
+            roles = local_role_assignments(connection, user_id) if "space_roles" in modules else []
             rows = connection.execute(
                 """
                 SELECT l.id,l.connection_id,c.provider,c.provider_tenant_key,l.external_user_key,l.state,l.verified_at,l.revoked_at
                 FROM public.source_user_link l JOIN public.source_connection c ON c.id=l.connection_id
                 WHERE l.user_id=%s ORDER BY c.provider,c.provider_tenant_key,l.external_user_key
                 """, (user_id,),
-            ).fetchall()
+            ).fetchall() if "source_identities" in modules else []
         links = [{"id": str(link), "connectionId": str(source), "provider": provider, "providerTenantKey": tenant,
                   "externalUserKey": key, "state": state, "verifiedAt": verified.isoformat() if verified else None,
                   "revokedAt": revoked.isoformat() if revoked else None}

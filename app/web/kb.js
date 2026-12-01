@@ -8,6 +8,7 @@ const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const localWorkspace = location.pathname === '/kb/workspace';
 const returnKey = 'kb-after-login';
 const BATCH_MOVE_LIMIT = 50;
+const FAVORITES_PAGE_SIZE = 24;
 const mimeTypes = {
   pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
   mp3: 'audio/mpeg', wav: 'audio/wav', mp4: 'video/mp4', m4a: 'audio/mp4', webm: 'video/webm', zip: 'application/zip',
@@ -19,7 +20,9 @@ const mimeTypes = {
 const kindNames = { FOLDER: '文件夹', DOCUMENT: '文档', CHAT_MESSAGE: '聊天', CHAT_ATTACHMENT: '聊天附件',
   MEETING_RECORDING: '会议录像', MEETING_TRANSCRIPT: '会议转写', MEETING_MINUTES: '会议纪要', MEETING_ATTACHMENT: '会议附件' };
 const stateNames = { ACTIVE: '已上架', PENDING: '待审核', TRASHED: '已下架', PURGING: '清理中', PURGED: '已清理' };
-const viewTitles = { directory: '资料目录', manage: '资料管理', audit: '审计记录', search: '搜索结果', jobs: '采集任务' };
+const viewTitles = { directory: '资料目录', starred: '我的收藏', trash: '已下架', manage: '资料管理', audit: '审计记录', search: '搜索结果', jobs: '采集任务' };
+const sourceNames = { DINGTALK: '钉钉', DINGTALK_MEETING: '钉钉会议', WECOM: '企业微信', TENCENT_MEETING: '腾讯会议',
+  FEISHU: '飞书', FEISHU_MEETING: '飞书会议' };
 const jobNames = { BACKFILL: '历史回补', INCREMENTAL: '增量采集', IMPORT: '授权导入' };
 const jobStates = { QUEUED: '待执行', RUNNING: '执行中', COMPLETED: '已完成', FAILED: '失败', NEEDS_ATTENTION: '待处理',
   WAITING_SOURCE: '等待来源产物', PENDING: '待归档', STORED: '已归档', BLOCKED: '授权受限', NOT_GENERATED: '源端未生成' };
@@ -29,8 +32,10 @@ const fileTypes = {
 };
 const model = {
   session: null, spaces: [], space: null, folders: [], view: 'directory', cursor: null, collection: 0,
+  personalSpace: null, modules: null,
   details: 0, preview: 0, upload: null, uploadBusy: false, query: '', systemAdmin: false, type: 'all',
   modalPreview: null,
+  favorites: new Set(),
   selecting: false, movable: new Map(), selected: new Set(), batchBusy: false, batchAttempt: null,
 };
 const itemMenu = createCommandMenu($('item-menu-trigger'), $('item-menu'), $('item-submenu'), run);
@@ -42,7 +47,7 @@ class RequestFailure extends Error {
   }
 }
 
-const ingest = createIngestWorkspace({ $, model, button, node, input, field, edit, request, notice,
+const ingest = createIngestWorkspace({ $, model, button, node, input, field, edit, request, notice, allows: (module) => allows(module),
   closeDetails, loadCollection, openJob, upload, RequestFailure });
 
 function node(tag, text) {
@@ -78,9 +83,11 @@ function loggedOut() {
   model.session = null;
   model.spaces = [];
   model.space = null;
+  model.personalSpace = null;
   model.systemAdmin = false;
   model.folders = [];
   model.query = '';
+  model.favorites.clear();
   $('query').value = '';
   model.upload = null;
   model.batchAttempt = null;
@@ -92,6 +99,7 @@ function loggedOut() {
   if ($('editor').open) $('editor').close();
   $('transfer').hidden = true;
   $('account').hidden = true;
+  $('account').open = false;
   $('search-form').hidden = true;
   $('workspace').hidden = true;
   $('entry').hidden = false;
@@ -138,11 +146,42 @@ const currentFolder = () => model.folders.at(-1);
 const readableDate = (iso) => new Date(iso).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 const shortDate = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short' });
 const isAdmin = () => model.space?.role === 'SPACE_ADMIN';
+const isPersonal = () => model.space?.kind === 'PERSONAL';
+const allows = (module) => !localWorkspace || model.modules.has(module);
+const findSpace = (id) => model.personalSpace?.id === id ? model.personalSpace : model.spaces.find((space) => space.id === id);
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+const favoritesKey = () => `kb-favorites:${model.session.userId}`;
+const sourceName = (item) => sourceNames[item.sourcePlatform] || (item.sourcePlatform ?? '知识库');
+
+async function loadFavoriteItems(start, type) {
+  const ids = [...model.favorites];
+  const items = [];
+  while (start < ids.length && items.length < FAVORITES_PAGE_SIZE) {
+    const batch = ids.slice(start, start + FAVORITES_PAGE_SIZE - items.length);
+    const results = await Promise.all(batch.map(async (id) => {
+      try {
+        return (await request(itemUrl(id))).data;
+      } catch (error) {
+        if (error.status !== 404) throw error;
+        return null;
+      }
+    }));
+    items.push(...results.filter((item) => item && (type === 'all' || fileTypes[item.kind] === type)));
+    start += batch.length;
+  }
+  return { data: { items, nextCursor: start < ids.length ? String(start) : null } };
+}
+
+function renderFavorite(control, item) {
+  const saved = model.favorites.has(item.id);
+  control.replaceChildren(icon(saved ? 'star-filled' : 'star'));
+  control.setAttribute('aria-pressed', String(saved));
+  control.setAttribute('aria-label', `${saved ? '取消收藏' : '收藏'} ${item.title}`);
+}
 
 function renderSpaces() {
   $('spaces').replaceChildren(...model.spaces.map((space) => {
-    const entry = button(space.name, () => switchSpace(space), 'space', space.kind === 'GROUP' ? 'layers' : 'building');
+    const entry = button(space.name, () => switchSpace(space), 'space', 'building');
     if (space.id === model.space?.id) entry.setAttribute('aria-current', 'true');
     return entry;
   }));
@@ -162,26 +201,39 @@ function renderNavigation() {
   }
   const write = model.space && directory && ['EDITOR', 'SPACE_ADMIN'].includes(model.space.role)
     && (!folder || folder.actions.includes('CREATE_FOLDER'));
-  $('create-folder').hidden = !write;
-  $('upload').hidden = !write;
+  $('create-folder').hidden = !write || !allows('organize');
+  $('upload').hidden = !write || !allows('upload');
   $('upload').disabled = model.uploadBusy;
-  $('source-settings').hidden = !localWorkspace || model.view !== 'jobs' || !(model.systemAdmin || isAdmin());
-  $('tabs').hidden = !isAdmin() || model.view === 'search';
-  $('filters').hidden = !(model.space && directory) && model.view !== 'search';
+  $('source-settings').hidden = !localWorkspace || model.view !== 'jobs' || !(model.systemAdmin || isAdmin())
+    || !(allows('source_config') || allows('source_tasks') || allows('source_acl'));
+  $('tabs').querySelector('[data-view="trash"]').hidden = !isAdmin() || !allows('lifecycle');
+  $('tabs').querySelector('[data-view="starred"]').hidden = !allows('favorites') || !allows('browse');
+  const management = isAdmin();
+  $('admin-tabs').querySelector('[data-view="manage"]').hidden = !management || !(allows('lifecycle') || allows('publishing'));
+  $('admin-tabs').querySelector('[data-view="audit"]').hidden = !management || !allows('audit');
+  $('admin-tabs').querySelector('[data-view="jobs"]').hidden = !management || !(allows('source_tasks') || allows('source_acl'));
+  $('admin-tabs').hidden = Array.from($('admin-tabs').children).every((tab) => tab.hidden);
+  $('filters').hidden = !(model.space && directory) && !['search', 'starred'].includes(model.view);
   $('clear-search').hidden = model.view !== 'search';
-  for (const tab of $('tabs').querySelectorAll('button')) tab.setAttribute('aria-pressed', String(tab.dataset.view === model.view));
+  $('personal-files').setAttribute('aria-current', String(isPersonal() && (directory || model.view === 'search')));
+  for (const tab of document.querySelectorAll('.sidebar [data-view]')) {
+    tab.setAttribute('aria-pressed', String(tab.dataset.view === model.view && !(directory && isPersonal())));
+  }
   for (const tab of $('filters').querySelectorAll('button')) tab.setAttribute('aria-pressed', String(tab.dataset.type === model.type));
 }
 
 async function switchSpace(space, folders = []) {
   notice('');
+  if (isPersonal() && space?.kind !== 'PERSONAL' && new URLSearchParams(location.search).get('view') === 'personal') {
+    history.replaceState(null, '', '/kb/workspace');
+  }
   model.space = space;
   model.view = 'directory';
   model.folders = folders;
   model.query = '';
   $('query').value = '';
   renderSpaces();
-  await loadCollection();
+  return loadCollection();
 }
 
 async function navigateFolder(folders) {
@@ -204,7 +256,7 @@ function directoryRow(item) {
   const open = item.kind === 'FOLDER' ? () => navigateFolder([...model.folders, item]) : () => openItem(item);
   const entry = node('div');
   entry.className = 'directory-entry';
-  if (item.actions.includes('MOVE')) {
+  if (model.view === 'directory' && allows('organize') && item.actions.includes('MOVE')) {
     model.movable.set(item.id, item);
     const check = Object.assign(node('input'), { type: 'checkbox', className: 'row-select', value: item.id });
     check.setAttribute('aria-label', '选择 ' + item.title);
@@ -216,8 +268,13 @@ function directoryRow(item) {
     });
     entry.append(check);
   }
-  entry.append(button(item.title, open, 'link-button', fileTypes[item.kind] ?? 'file'));
-  const commands = organizeEntries(item);
+  const openButton = button('', open, 'link-button', fileTypes[item.kind] ?? 'file');
+  const title = node('span', item.title);
+  title.className = 'file-name';
+  openButton.title = item.title;
+  openButton.append(title);
+  entry.append(openButton);
+  const commands = model.view === 'directory' ? organizeEntries(item) : [];
   if (commands.length) {
     const actions = node('div');
     actions.className = 'row-actions intent';
@@ -229,11 +286,25 @@ function directoryRow(item) {
     entry.append(actions);
   }
   cell(row, entry);
-  cell(row, kindNames[item.kind] || item.kind);
+  cell(row, sourceName(item));
   const changedAt = node('time', shortDate.format(new Date(item.updatedAt)));
   changedAt.dateTime = item.updatedAt;
   changedAt.title = readableDate(item.updatedAt);
   cell(row, changedAt);
+  const actions = node('div');
+  if (item.kind !== 'FOLDER' && allows('favorites')) {
+    const favorite = button('', async () => {
+      const favorites = new Set(model.favorites);
+      if (!favorites.delete(item.id)) favorites.add(item.id);
+      localStorage.setItem(favoritesKey(), JSON.stringify([...favorites]));
+      model.favorites = favorites;
+      if (model.view === 'starred') await loadCollection({ type: model.type });
+      else renderFavorite(favorite, item);
+    }, 'icon-button favorite intent');
+    renderFavorite(favorite, item);
+    actions.append(favorite);
+  }
+  cell(row, actions);
   return row;
 }
 
@@ -268,8 +339,8 @@ function adminRow(item) {
   cell(row, readableDate(item.updatedAt));
   const controls = node('div');
   controls.className = 'actions';
-  if (item.pendingRelease) controls.append(button('发布新版本', () => editPublication(item, item.pendingRelease, true)));
-  if (['ACTIVE', 'PENDING', 'TRASHED'].includes(item.state)) {
+  if (item.pendingRelease && allows('publishing')) controls.append(button('发布新版本', () => editPublication(item, item.pendingRelease, true)));
+  if (allows('lifecycle') && ['ACTIVE', 'PENDING', 'TRASHED'].includes(item.state)) {
     const restore = item.state === 'TRASHED';
     const label = restore ? '恢复' : '下架';
     controls.append(button(label, () => edit(label, item.title || item.id, [input('操作原因', 'reason', { maxLength: 255 })],
@@ -297,7 +368,9 @@ function searchRow(hit) {
   const details = node('div');
   const target = new URL(hit.citation.path, location.origin);
   if (target.origin !== location.origin || !resourcePattern.test(target.pathname)) throw new RequestFailure('搜索结果的资料地址无效。');
-  const title = link(hit.title, target.pathname + target.search);
+  const action = allows('preview') ? 'preview' : allows('download') ? 'download' : null;
+  if (!allows('browse') && action) target.searchParams.set('action', action);
+  const title = allows('browse') || action ? link(hit.title, target.pathname + target.search) : node('span', hit.title);
   title.className = 'link-button';
   title.prepend(icon(fileTypes[hit.kind] ?? 'file'));
   details.append(title);
@@ -307,7 +380,7 @@ function searchRow(hit) {
     details.append(snippet);
   }
   cell(row, details);
-  cell(row, model.spaces.find(({ id }) => id === hit.spaceId)?.name || '—');
+  cell(row, findSpace(hit.spaceId)?.name || '—');
   cell(row, kindNames[hit.kind] || hit.kind);
   return row;
 }
@@ -327,8 +400,11 @@ async function loadCollection({ next = false, type = 'all' } = {}) {
   const ticket = ++model.collection;
   const query = new URLSearchParams();
   const view = model.view;
+  const fileHeadings = ['名称', '来源', '更新时间', ''];
   const choices = {
-    directory: { path: '/items', headings: ['名称', '类型', '更新时间'], render: directoryRow, empty: '此目录暂无可查用的资料。' },
+    directory: { path: '/items', headings: fileHeadings, render: directoryRow, empty: '此目录暂无可查用的资料。' },
+    starred: { headings: fileHeadings, render: directoryRow, empty: '暂无可访问的收藏。' },
+    trash: { path: '/items', headings: ['资料', '状态', '更新时间', '操作'], render: adminRow, empty: '暂无已下架资料。' },
     manage: { path: '/items', headings: ['资料', '状态', '更新时间', '操作'], render: adminRow, empty: '暂无资料。' },
     audit: { path: '/audit', headings: ['时间', '操作', '结果', '资料 ID', '追踪号'], render: auditRow, empty: '暂无审计记录。' },
     search: { headings: ['资料', '空间', '类型'], render: searchRow, empty: '没有匹配且可查用的资料。' },
@@ -341,28 +417,38 @@ async function loadCollection({ next = false, type = 'all' } = {}) {
     $('list').replaceChildren();
     resetSelection();
     $('list-container').hidden = true;
-    $('empty').textContent = model.space || ['search', 'jobs'].includes(view) ? '正在加载…' : '你的账号暂无可访问的知识空间。';
+    $('empty').textContent = model.space || ['search', 'jobs', 'starred'].includes(view) ? '正在加载…' : '你的账号暂无可访问的知识空间。';
     model.cursor = null;
-    $('list-container').classList.toggle('browsing', ['directory', 'search'].includes(view));
-    $('list-container').classList.toggle('directory', view === 'directory');
+    $('list-container').classList.toggle('browsing', ['directory', 'starred', 'search'].includes(view));
+    $('list-container').classList.toggle('directory', ['directory', 'starred'].includes(view));
     renderNavigation();
   } else {
     query.set('cursor', model.cursor);
   }
   $('more').hidden = true;
-  if (!model.space && !['search', 'jobs'].includes(view)) return;
+  if (view === 'directory' && !allows('browse')) {
+    $('empty').textContent = '当前账号未开通资料浏览。';
+    return;
+  }
+  if (view === 'jobs' && !(allows('source_tasks') || allows('source_acl'))) {
+    $('empty').textContent = '';
+    return;
+  }
+  if (!model.space && !['search', 'jobs', 'starred'].includes(view)) return;
   const kinds = Object.keys(fileTypes).filter((kind) => fileTypes[kind] === model.type);
   if (view === 'directory') {
     if (currentFolder()) query.set('parentId', currentFolder().id);
     for (const kind of kinds) query.append('kinds', kind);
   }
   if (view === 'jobs' && model.space) query.set('spaceId', model.space.id);
+  if (view === 'trash') query.set('state', 'TRASHED');
   let result;
   try {
     if (view === 'search') result = await request('/api/v1/search', {
-      method: 'POST', body: { q: model.query, kinds, cursor: query.get('cursor') },
+      method: 'POST', body: { q: model.query, kinds, cursor: query.get('cursor'), spaceIds: isPersonal() ? [model.space.id] : [] },
     });
     else if (view === 'jobs') result = await request(`/api/v1/admin/runs?${query}`);
+    else if (view === 'starred') result = await loadFavoriteItems(next ? Number(model.cursor) : 0, model.type);
     else result = await request(`${spaceUrl(view === 'directory' ? '' : view)}${layout.path}?${query}`);
   } catch (error) {
     if (ticket !== model.collection) return;
@@ -382,6 +468,7 @@ async function loadCollection({ next = false, type = 'all' } = {}) {
   for (const heading of layout.headings) {
     const column = node('th', heading);
     column.scope = 'col';
+    if (!heading) column.setAttribute('aria-label', '收藏');
     headings.append(column);
   }
   $('list-head').replaceChildren(headings);
@@ -392,6 +479,7 @@ async function loadCollection({ next = false, type = 'all' } = {}) {
   const hasItems = $('list').rows.length > 0;
   $('list-container').hidden = !hasItems;
   $('empty').textContent = hasItems ? '' : model.type === 'all' ? layout.empty : '暂无匹配资料。';
+  return result.data.items;
 }
 
 function closeDetails() {
@@ -422,7 +510,7 @@ async function openJob(id, cursor = null) {
     if (data.worker?.errorCode) summary.push([data.worker.phase, data.worker.errorCode].filter(Boolean).join(' · '));
     if (Object.hasOwn(data, 'cursorAfter')) summary.push(`游标 ${JSON.stringify(data.cursorBefore)} → ${JSON.stringify(data.cursorAfter)}`);
     $('job-summary').textContent = summary.join(' · ');
-    if (localWorkspace && data.replay) $('job-summary').append(' ', button('补跑增量窗口', () => ingest.replay(data.scopeId, data.replay)));
+    if (localWorkspace && allows('source_tasks') && data.replay) $('job-summary').append(' ', button('补跑增量窗口', () => ingest.replay(data.scopeId, data.replay)));
   }
   for (const entry of page.data.items) {
     const row = node('tr');
@@ -432,10 +520,10 @@ async function openJob(id, cursor = null) {
     cell(row, [entry.phase, entry.errorCode, entry.nextRetryAt && `计划重试 ${readableDate(entry.nextRetryAt)}`].filter(Boolean).join(' · ') || '—');
     cell(row, entry.traceId);
     const controls = node('div');
-    if (localWorkspace && entry.itemId && entry.versionId && entry.state === 'STORED') {
+    if (localWorkspace && allows('source_acl') && entry.itemId && entry.versionId && entry.state === 'STORED') {
       controls.append(button('审核来源授权', () => ingest.review(id, entry)));
     }
-    if (localWorkspace && entry.uploadTarget) {
+    if (localWorkspace && allows('source_tasks') && allows('upload') && entry.uploadTarget) {
       controls.append(button('补传原件', () => edit('补传原件', '请选择登记时校验过的同一份文件。', [
         input('选择文件', 'file', { type: 'file' }),
       ], async (form) => {
@@ -443,7 +531,7 @@ async function openJob(id, cursor = null) {
         if (ticket === model.details) await openJob(id);
       }, '上传原件')));
     }
-    if (entry.canRetry) controls.append(button('重试', async () => {
+    if (allows('source_tasks') && entry.canRetry) controls.append(button('重试', async () => {
       const result = await request(`${path}/retry`, { method: 'POST', key: crypto.randomUUID(), body: { itemIds: [entry.id] } });
       await openJob(id);
       notice(`已排入重试。追踪号 ${result.traceId}`);
@@ -458,7 +546,7 @@ async function openJob(id, cursor = null) {
   if (!cursor) $('job-title').focus();
 }
 
-async function openItem(item, versionId = null, locator = null) {
+async function openItem(item, versionId = null, locator = null, focus = true) {
   closeDetails();
   const ticket = model.details;
   const { data } = await request(`${itemUrl(item.id)}/versions`);
@@ -470,14 +558,14 @@ async function openItem(item, versionId = null, locator = null) {
   $('collection-layout').classList.add('has-detail');
   const row = Array.from($('list').rows).find(({ dataset }) => dataset.itemId === item.id);
   row?.classList.add('selected');
-  $('detail-title').focus();
+  if (focus) $('detail-title').focus();
   if (!version) {
     $('preview').textContent = versionId ? '该版本不可用或未获授权。' : '暂无可查用的版本。';
     if (versionId && versions.length) $('version-actions').append(button('查看可用版本', () => openItem(item)));
     return;
   }
   showVersion(item, version, versions, locator);
-  if (locator && version.actions.includes('PREVIEW')) {
+  if (locator && allows('preview') && version.actions.includes('PREVIEW')) {
     const path = `${itemUrl(item.id)}/versions/${version.id}`;
     if (locator.ordinal !== undefined) {
       const previewTicket = model.preview;
@@ -495,31 +583,31 @@ async function openItem(item, versionId = null, locator = null) {
 function showVersion(item, selected, versions, locator = null) {
   ++model.preview;
   $('preview').replaceChildren();
-  const workspace = model.spaces.find(({ id }) => id === item.spaceId);
+  const workspace = findSpace(item.spaceId);
   const metadata = [
     ['空间', workspace?.name],
-    ['类型', kindNames[item.kind] || item.kind],
-    ['创建时间', readableDate(selected.createdAt)],
+    ['来源', sourceName(item)],
+    ['更新时间', shortDate.format(new Date(item.updatedAt))],
     ['版本', `V${selected.versionNo}${selected.id === item.defaultVersionId ? '（默认）' : ''}`],
   ];
   $('version-meta').replaceChildren(...metadata.filter(([, value]) => value).flatMap(([label, value]) => [node('dt', label), node('dd', value)]));
   const path = `${itemUrl(item.id)}/versions/${selected.id}`;
   const controls = $('version-actions');
   controls.replaceChildren();
-  if (selected.actions.includes('PREVIEW')) controls.append(button('预览', () => openPreview(item, selected, path, locator), '', 'eye'));
+  if (allows('preview') && selected.actions.includes('PREVIEW')) controls.append(button('预览', () => openPreview(item, selected, path, locator), '', 'eye'));
   const versionEntries = versions.map((version) => ({
     label: `V${version.versionNo}${version.id === item.defaultVersionId ? '（默认）' : ''}`,
     icon: 'history', selected: version.id === selected.id, action: () => showVersion(item, version, versions),
   }));
   const fileEntries = [];
-  if (selected.actions.includes('DOWNLOAD')) {
+  if (allows('download') && selected.actions.includes('DOWNLOAD')) {
     controls.append(button('下载原件', () => download(path), 'quiet intent', 'download'));
     fileEntries.push({ label: '下载原件', icon: 'download', action: () => download(path) });
   }
-  if (item.actions.includes('APPEND_VERSION') && selected.id === item.defaultVersionId) {
+  if (allows('upload') && item.actions.includes('APPEND_VERSION') && selected.id === item.defaultVersionId) {
     versionEntries.push({ label: '上传新版本', icon: 'upload', action: () => editUpload(item) });
   }
-  if (selected.actions.includes('PREVIEW') && model.spaces.some((space) => space.role === 'SPACE_ADMIN' && space.id !== item.spaceId)) {
+  if (allows('publishing') && workspace?.kind !== 'PERSONAL' && selected.actions.includes('PREVIEW') && model.spaces.some((space) => space.role === 'SPACE_ADMIN' && space.id !== item.spaceId)) {
     fileEntries.push({ label: '跨空间发布', icon: 'file', action: () => editPublication(item, selected) });
   }
   const menu = [{ label: '版本', icon: 'history', children: versionEntries }];
@@ -687,6 +775,7 @@ function edit(title, description, fields, submit, confirmLabel = '确定', retai
 
 function organizeEntries(item) {
   const actions = [];
+  if (!allows('organize')) return actions;
   if (item.actions.includes('RENAME')) actions.push({
     label: '重命名', action: () => edit('重命名', '', [input('名称', 'title', { value: item.title, maxLength: 255 })],
       (form) => updateItem(item, { title: form.get('title') }, '已重命名。')),
@@ -738,7 +827,7 @@ async function moveSelected(items, parentId) {
 
 async function editMove(items, submit, batch = false) {
   const [item] = items;
-  const space = model.spaces.find(({ id }) => id === item.spaceId);
+  const space = findSpace(item.spaceId);
   if (!space) throw new RequestFailure('该空间已不可访问。');
   const blocked = new Set(items.map(({ id }) => id));
   notice('');
@@ -1043,18 +1132,33 @@ async function initialize() {
   $('account').hidden = false;
   $('workspace').hidden = false;
   $('username').textContent = model.session.displayName;
+  const saved = JSON.parse(localStorage.getItem(favoritesKey()) ?? '[]');
+  if (!Array.isArray(saved) || saved.some((id) => typeof id !== 'string' || !idPattern.test(id))) {
+    throw new RequestFailure('此浏览器的收藏记录格式无效。');
+  }
+  model.favorites = new Set(saved);
   const { data } = await request('/api/v1/me');
   model.spaces = data.spaces;
+  model.personalSpace = data.personalSpace ?? null;
+  if (localWorkspace) model.modules = new Set(data.modules);
   model.systemAdmin = data.systemAdmin;
   $('avatar').textContent = Array.from(model.session.displayName)[0] || '';
-  $('search-form').hidden = false;
-  $('global-jobs').hidden = !model.systemAdmin;
+  $('search-form').hidden = !allows('search');
+  $('global-jobs').hidden = !model.systemAdmin || !(allows('source_config') || allows('source_tasks') || allows('source_acl'));
+  $('account-link').hidden = !localWorkspace;
+  $('personal-files').hidden = !localWorkspace || !allows('personal');
+  $('user-admin-link').hidden = !localWorkspace || !model.systemAdmin;
   renderSpaces();
   const stored = sessionStorage.getItem(returnKey);
   sessionStorage.removeItem(returnKey);
   const current = new URL(location.href);
   const target = stored && current.pathname === '/kb' ? new URL(stored, location.origin) : current;
   const sameOrigin = target.origin === location.origin;
+  if (localWorkspace && target.searchParams.get('view') === 'personal') {
+    if (!model.personalSpace) model.personalSpace = (await request('/api/v1/me/personal-space', { method: 'POST' })).data;
+    await switchSpace(model.personalSpace);
+    return;
+  }
   if (localWorkspace && target.searchParams.get('view') === 'jobs') {
     const managed = model.spaces.find((space) => space.role === 'SPACE_ADMIN');
     if (!model.systemAdmin && !managed) throw new RequestFailure('当前账号没有采集运维权限。');
@@ -1068,12 +1172,16 @@ async function initialize() {
   if (!itemId) {
     const fromSpace = sameOrigin && (target.pathname === '/kb' || localWorkspace) ? target.searchParams.get('spaceId') : null;
     if (localWorkspace && !fromSpace && target.searchParams.has('action')) throw new RequestFailure('该链接缺少知识空间。');
-    const targetSpace = fromSpace ? model.spaces.find(({ id }) => id === fromSpace) : model.spaces[0];
+    const targetSpace = fromSpace ? findSpace(fromSpace) : model.spaces[0];
     if (targetSpace) {
-      await switchSpace(targetSpace);
+      const items = await switchSpace(targetSpace);
       if (fromSpace) {
         history.replaceState(null, '', target.pathname + target.search);
         await handleEntryAction(target.searchParams.get('action'));
+      }
+      if (localWorkspace && !target.searchParams.has('action') && matchMedia('(min-width: 921px)').matches) {
+        const firstFile = items?.find(({ defaultVersionId }) => defaultVersionId);
+        if (firstFile) await openItem(firstFile, null, null, false);
       }
     } else {
       await loadCollection();
@@ -1084,7 +1192,7 @@ async function initialize() {
   history.replaceState(null, '', target.pathname + target.search);
   if (!idPattern.test(itemId)) throw new RequestFailure('资料地址无效。');
   const item = (await request(itemUrl(itemId))).data;
-  const space = model.spaces.find(({ id }) => id === item.spaceId);
+  const space = findSpace(item.spaceId);
   const requestedSpace = localWorkspace && target.searchParams.get('spaceId');
   if (requestedSpace && requestedSpace !== item.spaceId) throw new RequestFailure('该资料与指定空间不一致。');
   if (!space) throw new RequestFailure('该资料所在的空间已不可访问。');
@@ -1113,11 +1221,11 @@ async function initialize() {
 }
 
 async function handleEntryAction(action, item = null, versionId = null) {
-  if (action === 'manage' && isAdmin()) {
+  if (action === 'manage' && isAdmin() && (allows('lifecycle') || allows('publishing'))) {
     model.view = 'manage';
     await loadCollection();
   } else if (action === 'upload') {
-    if (item ? !item.actions.includes('APPEND_VERSION') : $('upload').hidden) {
+    if (!allows('upload') || (item ? !item.actions.includes('APPEND_VERSION') : $('upload').hidden)) {
       throw new RequestFailure('当前账号没有该位置的上传权限。');
     }
     if (item && versionId && versionId !== item.defaultVersionId) {
@@ -1179,10 +1287,17 @@ $('query').addEventListener('search', () => {
   if (!$('query').value && model.view === 'search') $('clear-search').click();
 });
 document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && $('account').open) {
+    $('account').open = false;
+    $('account').querySelector('summary').focus();
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !$('search-form').hidden && !$('editor').open) {
     event.preventDefault();
     $('query').focus();
   }
+});
+document.addEventListener('click', (event) => {
+  if ($('account').open && !$('account').contains(event.target)) $('account').open = false;
 });
 for (const tab of $('filters').querySelectorAll('button')) {
   tab.addEventListener('click', () => run(async () => {
@@ -1212,6 +1327,7 @@ $('close-job').addEventListener('click', closeDetails);
 $('source-settings').addEventListener('click', () => run(() => ingest.open()));
 $('close-sources').addEventListener('click', closeDetails);
 $('global-jobs').addEventListener('click', () => run(async () => {
+  $('account').open = false;
   model.space = null;
   model.folders = [];
   model.view = 'jobs';
@@ -1225,8 +1341,9 @@ $('preview-dialog').addEventListener('close', () => {
   if (model.modalPreview === model.preview) ++model.preview;
   $('preview-body').replaceChildren();
 });
-for (const tab of $('tabs').querySelectorAll('button')) {
+for (const tab of document.querySelectorAll('.sidebar [data-view]')) {
   tab.addEventListener('click', () => run(async () => {
+    if (tab.dataset.view === 'directory' && isPersonal()) return switchSpace(model.spaces[0] ?? null);
     model.view = tab.dataset.view;
     notice('');
     await loadCollection();

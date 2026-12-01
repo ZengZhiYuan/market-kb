@@ -1,6 +1,6 @@
 import json
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
@@ -10,9 +10,10 @@ from pydantic import Field, model_validator
 from app.audit import append_audit
 from app.idempotency import complete_request, reserve_request
 from app.local_accounts import Reason, require_admin, require_revision, revision_header
-from app.local_auth import AuthInput, LocalAuthRoute, auth_result, read_local_session
+from app.local_auth import AuthInput, LocalAuthRoute, auth_result, lock_local_web_actor, read_local_session
 from app.policy_routes import key_digest, replay_response
-from app.space_access import SPACE_ROLE_PATH, binding_data, list_accessible_spaces, local_role_assignments
+from app.module_access import effective_modules, require_any_module, require_module
+from app.space_access import SPACE_ROLE_PATH, binding_data, list_accessible_spaces, local_role_assignments, personal_space
 from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token
 
 Role = Literal["VIEWER", "EDITOR", "SPACE_ADMIN"]
@@ -42,7 +43,7 @@ class ReplaceSpaceRoles(AuthInput):
 
 def lock_active_spaces(connection: Connection, spaces: list[UUID], trace: str) -> None:
     locked = connection.execute(
-        "SELECT id FROM public.kb_space WHERE id=ANY(%s) AND active ORDER BY id FOR SHARE", (spaces,),
+        "SELECT id FROM public.kb_space WHERE id=ANY(%s) AND active AND kind<>'PERSONAL' ORDER BY id FOR SHARE", (spaces,),
     ).fetchall()
     if len(locked) != len(spaces):
         raise AuthError(404, "RESOURCE_NOT_FOUND", "SPACE_ROLE_TARGET_NOT_ACTIVE", trace,
@@ -85,17 +86,43 @@ def register_local_spaces(app: FastAPI, database_url: str) -> None:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             session = read_local_session(connection, request.cookies.get(SESSION_COOKIE), trace)
             spaces = list_accessible_spaces(connection, None, session.user_id)
+            modules = effective_modules(connection, session.user_id)
+            owned = personal_space(connection, session.user_id) if "personal" in modules else None
         return auth_result({"userId": str(session.user_id), "displayName": session.display_name,
-                            "systemAdmin": session.system_admin, "scopes": [], "spaces": spaces}, trace)
+                            "systemAdmin": session.system_admin, "scopes": [], "spaces": spaces,
+                            "personalSpace": owned, "modules": modules}, trace)
+
+    @router.post("/api/v1/me/personal-space")
+    def open_personal_space(request: Request) -> JSONResponse:
+        trace = request.state.trace_id
+        with auth_connection(database_url, trace, failure_reason="PERSONAL_SPACE_DATABASE_ERROR") as connection, connection.transaction():
+            actor = lock_local_web_actor(connection, request, trace)
+            require_module(connection, actor.user_id, "personal", trace)
+            identity = uuid4()
+            created = connection.execute(
+                """
+                INSERT INTO public.kb_space(id,code,name,kind,personal_owner_id)
+                VALUES (%s,%s,'个人资料','PERSONAL',%s) ON CONFLICT (personal_owner_id) DO NOTHING RETURNING id
+                """, (identity, f"personal-{identity.hex}", actor.user_id),
+            ).fetchone()
+            owned = personal_space(connection, actor.user_id)
+            if owned is None:
+                raise AuthError(404, "RESOURCE_NOT_FOUND", "PERSONAL_SPACE_INACTIVE", trace,
+                                public_message="个人资料空间当前不可用。")
+            if created:
+                append_audit(connection, actor_kind="USER", actor_user_id=actor.user_id, space_id=identity,
+                             resource_id=identity, action="PERSONAL_SPACE_CREATE", result="SUCCESS", trace_id=trace)
+        return auth_result(owned, trace)
 
     @router.get("/api/v1/admin/spaces")
     def admin_spaces(request: Request, cursor: UUID | None = None, limit: int = Query(50, ge=1, le=100)) -> JSONResponse:
         trace = request.state.trace_id
         with auth_connection(database_url, trace, failure_reason="SPACE_CONFIG_LIST_DATABASE_ERROR") as connection:
-            require_admin(connection, request, trace)
+            actor = require_admin(connection, request, trace)
+            require_any_module(connection, actor.user_id, ("space_roles", "source_config"), trace)
             rows = connection.execute(
                 """
-                SELECT id,code,name,kind,active FROM public.kb_space WHERE (%s::uuid IS NULL OR id>%s)
+                SELECT id,code,name,kind,active FROM public.kb_space WHERE kind<>'PERSONAL' AND (%s::uuid IS NULL OR id>%s)
                 ORDER BY id LIMIT %s
                 """, (cursor, cursor, limit + 1),
             ).fetchall()
@@ -113,7 +140,7 @@ def register_local_spaces(app: FastAPI, database_url: str) -> None:
         with auth_connection(database_url, trace, failure_reason="SPACE_ROLE_DATABASE_ERROR") as connection, connection.transaction():
             if binding is not None:
                 # Retain revoked rows so a DELETE replay can still resolve its original subject.
-                require_admin(connection, request, trace)
+                require_admin(connection, request, trace, module="space_roles")
                 owner = connection.execute(
                     "SELECT user_id FROM public.kb_space_role WHERE id=%s AND space_id=%s AND user_id IS NOT NULL",
                     (binding, space),
@@ -121,7 +148,7 @@ def register_local_spaces(app: FastAPI, database_url: str) -> None:
                 if owner is None:
                     raise AuthError(404, "RESOURCE_NOT_FOUND", "SPACE_ROLE_BINDING_NOT_FOUND", trace)
                 user, = owner
-            actor = require_admin(connection, request, trace, write=True, target=user)
+            actor = require_admin(connection, request, trace, write=True, target=user, module="space_roles")
             slot = (actor.user_id, action, key)
             replay = reserve_request(connection, slot, fingerprint, trace, "SPACE_ROLE")
             if replay is not None:

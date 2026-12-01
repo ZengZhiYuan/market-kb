@@ -150,6 +150,23 @@ class LocalAuthFixture(IdentityMigrationFixture):
 
 
 class LocalAuthIntegrationTests(LocalAuthFixture):
+    def test_enrollment_and_reset_accept_eight_characters(self) -> None:
+        page = self.request("GET", "/kb/login")[2]
+        self.assertIn(b'name="newPassword" autocomplete="new-password" minlength="8"', page)
+        user = self.new_user()
+        activation = self.issue(user)[2]["data"]["token"]
+        self.assertEqual(self.activate(activation, "Seven7!")[0], 400)
+        self.assertEqual(self.activate(activation, "Eight8!A")[0], 204)
+        cookie, _ = self.sign_in("employee", "Eight8!A")
+
+        status, _, current = self.request("GET", f"{USERS}/{user['userId']}", cookie=self.admin)
+        self.assertEqual(status, 200, current)
+        reset = self.issue(current["data"], kind="RESET")[2]["data"]["token"]
+        self.assertEqual(self.activate(reset, "Seven7!")[0], 400)
+        self.assertEqual(self.activate(reset, "Eight8!B")[0], 204)
+        self.assertEqual(self.request("GET", SESSION, cookie=cookie)[0], 401)
+        self.sign_in("employee", "Eight8!B")
+
     def test_bootstrap_account_management_and_activation_replay(self) -> None:
         self.assertEqual(self.request("GET", "/healthz")[2]["schemaVersion"], len(self.migrations))
         login_page = self.request("GET", "/kb/login")
@@ -310,6 +327,19 @@ class LocalAuthIntegrationTests(LocalAuthFixture):
             VALUES (%s,'FOLDER','A 景区活动资料','park-a-fixture','ACTIVE')
             """, (rooms["A"],),
         )
+        item, = self.db.execute(
+            """
+            INSERT INTO public.kb_item (space_id,kind,title,name_key)
+            VALUES (%s,'DOCUMENT','夜场运营手册','park-a-guide') RETURNING id
+            """, (rooms["A"],),
+        ).fetchone()
+        version, = self.db.execute(
+            """
+            INSERT INTO public.kb_version (item_id,version_no,body_text,released_at)
+            VALUES (%s,1,'浏览器夹具资料',now()) RETURNING id
+            """, (item,),
+        ).fetchone()
+        self.db.execute("UPDATE public.kb_item SET current_version_id=%s,state='ACTIVE' WHERE id=%s", (version, item))
         result = subprocess.run(["node", str(Path(__file__).with_name("local_auth_browser.mjs"))], text=True, encoding="utf-8",
                                 input=json.dumps({"origin": self.origin, "password": PASSWORD, "source": str(source), "spaces": rooms}),
                                 capture_output=True, timeout=60)

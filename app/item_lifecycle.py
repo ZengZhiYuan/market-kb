@@ -13,6 +13,7 @@ from app.dingtalk import DingTalkClient
 from app.idempotency import complete_request, reserve_request
 from app.item_access import ItemAccess
 from app.item_web_access import lock_item_web_actor, read_item_web_actor
+from app.module_access import effective_modules, require_any_module
 from app.outbox import enqueue
 from app.policy_routes import expected_revision, key_digest, replay_response
 from app.publications import manual_draft
@@ -101,7 +102,7 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
         action = "ITEM_RESTORE" if restore else "ITEM_TRASH"
         fingerprint = digest_token(json.dumps([str(item_id), revision, body.reason]))
         with auth_connection(database_url, trace, failure_reason="ITEM_LIFECYCLE_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_item_web_actor(connection, oauth, request, trace)
+            actor = lock_item_web_actor(connection, oauth, request, trace, module="lifecycle")
             locked_item(ItemAccess(connection, corp_id, actor.user_id, trace), item_id)
             read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
             access = ItemAccess(connection, corp_id, actor.user_id, trace)
@@ -145,14 +146,21 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
         with auth_connection(database_url, trace, failure_reason="ITEM_ADMIN_DATABASE_ERROR") as connection, connection.transaction():
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
+            modules = set()
+            if oauth is None:
+                require_any_module(connection, actor.user_id, ("lifecycle",) if state == "TRASHED" else ("lifecycle", "publishing"), trace)
+                modules = set(effective_modules(connection, actor.user_id))
+            lifecycle_enabled = oauth is not None or "lifecycle" in modules
+            publishing_enabled = oauth is not None or "publishing" in modules
             access = ItemAccess(connection, corp_id, actor.user_id, trace)
             if access.space_role(space_id) != "SPACE_ADMIN":
                 raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_SPACE_ADMIN_REQUIRED", trace)
             rows = connection.execute(
-                """SELECT id FROM public.kb_item WHERE space_id=%s AND (%s::text IS NULL OR state=%s)
+                """SELECT id FROM public.kb_item WHERE space_id=%s AND (%s OR state IN ('ACTIVE','PENDING'))
+                   AND (%s::text IS NULL OR state=%s)
                    AND (%s::uuid IS NULL OR id=%s) AND (%s::uuid IS NULL OR source_object_id=%s)
                    AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT %s""",
-                (space_id, state, state, item_id, item_id, source, source, cursor, cursor, limit + 1),
+                (space_id, lifecycle_enabled, state, state, item_id, item_id, source, source, cursor, cursor, limit + 1),
             ).fetchall()
             items = []
             for (key,) in rows[:limit]:
@@ -164,7 +172,7 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
                         raise
                 else:
                     metadata["title"], = connection.execute("SELECT title FROM public.kb_item WHERE id=%s", (key,)).fetchone()
-                    candidate = manual_draft(access, access.item(key))
+                    candidate = manual_draft(access, access.item(key)) if publishing_enabled else None
                     if candidate is not None:
                         current, draft, number = candidate
                         try:
@@ -186,7 +194,7 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
             raise AuthError(400, "INVALID_ARGUMENT", "AUDIT_DATE_ZONE_REQUIRED", trace, public_message="审计日期须提供时区。")
         with auth_connection(database_url, trace, failure_reason="ITEM_ADMIN_AUDIT_DATABASE_ERROR") as connection, connection.transaction():
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
+            actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace, module="audit")
             access = ItemAccess(connection, corp_id, actor.user_id, trace)
             if access.space_role(space_id) != "SPACE_ADMIN":
                 raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_SPACE_ADMIN_REQUIRED", trace)

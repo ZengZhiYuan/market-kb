@@ -9,9 +9,10 @@
 ## 技术栈与入口
 
 - 后端使用 Python 3.12+、FastAPI 和 Psycopg。`uv.lock` 锁定依赖，`app/main.py` 提供服务工厂和 `/healthz`。
-- 自建 Web 会话与登录在 `app/local_auth.py`，账号管理在 `app/local_accounts.py`。`/kb/login` 和 `/kb/admin/users` 使用本地会话。密码使用 Argon2id，认证凭据摘要落库，登录和激活使用 `0017` 的 PostgreSQL 频控桶。重置和停用与凭据撤销及审计同事务提交。
+- 自建 Web 会话与登录在 `app/local_auth.py`，账号管理在 `app/local_accounts.py`。`/kb/login` 和 `/kb/admin/users` 使用本地会话。激活与重置密码须为 8 至 128 个字符，使用 Argon2id 散列。认证凭据摘要落库，登录和激活使用 `0017` 的 PostgreSQL 频控桶。重置和停用与凭据撤销及审计同事务提交。
 - 自建来源绑定在 `app/local_source_links.py`。写入校验平台、租户和有效账号，撤销与来源 ACL 清理、历史撤销记录、审计和事件同事务提交。自建资料接入使用 `ItemAccess` 的本地来源身份模式，旧连接映射的撤销保护延续到发布件。
-- 自建用户空间配置在 `app/local_spaces.py`，按用户修订号原子更新个人角色。`/api/v1/me` 和只读目录共用 `app/space_access.py` 的本地授权查询。已撤销和停用空间不参与核权，系统配置权独立于资料读取权。
+- 自建用户空间配置在 `app/local_spaces.py`，按用户修订号原子更新景区和集团角色。`/api/v1/me` 和只读目录共用 `app/space_access.py` 的本地授权查询。`0020` 为个人空间保存唯一的本地用户所有者。`POST /api/v1/me/personal-space` 在首次进入时创建并审计，个人目录的读写权限仅来源于所有者。已撤销和停用空间不参与核权，系统配置权独立于资料读取权。
+- `0021` 新增模块权限目录、模板、员工策略及明细。`app/module_permissions.py` 提供系统管理员配置接口，`app/module_access.py` 在 Web、Agent、上传后台按当前策略检查模块。模板套用写入员工快照，与审计同事务。模块权限与空间角色、个人所有权和来源 ACL 同时生效。`/api/v1/me` 提供当前账号的生效模块，业务开关可独立配置，系统管理员保有配置恢复入口。现状及上线缺口见 [一期完整性复核](docs/phase-1-completeness-review.md)。
 - 钉钉网页 OAuth 适配在 `app/dingtalk.py`，会话与回调在 `app/web_auth.py`。组织及员工使用 `(corp_id, ding_user_id)` 校验，认证凭据仅以摘要落库。集成测试显式注入钉钉响应夹具。
 - 钉钉通讯录适配在 `app/org_directory.py`，由 `python -m app.org_sync` 独立排程。同步完整读取授权目录，按差异写入，首次及每 24 小时全量对账。组织、会话撤销和快照成功审计同事务提交。身份访问使用最新已提交快照，最长有效期为 15 分钟。
 - 空间判权和绑定配置在 `app/space_access.py`。`/api/v1/me` 读取当前组织快照与生效的最高空间角色。`SYSTEM_ADMIN` 授予配置权。绑定创建、更新及撤销使用独立的空间授权记录，并与幂等结果和审计同事务提交。
@@ -27,9 +28,10 @@
 - `app/object_inventory.py` 只读核对 `final/` 与 `kb_blob`，报告超过指定时长的未登记对象。已登记对象的原始字节校验在 `app/pilot_restore.py`。
 - `app/file_gateway.py` 按版本分别校验下载和预览权限。后台转换器在 `app/preview_worker.py`，预览通过任务提交后由授权文件流返回。
 - `app/item_lifecycle.py` 和 `app/publications.py` 提供资料发布、下架、恢复与空间审计。`app/purge_worker.py` 仅清理已到期且未被保留的资料，删除 OSS 对象前重新核对引用。
-- 浏览器入口为 `/kb`，静态文件位于 `app/web/`。网页和深链复用现有 Web 会话与 API，根据服务端返回的空间角色、资料动作和版本动作展示操作。`kb-ui.js` 提供 Reicon 图标和多级操作菜单。Geist 字体与 Reicon 图标由同源静态路径白名单提供。
+- 浏览器入口为 `/kb`，自建账号模式下进入 `/kb/workspace`。个人资料位于 `/kb/workspace?view=personal`，可在工作台中上传、搜索和管理个人目录。个人资料只参加明确限定个人空间的 Web 搜索，来源采集、跨空间发布和 Agent 工具均拒绝个人空间。我的账号位于 `/kb/account`，通过工作台右上角进入。静态文件位于 `app/web/`。网页和深链复用现有 Web 会话与 API，根据服务端返回的空间角色、资料动作和版本动作展示操作。收藏只在当前浏览器按本地用户 UUID 保存资料 ID，打开收藏时重新向服务端请求当前获准的资料。`kb-ui.js` 提供 Reicon 图标和多级操作菜单。Geist 字体与 Reicon 图标由同源静态路径白名单提供。
 - `app/search_index.py` 建立标题和正文索引，`app/search.py` 在同一 PostgreSQL 快照按资料及版本授权完成查询和摘录。索引可能滞后，实时权限继续决定命中、排序和内容返回。
-- WorkBuddy 逐员工授权在 `app/workbuddy_auth.py`，默认使用自建账号。浏览器续接到确认页，授权码、令牌及刷新凭据只存摘要。`app/mcp_api.py` 按当前账号、令牌受众和作用域判权，资料读取使用 `AGENT_READ`。网页引用以当前 Web 会话读取版本和摘录。上传及资料管理链接进入 `/kb/workspace`，复用正式文件界面及资料写入 API。
+- WorkBuddy 逐员工授权在 `app/workbuddy_auth.py`，默认使用自建账号。授权码、令牌及刷新凭据只存摘要。`app/mcp_api.py` 按当前账号、令牌受众和作用域判权，空间查询复用 Web 有效角色，资料读取使用 `AGENT_READ`。网页链接继续按当前会话判权，上传及资料管理进入 `/kb/workspace`。企业连接器配置和技能源文件见 [WorkBuddy 接入说明](integrations/workbuddy/README.md)。
+- Codex 启用后通过 `/codex/mcp` 复用同四个工具和自建员工账号。`CodexConfig` 使用独立的 OAuth 发行者和受众，要求预登记公开客户端、精确的回环回调及 S256 PKCE。搜索游标签名密钥留在服务端。本机私有插件提供 `/kb` 图形入口并复用已授权的 MCP 连接。客户端配置与私有插件模板见 [Codex 接入说明](integrations/codex/README.md)。
 - 来源配置在 `app/source_scopes.py`，统一适配契约在 `app/source_contract.py`。采集范围保存明确外部 ID、目标空间和批准窗口，连接仅存密钥引用。连接和范围的修订号供采集任务复核。
 - 自建账号登录后的「采集工作台」进入 `/kb/workspace?view=jobs`。`app/ingest_routes.py` 提供采集发起、授权导入、任务查看和定向重试。系统管理员配置来源和重试，空间管理员导入并审核所属空间的来源版本。`app/web/kb-ingest.js` 绑定连接和范围修订号提交采集与导入，同一表单请求重试沿用幂等键。
 - `app/ingest.py`、`app/ingest_archive.py` 持久化采集发现、游标、原件与来源版本。`app/authorized_imports.py` 支持授权导入，`app/source_acl.py` 将明确的来源 ACL 关联到已归档版本。`app/ingest_ops.py` 将耗尽的队列任务与归档状态对账并记录告警。

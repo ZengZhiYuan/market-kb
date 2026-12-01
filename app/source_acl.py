@@ -152,7 +152,7 @@ def register_source_acl(app: FastAPI, app_url: str, oauth: DingTalkClient | None
                 grant["actions"].sort()
         fingerprint = digest_token(json.dumps([str(identity), revision, payload], sort_keys=True))
         with auth_connection(app_url, trace, failure_reason="SOURCE_ACL_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_item_web_actor(connection, oauth, request, trace)
+            actor = lock_item_web_actor(connection, oauth, request, trace, module="source_acl")
             old = ItemAccess(connection, corp_id, actor.user_id, trace).item_for_management(identity)
             scope_row = connection.execute("SELECT scope_id FROM public.source_object WHERE id=%s", (old.source_object_id,)).fetchone()
             if scope_row is None:

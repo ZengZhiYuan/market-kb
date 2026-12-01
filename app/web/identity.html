@@ -24,7 +24,7 @@
       </form>
       <form id="enrollment" class="identity-form" method="post" hidden>
         <label>一次性凭据<input type="password" name="token" autocomplete="off" maxlength="128" required></label>
-        <label>新密码<input type="password" name="newPassword" autocomplete="new-password" minlength="15" maxlength="128" required></label>
+        <label>新密码<input type="password" name="newPassword" autocomplete="new-password" minlength="8" maxlength="128" required></label>
         <div class="identity-actions"><button class="primary" type="submit">设置密码</button><button type="button" class="quiet" id="show-login">返回登录</button></div>
       </form>
     </section>
@@ -101,6 +101,21 @@
           <div id="space-role-rows" class="identity-section"></div>
           <label>变更原因<input name="reason" autocomplete="off" maxlength="500" required></label>
           <div class="identity-actions"><button class="primary" type="submit">保存空间角色</button></div>
+        </form>
+      </section>
+      <section id="module-config" class="identity-section" hidden>
+        <h2 id="module-heading">模块权限</h2>
+        <button id="open-module-config" type="button">配置模块权限</button>
+        <form id="module-form" class="identity-form" hidden>
+          <label>权限模板<select id="module-template"></select></label>
+          <div id="module-options" class="module-options" role="group" aria-label="功能模块"></div>
+          <label>变更原因<input name="reason" maxlength="500" required></label>
+          <div class="identity-actions"><button type="submit" class="primary">保存员工权限</button></div>
+          <label>模板名称<input name="templateName" maxlength="80"></label>
+          <div class="identity-actions">
+            <button id="create-module-template" type="button">另存为模板</button>
+            <button id="update-module-template" type="button" hidden>更新所选模板</button>
+          </div>
         </form>
       </section>
     </section>

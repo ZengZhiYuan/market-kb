@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "songcheng_kb": {
+      "type": "http",
+      "url": "https://kb.example.invalid/codex/mcp",
+      "oauth": {
+        "clientId": "songcheng-kb-codex",
+        "callbackUrl": "http://127.0.0.1:14567/callback",
+        "callbackPort": 14567
+      }
+    }
+  }
+}

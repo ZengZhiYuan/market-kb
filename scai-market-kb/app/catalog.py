@@ -1,0 +1,381 @@
+import hmac
+import json
+import logging
+import re
+from collections.abc import Awaitable, Callable
+from typing import Annotated, Literal
+from unicodedata import normalize
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from app.audit import append_audit
+from app.dingtalk import DingTalkClient
+from app.idempotency import complete_request, request_key_digest, reserve_request
+from app.item_access import ItemAccess, ItemRead
+from app.item_web_access import item_web_access, lock_item_web_actor, read_item_web_actor
+from app.space_access import list_accessible_spaces
+from app.web_auth import (
+    PRIVATE_HEADERS, SESSION_COOKIE, AuthError, auth_connection, digest_token,
+)
+
+LOGGER = logging.getLogger(__name__)
+CURSOR_PATTERN = re.compile(r"([0-9a-f]{32})\.([0-9a-f]{64})")
+FOLDER_CREATED = 201
+ContentKind = Literal[
+    "DOCUMENT", "CHAT_MESSAGE", "CHAT_ATTACHMENT", "MEETING_RECORDING", "MEETING_TRANSCRIPT",
+    "MEETING_MINUTES", "MEETING_ATTACHMENT",
+]
+CatalogKind = Literal["FOLDER", ContentKind]
+
+
+class FolderCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    parent_id: UUID | None = Field(default=None, alias="parentId")
+    title: Annotated[str, StringConstraints(strict=True, max_length=255)]
+
+
+def invalid_request(reason: str, trace_id: str) -> AuthError:
+    return AuthError(400, "INVALID_ARGUMENT", reason, trace_id, public_message="目录请求参数无效。")
+
+
+def result(trace_id: str, data: dict, *, status_code: int = 200) -> JSONResponse:
+    return JSONResponse({"traceId": trace_id, "data": data}, status_code=status_code, headers=PRIVATE_HEADERS)
+
+
+def page(items: list[dict], next_cursor: str | None = None) -> dict[str, object]:
+    return {"items": items, "nextCursor": next_cursor}
+
+
+def folder_in_space(access: ItemAccess, space_id: UUID, parent_id: UUID) -> None:
+    parent = access.item(parent_id)
+    if parent.space_id != space_id or parent.kind != "FOLDER":
+        raise access.denied("CATALOG_PARENT_NOT_FOUND")
+
+
+def folder_title(raw: str, trace_id: str) -> tuple[str, str]:
+    title = normalize("NFC", raw.strip())
+    if not title or not title.isprintable():
+        raise invalid_request("FOLDER_TITLE_INVALID", trace_id)
+    return title, normalize("NFC", title.casefold())
+
+
+def signed_cursor(
+    secret: str, user_id: UUID, space_id: UUID, parent_id: UUID | None, anchor: tuple[str, UUID], kinds: list[CatalogKind],
+) -> str:
+    name_key, item_id = anchor
+    position = json.dumps(["catalog-directory-v2", str(user_id), str(space_id), str(parent_id), item_id.hex, name_key, kinds])
+    signature = hmac.digest(secret.encode("utf-8"), position.encode("utf-8"), "sha256").hex()
+    return f"{item_id.hex}.{signature}"
+
+
+def cursor_position(
+    access: ItemAccess, secret: str, space_id: UUID, parent_id: UUID | None, cursor: str, kinds: list[CatalogKind],
+) -> tuple[str, UUID]:
+    match = CURSOR_PATTERN.fullmatch(cursor)
+    if match is None:
+        raise invalid_request("CATALOG_CURSOR_INVALID", access.trace_id)
+    anchor = UUID(hex=match[1])
+    position = access.connection.execute(
+        "SELECT name_key, id FROM public.kb_item WHERE id = %s AND space_id = %s AND parent_id IS NOT DISTINCT FROM %s",
+        (anchor, space_id, parent_id),
+    ).fetchone()
+    if position is None:
+        raise invalid_request("CATALOG_CURSOR_POSITION_MISSING", access.trace_id)
+    expected = signed_cursor(secret, access.user_id, space_id, parent_id, position, kinds)
+    if not hmac.compare_digest(cursor, expected):
+        raise invalid_request("CATALOG_CURSOR_INVALID", access.trace_id)
+    return position
+
+
+def inherited_folder_path(access: ItemAccess, parent_id: UUID | None) -> bool:
+    # Call after the existing path checks have validated this chain.
+    while parent_id is not None:
+        parent = access.item(parent_id)
+        if parent.mode != "INHERIT" or parent.has_source:
+            return False
+        parent_id = parent.parent_id
+    return True
+
+
+def item_metadata(access: ItemAccess, decisions: list[ItemRead]) -> list[dict]:
+    if not decisions:
+        return []
+    metadata = {key: (title, platform) for key, title, platform in access.connection.execute(
+        """
+        SELECT i.id, i.title, c.provider FROM public.kb_item i
+        LEFT JOIN public.source_object s ON s.id = coalesce(i.source_object_id, i.message_source_object_id)
+        LEFT JOIN public.kb_meeting m ON m.id = i.meeting_id
+        LEFT JOIN public.source_connection c ON c.id = coalesce(s.connection_id, m.connection_id)
+        WHERE i.id = ANY(%s)
+        """,
+        ([decision.item_id for decision in decisions],),
+    ).fetchall()}
+    items = []
+    for decision in decisions:
+        item = access.item(decision.item_id)
+        title, platform = metadata[item.id]
+        actions = list(decision.actions)
+        if item.kind == "FOLDER":
+            actions = ["VIEW"]
+        if item.kind in {"FOLDER", "DOCUMENT"}:
+            try:
+                access.require_manual_write(item.id)
+            except AuthError as error:
+                if error.status != 403:
+                    raise
+            else:
+                actions.append("RENAME")
+                if item.mode == "INHERIT" and inherited_folder_path(access, item.parent_id):
+                    actions.append("MOVE")
+                if item.kind == "FOLDER":
+                    actions.append("CREATE_FOLDER")
+                elif access.matches_append_base(item.id, decision.version_id):
+                    actions.append("APPEND_VERSION")
+        items.append({
+            "id": str(item.id), "spaceId": str(item.space_id), "parentId": str(item.parent_id) if item.parent_id else None,
+            "kind": item.kind, "title": title, "sourcePlatform": platform, "revision": item.revision, "actions": actions,
+            "defaultVersionId": str(decision.version_id) if decision.version_id else None,
+            "createdAt": item.created_at.isoformat(), "updatedAt": item.updated_at.isoformat(),
+        })
+    return items
+
+
+def version_metadata(access: ItemAccess, decisions: tuple[ItemRead, ...]) -> list[dict]:
+    if not decisions:
+        return []
+    source_column = "v.declared_source_platform" if access.local_source_identity else "NULL"
+    rows = access.connection.execute(
+        f"""
+        SELECT v.id, v.version_no, v.created_at, v.released_at, v.content_at, {source_column},
+               CASE WHEN b.id IS NOT NULL THEN b.content_type
+                    WHEN v.body_text IS NOT NULL THEN 'text/plain'
+                    WHEN v.source_payload IS NOT NULL THEN 'application/json' END,
+               CASE WHEN b.id IS NOT NULL THEN b.size_bytes
+                    WHEN v.body_text IS NOT NULL THEN octet_length(convert_to(v.body_text, 'UTF8'))
+                    WHEN v.source_payload IS NOT NULL THEN octet_length(convert_to(v.source_payload::text, 'UTF8')) END
+        FROM public.kb_version v LEFT JOIN public.kb_blob b ON b.id = v.blob_id
+        WHERE v.id = ANY(%s)
+        """,
+        ([decision.version_id for decision in decisions],),
+    ).fetchall()
+    versions = {row[0]: row[1:] for row in rows}
+    result = []
+    for decision in decisions:
+        number, created_at, released_at, content_at, declared_source, content_type, size_bytes = versions[decision.version_id]
+        result.append({
+            "id": str(decision.version_id), "versionNo": number, "contentType": content_type, "sizeBytes": size_bytes,
+            "createdAt": created_at.isoformat(), "releasedAt": released_at.isoformat(),
+            "declaredSourcePlatform": declared_source,
+            "contentAt": content_at.isoformat() if content_at is not None else None, "actions": list(decision.actions),
+        })
+    return result
+
+
+def list_directory(
+    access: ItemAccess, secret: str, space_id: UUID, parent_id: UUID | None, cursor: str | None, limit: int,
+    kinds: list[CatalogKind],
+) -> dict[str, object]:
+    access.space_role(space_id)
+    if parent_id is not None:
+        folder_in_space(access, space_id, parent_id)
+        access.read(parent_id)
+    filters = ["space_id = %s", "state = 'ACTIVE'"]
+    parameters = [space_id]
+    if parent_id is None:
+        filters.append("parent_id IS NULL")
+    else:
+        filters.append("parent_id = %s")
+        parameters.append(parent_id)
+    if kinds:
+        filters.append("kind = ANY(%s)")
+        parameters.append(kinds)
+    if cursor is not None:
+        filters.append("(name_key, id) > (%s, %s)")
+        parameters.extend(cursor_position(access, secret, space_id, parent_id, cursor, kinds))
+    matches: list[tuple[tuple[str, UUID], ItemRead]] = []
+    # Stream index-ordered candidates and fill the page with authorized entries only.
+    with access.connection.cursor(name="catalog_candidates") as candidates:
+        candidates.itersize = 128
+        candidates.execute(
+            f"SELECT name_key, id FROM public.kb_item WHERE {' AND '.join(filters)} ORDER BY name_key, id",
+            parameters,
+        )
+        for name_key, item_id in candidates:
+            try:
+                decision = access.read(item_id)
+            except AuthError as error:
+                if error.status != 404:
+                    raise
+                continue
+            matches.append(((name_key, item_id), decision))
+            if len(matches) > limit:
+                break
+    next_cursor = None
+    if len(matches) > limit:
+        next_cursor = signed_cursor(secret, access.user_id, space_id, parent_id, matches[limit - 1][0], kinds)
+    return page(item_metadata(access, [decision for _, decision in matches[:limit]]), next_cursor)
+
+
+def require_folder_creation(access: ItemAccess, space_id: UUID, parent_id: UUID | None) -> None:
+    role = access.space_role(space_id)
+    if parent_id is not None:
+        folder_in_space(access, space_id, parent_id)
+        access.require_manual_write(parent_id)
+    elif role not in {"EDITOR", "SPACE_ADMIN"}:
+        raise AuthError(403, "ACTION_FORBIDDEN", "CATALOG_ROOT_WRITE_FORBIDDEN", access.trace_id)
+
+
+def lock_folder_destination(access: ItemAccess, space_id: UUID, parent_id: UUID | None) -> None:
+    space = access.connection.execute(
+        "SELECT id FROM public.kb_space WHERE id = %s AND active FOR NO KEY UPDATE", (space_id,),
+    ).fetchone()
+    if space is None:
+        raise access.denied("CATALOG_SPACE_NOT_FOUND")
+    if parent_id is not None:
+        parent = access.connection.execute(
+            """
+            SELECT id FROM public.kb_item WHERE id = %s AND space_id = %s AND kind = 'FOLDER' FOR NO KEY UPDATE
+            """,
+            (parent_id, space_id),
+        ).fetchone()
+        if parent is None:
+            raise access.denied("CATALOG_PARENT_NOT_FOUND")
+
+
+def store_folder(
+    access: ItemAccess, space_id: UUID, parent_id: UUID | None, title: str, name_key: str,
+) -> tuple[UUID, dict[str, object]]:
+    row = access.connection.execute(
+        """
+        INSERT INTO public.kb_item (space_id, parent_id, title, name_key, kind, state, allow_manual_write, created_by)
+        VALUES (%s, %s, %s, %s, 'FOLDER', 'ACTIVE', true, %s)
+        ON CONFLICT (space_id, parent_id, name_key) WHERE kind = 'FOLDER' AND state IN ('PENDING', 'ACTIVE') DO NOTHING
+        RETURNING id, revision
+        """,
+        (space_id, parent_id, title, name_key, access.user_id),
+    ).fetchone()
+    if row is None:
+        raise AuthError(409, "FOLDER_NAME_CONFLICT", "CATALOG_SIBLING_FOLDER_EXISTS", access.trace_id)
+    item_id, revision = row
+    return item_id, {"id": str(item_id), "revision": revision}
+
+
+def replay_folder(access: ItemAccess, space_id: UUID, original_trace: str) -> dict:
+    row = access.connection.execute(
+        """
+        SELECT resource_id, details -> 'response' FROM public.audit_event WHERE trace_id = %s
+        AND actor_user_id = %s AND space_id = %s AND action = 'FOLDER_CREATE' AND result = 'SUCCESS'
+        """,
+        (original_trace, access.user_id, space_id),
+    ).fetchone()
+    if row is None or row[0] is None or not isinstance(row[1], dict):
+        raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", "CATALOG_IDEMPOTENCY_RESULT_MISSING", access.trace_id)
+    folder_in_space(access, space_id, row[0])
+    access.read(row[0])
+    return row[1]
+
+
+class CatalogRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handle = super().get_route_handler()
+
+        async def validate(request: Request) -> Response:
+            try:
+                return await handle(request)
+            except RequestValidationError:
+                raise invalid_request("CATALOG_REQUEST_INVALID", uuid4().hex) from None
+
+        return validate
+
+
+def register_catalog(app: FastAPI, database_url: str, oauth: DingTalkClient | None) -> None:
+    router = APIRouter(route_class=CatalogRoute)
+    corp_id = oauth.config.corp_id if oauth is not None else None
+
+    def browse(request: Request, trace_id: str):
+        return item_web_access(request, database_url, oauth, trace_id, failure_reason="CATALOG_READ_DATABASE_ERROR", module="browse")
+
+    @router.get("/api/v1/spaces")
+    def spaces(request: Request) -> JSONResponse:
+        trace_id = uuid4().hex
+        with browse(request, trace_id) as (access, _):
+            return result(trace_id, page(list_accessible_spaces(access.connection, access.corp_id, access.user_id)))
+
+    @router.get("/api/v1/spaces/{space_id}/items")
+    def items(
+        request: Request, space_id: UUID, parent: str | None = Query(default=None, alias="parentId", max_length=36),
+        cursor: str | None = Query(default=None, max_length=97), limit: int = Query(default=50, ge=1, le=100),
+        kinds: list[CatalogKind] | None = Query(default=None, max_length=8),
+    ) -> JSONResponse:
+        trace_id = uuid4().hex
+        try:
+            parent_id = UUID(parent) if parent else None
+        except ValueError:
+            raise invalid_request("CATALOG_PARENT_INVALID", trace_id) from None
+        with browse(request, trace_id) as (access, cursor_key):
+            directory = list_directory(access, cursor_key, space_id, parent_id, cursor, limit, sorted(set(kinds or [])))
+            return result(trace_id, directory)
+
+    @router.get("/api/v1/items/{item_id}")
+    def item(request: Request, item_id: UUID) -> JSONResponse:
+        trace_id = uuid4().hex
+        with browse(request, trace_id) as (access, _):
+            return result(trace_id, item_metadata(access, [access.read(item_id)])[0])
+
+    @router.get("/api/v1/items/{item_id}/versions")
+    def versions(request: Request, item_id: UUID) -> JSONResponse:
+        trace_id = uuid4().hex
+        with browse(request, trace_id) as (access, _):
+            return result(trace_id, page(version_metadata(access, access.readable_versions(item_id))))
+
+    @router.get("/api/v1/items/{item_id}/versions/{version_id}")
+    def version(request: Request, item_id: UUID, version_id: UUID) -> JSONResponse:
+        trace_id = uuid4().hex
+        with browse(request, trace_id) as (access, _):
+            allowed = access.read(item_id, version_id=version_id)
+            return result(trace_id, version_metadata(access, (allowed,))[0])
+
+    @router.post("/api/v1/spaces/{space_id}/folders", status_code=FOLDER_CREATED)
+    def create_folder(request: Request, space_id: UUID, folder: FolderCreate) -> JSONResponse:
+        trace_id = uuid4().hex
+        key = request_key_digest(request)
+        if key is None:
+            raise invalid_request("CATALOG_IDEMPOTENCY_KEY_INVALID", trace_id)
+        parent_id = folder.parent_id
+        title, name_key = folder_title(folder.title, trace_id)
+        payload = [str(space_id), str(parent_id) if parent_id is not None else None, title]
+        fingerprint = digest_token(json.dumps(payload, ensure_ascii=False))
+        with (
+            auth_connection(database_url, trace_id, failure_reason="CATALOG_WRITE_DATABASE_ERROR") as connection,
+            connection.transaction(),
+        ):
+            actor = lock_item_web_actor(connection, oauth, request, trace_id, module="organize")
+            initial = ItemAccess(connection, corp_id, actor.user_id, trace_id)
+            require_folder_creation(initial, space_id, parent_id)
+            lock_folder_destination(initial, space_id, parent_id)
+            read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace_id)
+            access = ItemAccess(connection, corp_id, actor.user_id, trace_id)
+            require_folder_creation(access, space_id, parent_id)
+            slot = (actor.user_id, "FOLDER_CREATE", key)
+            replay = reserve_request(connection, slot, fingerprint, trace_id, "CATALOG", status_code=FOLDER_CREATED)
+            if replay is not None:
+                data = replay_folder(access, space_id, replay)
+            else:
+                item_id, data = store_folder(access, space_id, parent_id, title, name_key)
+                append_audit(
+                    connection, actor_kind="USER", actor_user_id=actor.user_id, space_id=space_id,
+                    resource_id=item_id, action="FOLDER_CREATE", result="SUCCESS", trace_id=trace_id,
+                    details={"parentId": payload[1], "response": data},
+                )
+                complete_request(connection, slot, trace_id, status_code=FOLDER_CREATED)
+        LOGGER.info("folder_create trace_id=%s result_trace_id=%s space_id=%s item_id=%s actor_user_id=%s",
+                    trace_id, replay or trace_id, space_id, data["id"], actor.user_id)
+        return result(replay or trace_id, data, status_code=FOLDER_CREATED)
+
+    app.include_router(router)

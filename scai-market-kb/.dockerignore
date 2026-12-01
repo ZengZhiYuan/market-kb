@@ -1,0 +1,11 @@
+**
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!app/
+!app/**
+!db/
+!db/migrations/
+!db/migrations/*.sql
+**/__pycache__/
+**/*.pyc

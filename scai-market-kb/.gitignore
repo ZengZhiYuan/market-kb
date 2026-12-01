@@ -1,0 +1,23 @@
+# 本地环境与凭据
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.env
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 本地文档、测试和生成产物
+/docs/
+/tests/
+/outputs/
+/AGENTS.md
+/README.md
+/integrations/*/README.md
+/deploy/**/*.md
+/*.docx
+/*.pdf
+/*.pptx
+/*.xlsx

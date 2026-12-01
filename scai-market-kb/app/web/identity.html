@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>账号 · 宋城企业知识库</title>
+  <link rel="stylesheet" href="/kb/assets/kb.css">
+  <link rel="stylesheet" href="/kb/assets/identity.css">
+  <script defer src="/kb/assets/identity.js"></script>
+</head>
+<body>
+  <header class="identity-header">
+    <a class="brand" href="/kb">宋城企业知识库</a>
+    <button type="button" class="quiet" id="sign-out" hidden>退出</button>
+  </header>
+  <main class="identity-main">
+    <p id="notice" role="status" aria-live="polite" class="identity-note" hidden></p>
+    <section id="guest" class="identity-section" hidden>
+      <h1 id="guest-heading">登录</h1>
+      <div class="identity-actions" id="scan-login" hidden><a class="primary action" id="scan-login-link" href="/auth/dingtalk/start">钉钉扫码登录</a></div>
+      <form id="sign-in" class="identity-form" method="post">
+        <label>登录名<input name="loginName" autocomplete="username" maxlength="128" required></label>
+        <label>密码<input type="password" name="password" autocomplete="current-password" maxlength="128" required></label>
+        <div class="identity-actions"><button class="primary" type="submit">登录</button><button type="button" class="quiet" id="show-enrollment">激活或重置密码</button></div>
+      </form>
+      <form id="enrollment" class="identity-form" method="post" hidden>
+        <label>一次性凭据<input type="password" name="token" autocomplete="off" maxlength="128" required></label>
+        <label>新密码<input type="password" name="newPassword" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <div class="identity-actions"><button class="primary" type="submit">设置密码</button><button type="button" class="quiet" id="show-login">返回登录</button></div>
+      </form>
+    </section>
+    <section id="profile" class="identity-section" hidden>
+      <h1 id="profile-name"></h1>
+      <a id="manage-users" class="action" href="/kb/admin/users" hidden>员工账号管理</a>
+      <a id="profile-operations" class="action" href="/kb/workspace?view=jobs" hidden>采集工作台</a>
+      <div id="my-spaces" class="identity-section" hidden>
+        <h2>可访问空间</h2>
+        <ul id="profile-space-rows" class="identity-users"></ul>
+        <p id="no-profile-spaces" class="identity-note" hidden>暂无可访问的空间。</p>
+      </div>
+      <section id="space-directory" class="identity-section" hidden>
+        <h2 id="directory-heading"></h2>
+        <button id="directory-back" type="button" class="quiet" hidden>返回上级</button>
+        <ul id="directory-rows" class="identity-users"></ul>
+        <p id="directory-empty" class="identity-note" hidden>此目录暂无可查看的资料。</p>
+        <button id="directory-more" type="button" hidden>加载更多</button>
+      </section>
+    </section>
+    <section id="citation" class="identity-section" hidden>
+      <h1 id="citation-title"></h1>
+      <p id="citation-version" class="identity-note" hidden></p>
+      <p id="citation-excerpt" hidden></p>
+      <div class="identity-actions">
+        <button type="button" class="quiet" id="citation-preview" hidden>预览</button>
+        <a id="citation-asset" class="action" target="_blank" rel="noopener" hidden>打开预览</a>
+        <a id="citation-download" class="action" hidden>下载</a>
+      </div>
+    </section>
+    <section id="admin-users" class="identity-admin" hidden>
+      <div class="identity-section">
+        <h1>员工账号</h1>
+        <ul id="user-rows" class="identity-users"></ul>
+        <button type="button" id="more-users" hidden>加载更多</button>
+      </div>
+      <form id="create-user" class="identity-form" method="post">
+        <h2>开户</h2>
+        <label>登录名<input name="loginName" autocomplete="off" maxlength="128" required></label>
+        <label>员工姓名<input name="displayName" autocomplete="off" maxlength="128" required></label>
+        <label>历史用户 ID（选填）<input name="existingUserId" autocomplete="off" maxlength="36"></label>
+        <div class="identity-actions"><button class="primary" type="submit">创建账号</button></div>
+      </form>
+      <form id="edit-user" class="identity-form" method="post" hidden>
+        <h2 id="edit-heading">管理账号</h2>
+        <label>员工姓名<input name="displayName" maxlength="128" required></label>
+        <label>变更原因<input name="reason" maxlength="500" required></label>
+        <div class="identity-actions">
+          <button type="submit" value="SAVE">保存姓名</button>
+          <button type="submit" class="primary" id="issue-token" value="ACTIVATE">签发激活凭据</button>
+          <button type="submit" id="change-state" value="DISABLED">停用</button>
+        </div>
+        <div id="issued-credential" class="identity-credential" hidden>
+          <label>一次性凭据<input id="issued-token" readonly autocomplete="off"></label>
+          <p id="issued-expiry" class="identity-note"></p>
+        </div>
+      </form>
+      <form id="bind-dingtalk-login" class="identity-form" method="post" hidden>
+        <h2>钉钉登录绑定</h2>
+        <p id="dingtalk-login-status" class="identity-note"></p>
+        <label>钉钉企业员工 ID<input name="externalUserId" autocomplete="off" maxlength="256"></label>
+        <label>核验依据或变更原因<input name="reason" autocomplete="off" maxlength="500" required></label>
+        <div class="identity-actions"><button class="primary" type="submit" value="BIND">保存绑定</button><button type="submit" value="REVOKE" id="revoke-dingtalk-login" hidden>撤销绑定</button></div>
+      </form>
+      <section id="source-links" class="identity-section" hidden>
+        <h2>来源账号绑定</h2>
+        <ul id="source-link-rows" class="source-link-rows"></ul>
+        <p id="source-link-empty" class="identity-note" hidden>暂无来源账号。</p>
+        <form id="bind-source" class="identity-form" method="post" hidden>
+          <label>平台和租户<select name="connectionId" required></select></label>
+          <label>外部账号 ID<input name="externalUserKey" autocomplete="off" maxlength="256" required></label>
+          <label>核验依据<input name="verificationRef" autocomplete="off" maxlength="512" required></label>
+          <div class="identity-actions"><button class="primary" type="submit">核验并绑定</button></div>
+        </form>
+        <p id="source-link-unavailable" class="identity-note" hidden></p>
+      </section>
+      <section id="space-role-config" class="identity-section" hidden>
+        <h2 id="space-role-heading">空间角色</h2>
+        <p id="space-config-empty" class="identity-note" hidden></p>
+        <form id="configure-spaces" class="identity-form" method="post" hidden>
+          <div id="space-role-rows" class="identity-section"></div>
+          <label>变更原因<input name="reason" autocomplete="off" maxlength="500" required></label>
+          <div class="identity-actions"><button class="primary" type="submit">保存空间角色</button></div>
+        </form>
+      </section>
+      <section id="module-config" class="identity-section" hidden>
+        <h2 id="module-heading">模块权限</h2>
+        <button id="open-module-config" type="button">配置模块权限</button>
+        <form id="module-form" class="identity-form" hidden>
+          <label>权限模板<select id="module-template"></select></label>
+          <div id="module-options" class="module-options" role="group" aria-label="功能模块"></div>
+          <label>变更原因<input name="reason" maxlength="500" required></label>
+          <div class="identity-actions"><button type="submit" class="primary">保存员工权限</button></div>
+          <label>模板名称<input name="templateName" maxlength="80"></label>
+          <div class="identity-actions">
+            <button id="create-module-template" type="button">另存为模板</button>
+            <button id="update-module-template" type="button" hidden>更新所选模板</button>
+          </div>
+        </form>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

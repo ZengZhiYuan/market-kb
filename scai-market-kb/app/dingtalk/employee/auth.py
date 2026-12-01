@@ -14,6 +14,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
 from pydantic import Field
 
+from app.database import connect_database
 from app.audit import append_audit
 from app.dingtalk.employee.device import (
     DeviceConfigurationError, DeviceLoginError, employee_environment, employee_executable, login_device, logout_slot, safe_profile,
@@ -54,17 +55,17 @@ def _denied(trace: str):
 def resolve_grant(connection: Connection, actor_id: UUID, owner_id: UUID, trace: str, *, lock=False) -> EmployeeGrant:
     """同时校验当前操作人、代办资格、数据所有者及有效授权；交付事务可持共享锁。"""
     suffix = " FOR SHARE" if lock else ""
-    rows = connection.execute("SELECT id FROM public.kb_user WHERE id=ANY(%s) AND status='ACTIVE' ORDER BY id" + suffix,
+    rows = connection.execute("SELECT id FROM kb_user WHERE id=ANY(%s) AND status='ACTIVE' ORDER BY id" + suffix,
                               (list({actor_id, owner_id}),)).fetchall()
     if {row[0] for row in rows} != {actor_id, owner_id}:
         raise _denied(trace)
     if actor_id != owner_id and not connection.execute(
-        "SELECT 1 FROM public.kb_system_admin WHERE user_id=%s AND revoked_at IS NULL" + suffix, (actor_id,),
+        "SELECT 1 FROM kb_system_admin WHERE user_id=%s AND revoked_at IS NULL" + suffix, (actor_id,),
     ).fetchone():
         raise AuthError(403, "ACTION_FORBIDDEN", "DWS_DELEGATION_DENIED", trace)
     row = connection.execute(
-        """SELECT g.version,g.profile,i.corp_id,g.credential_ref FROM public.dws_employee_grant g
-           JOIN public.kb_login_identity i ON i.id=g.identity_id AND i.user_id=g.owner_id AND i.revoked_at IS NULL
+        """SELECT g.version,g.profile,i.corp_id,g.credential_ref FROM dws_employee_grant g
+           JOIN kb_login_identity i ON i.id=g.identity_id AND i.user_id=g.owner_id AND i.revoked_at IS NULL
            WHERE g.owner_id=%s AND g.state='AUTHORIZED' AND g.consent_version=%s
              AND i.corp_id=coalesce(%s,i.corp_id)
              AND i.provider='DINGTALK' AND g.profile=i.corp_id||':'||i.external_user_id""" + suffix,
@@ -77,15 +78,15 @@ def resolve_grant(connection: Connection, actor_id: UUID, owner_id: UUID, trace:
 
 def mark_grant_invalid(database_url: str, grant: EmployeeGrant) -> None:
     """仅供 CLI 明确返回未认证时调用，过时请求不能使员工的新授权失效。"""
-    with psycopg.connect(database_url) as connection:
-        connection.execute("""UPDATE public.dws_employee_grant SET state='REAUTH_REQUIRED',version=version+1,
+    with connect_database(database_url) as connection:
+        connection.execute("""UPDATE dws_employee_grant SET state='REAUTH_REQUIRED',version=version+1,
                               verified_at=clock_timestamp() WHERE owner_id=%s AND version=%s AND state='AUTHORIZED'""",
                            (grant.owner_id, grant.version))
 
 
 def touch_grant(database_url: str, grant: EmployeeGrant) -> None:
-    with psycopg.connect(database_url) as connection:
-        connection.execute("""UPDATE public.dws_employee_grant SET verified_at=clock_timestamp()
+    with connect_database(database_url) as connection:
+        connection.execute("""UPDATE dws_employee_grant SET verified_at=clock_timestamp()
                               WHERE owner_id=%s AND version=%s AND state='AUTHORIZED'""", (grant.owner_id, grant.version))
 
 
@@ -99,12 +100,12 @@ DIRECTORY = """
              WHEN i.id IS NULL THEN 'UNBOUND'
              WHEN g.identity_id=i.id THEN g.state
              ELSE 'UNAUTHORIZED' END AS state
- FROM public.kb_user u
- LEFT JOIN LATERAL (SELECT id,corp_id,external_user_id FROM public.kb_login_identity WHERE user_id=u.id AND provider='DINGTALK'
+ FROM kb_user u
+ LEFT JOIN LATERAL (SELECT id,corp_id,external_user_id FROM kb_login_identity WHERE user_id=u.id AND provider='DINGTALK'
                     AND revoked_at IS NULL AND (%(corp)s::text IS NULL OR corp_id=%(corp)s)
                     ORDER BY verified_at DESC LIMIT 1) i ON true
- LEFT JOIN public.dws_employee_grant g ON g.owner_id=u.id
- LEFT JOIN public.dws_employee_attempt a ON a.owner_id=u.id
+ LEFT JOIN dws_employee_grant g ON g.owner_id=u.id
+ LEFT JOIN dws_employee_attempt a ON a.owner_id=u.id
  WHERE u.login_name IS NOT NULL
 """
 MESSAGES = {
@@ -165,16 +166,16 @@ def _confirmed_binding(connection, owner, identity, expected, returned, method, 
     if identity is not None:
         if returned != expected:
             raise DeviceLoginError("DEVICE_IDENTITY_MISMATCH")
-        if not connection.execute("""SELECT 1 FROM public.kb_login_identity WHERE id=%s AND user_id=%s
+        if not connection.execute("""SELECT 1 FROM kb_login_identity WHERE id=%s AND user_id=%s
                 AND provider='DINGTALK' AND corp_id=%s AND external_user_id=%s AND revoked_at IS NULL FOR SHARE""",
                                   (identity, owner, corp, user)).fetchone():
             raise DeviceLoginError("DEVICE_BINDING_CHANGED")
         return identity
 
-    if method != "PASSWORD" or connection.execute("""SELECT 1 FROM public.kb_login_identity
+    if method != "PASSWORD" or connection.execute("""SELECT 1 FROM kb_login_identity
             WHERE user_id=%s AND provider='DINGTALK' AND revoked_at IS NULL""", (owner,)).fetchone():
         raise DeviceLoginError("DEVICE_BINDING_CHANGED")
-    result = connection.execute("""INSERT INTO public.kb_login_identity
+    result = connection.execute("""INSERT INTO kb_login_identity
             (user_id,provider,corp_id,external_user_id,verified_by,scan_login_enabled)
             VALUES (%s,'DINGTALK',%s,%s,%s,false)
             ON CONFLICT (provider,corp_id,external_user_id) WHERE revoked_at IS NULL DO NOTHING RETURNING id""",
@@ -195,7 +196,7 @@ def _watch(connection, attempt, owner, identity, expected, trace, attached):
     database_outcome_known = True
     try:
         def prompt(url, code, expires):
-            if not connection.execute("""UPDATE public.dws_employee_attempt SET verification_url=%s,user_code=%s,expires_at=%s
+            if not connection.execute("""UPDATE dws_employee_attempt SET verification_url=%s,user_code=%s,expires_at=%s
                                       WHERE owner_id=%s AND id=%s AND state='PENDING'""",
                                       (url, code, expires, owner, attempt)).rowcount:
                 raise DeviceLoginError("DEVICE_LOGIN_FAILED")
@@ -203,18 +204,18 @@ def _watch(connection, attempt, owner, identity, expected, trace, attached):
         returned = login_device(attempt, prompt, attached)
         with connection.transaction():
             # 同管理员维护和停用账号一样先锁员工；先领取当前申请，再在同一事务绑定并激活授权。
-            account = connection.execute("SELECT login_method FROM public.kb_user WHERE id=%s AND status='ACTIVE' FOR UPDATE",
+            account = connection.execute("SELECT login_method FROM kb_user WHERE id=%s AND status='ACTIVE' FOR UPDATE",
                                          (owner,)).fetchone()
             if not account or not connection.execute(
-                """DELETE FROM public.dws_employee_attempt WHERE owner_id=%s AND id=%s AND state='PENDING'
+                """DELETE FROM dws_employee_attempt WHERE owner_id=%s AND id=%s AND state='PENDING'
                    AND identity_id IS NOT DISTINCT FROM %s::uuid AND (expires_at IS NULL OR expires_at>clock_timestamp()) RETURNING id""",
                 (owner, attempt, identity),
             ).fetchone():
                 return
             identity = _confirmed_binding(connection, owner, identity, expected, returned, account[0], trace)
-            old = connection.execute("SELECT credential_ref,profile FROM public.dws_employee_grant WHERE owner_id=%s FOR UPDATE",
+            old = connection.execute("SELECT credential_ref,profile FROM dws_employee_grant WHERE owner_id=%s FOR UPDATE",
                                      (owner,)).fetchone()
-            connection.execute("""INSERT INTO public.dws_employee_grant AS g
+            connection.execute("""INSERT INTO dws_employee_grant AS g
                                   (owner_id,identity_id,credential_ref,profile,state,version,consent_version,confirmed_at,verified_at)
                                   VALUES (%s,%s,%s,%s,'AUTHORIZED',1,%s,clock_timestamp(),clock_timestamp())
                                   ON CONFLICT(owner_id) DO UPDATE SET identity_id=excluded.identity_id,credential_ref=excluded.credential_ref,
@@ -227,7 +228,7 @@ def _watch(connection, attempt, owner, identity, expected, trace, attached):
     except (DeviceLoginError, DeviceConfigurationError, OSError) as error:
         reason = str(error) if isinstance(error, DeviceLoginError) else "DEVICE_PROCESS_FAILED"
         with connection.transaction():
-            connection.execute("""UPDATE public.dws_employee_attempt SET state='FAILED',reason=%s,user_code=NULL,
+            connection.execute("""UPDATE dws_employee_attempt SET state='FAILED',reason=%s,user_code=NULL,
                                   verification_url=NULL,expires_at=NULL WHERE id=%s AND owner_id=%s""", (reason, attempt, owner))
             append_audit(connection, actor_kind="USER", actor_user_id=owner, resource_id=owner,
                          action="DWS_AUTH_CONFIRMATION_FAILED", result="FAILED", reason_code=reason, trace_id=trace)
@@ -288,7 +289,7 @@ def register_employee_auth(app: FastAPI, database_url: str) -> None:
                 if current["state"] == "PENDING":
                     return auth_result(current, trace)
                 corporate = _corp()
-                bindings = connection.execute("""SELECT id,corp_id,external_user_id FROM public.kb_login_identity
+                bindings = connection.execute("""SELECT id,corp_id,external_user_id FROM kb_login_identity
                     WHERE user_id=%s AND provider='DINGTALK' AND revoked_at IS NULL FOR SHARE""", (owner,)).fetchall()
                 identity = profile = None
                 if bindings:
@@ -302,9 +303,9 @@ def register_employee_auth(app: FastAPI, database_url: str) -> None:
                                     public_message="请由管理员核对当前知识库账号的钉钉登录身份和所属企业。")
                 employee_executable()
                 employee_environment(attempt)
-                lease = psycopg.connect(database_url, autocommit=True)
+                lease = connect_database(database_url, autocommit=True)
                 lease.execute("SELECT pg_advisory_lock(hashtextextended(%s,19701))", (str(attempt),))
-                connection.execute("""INSERT INTO public.dws_employee_attempt(owner_id,id,identity_id,consent_version,state)
+                connection.execute("""INSERT INTO dws_employee_attempt(owner_id,id,identity_id,consent_version,state)
                     VALUES(%s,%s,%s,%s,'PENDING') ON CONFLICT(owner_id) DO UPDATE SET id=excluded.id,identity_id=excluded.identity_id,
                     consent_version=excluded.consent_version,state='PENDING',reason=NULL,verification_url=NULL,user_code=NULL,expires_at=NULL""",
                                    (owner, attempt, identity, body.consent_version))
@@ -316,7 +317,7 @@ def register_employee_auth(app: FastAPI, database_url: str) -> None:
                 def attached(process):
                     with guard:
                         processes[attempt] = process
-                    if not db.execute("SELECT 1 FROM public.dws_employee_attempt WHERE id=%s AND state='PENDING'", (attempt,)).fetchone():
+                    if not db.execute("SELECT 1 FROM dws_employee_attempt WHERE id=%s AND state='PENDING'", (attempt,)).fetchone():
                         process.terminate()
                 try:
                     _watch(db, attempt, owner, identity, profile, trace, attached)
@@ -338,9 +339,9 @@ def register_employee_auth(app: FastAPI, database_url: str) -> None:
         with auth_connection(database_url, trace) as connection, connection.transaction():
             actor = lock_local_web_actor(connection, request, trace)
             _owner_lock(connection, actor.user_id)
-            attempt = connection.execute("DELETE FROM public.dws_employee_attempt WHERE owner_id=%s RETURNING id",
+            attempt = connection.execute("DELETE FROM dws_employee_attempt WHERE owner_id=%s RETURNING id",
                                          (actor.user_id,)).fetchone()
-            grant = connection.execute("""UPDATE public.dws_employee_grant SET state='REVOKED',
+            grant = connection.execute("""UPDATE dws_employee_grant SET state='REVOKED',
                     version=version+CASE WHEN state='REVOKED' THEN 0 ELSE 1 END WHERE owner_id=%s RETURNING credential_ref,profile""",
                                        (actor.user_id,)).fetchone()
             append_audit(connection, actor_kind="USER", actor_user_id=actor.user_id, resource_id=actor.user_id,
@@ -385,16 +386,16 @@ def register_employee_auth(app: FastAPI, database_url: str) -> None:
             if expect != actual or (new_binding is None and actual is None):
                 raise AuthError(409, "REVISION_CONFLICT", "DWS_BINDING_CHANGED", trace,
                                 public_message="员工的钉钉绑定已变化，请刷新后核实。")
-            pending = connection.execute("""SELECT id FROM public.dws_employee_attempt
+            pending = connection.execute("""SELECT id FROM dws_employee_attempt
                     WHERE owner_id=%s AND identity_id IS NOT DISTINCT FROM %s::uuid""", (owner, actual)).fetchone()
             if actual:
                 # 先留取这一代的清理对象，数据库触发器随绑定撤销使所有旧任务立即失效。
-                previous = connection.execute("SELECT credential_ref,profile FROM public.dws_employee_grant WHERE owner_id=%s AND identity_id=%s",
+                previous = connection.execute("SELECT credential_ref,profile FROM dws_employee_grant WHERE owner_id=%s AND identity_id=%s",
                                               (owner, actual)).fetchone()
-                connection.execute("UPDATE public.kb_login_identity SET revoked_at=clock_timestamp() WHERE id=%s", (actual,))
+                connection.execute("UPDATE kb_login_identity SET revoked_at=clock_timestamp() WHERE id=%s", (actual,))
             if new_binding:
                 try:
-                    connection.execute("""INSERT INTO public.kb_login_identity(user_id,provider,corp_id,external_user_id,verified_by)
+                    connection.execute("""INSERT INTO kb_login_identity(user_id,provider,corp_id,external_user_id,verified_by)
                         VALUES (%s,'DINGTALK',%s,%s,%s)""", (owner, *new_binding, actor.user_id))
                 except UniqueViolation:
                     raise AuthError(409, "ACCOUNT_STATE_CONFLICT", "DWS_IDENTITY_ALREADY_BOUND", trace,

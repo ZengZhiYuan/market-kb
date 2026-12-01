@@ -237,7 +237,7 @@ def load_intent(connection: Connection, config: WorkBuddyConfig, resume: str, br
     if not token_matches_format(resume) or not token_matches_format(browser):
         raise OAuthFailure(trace, "invalid_request", "WORKBUDDY_BROWSER_FLOW_INVALID")
     row = connection.execute(
-        """SELECT id,pkce_challenge,context FROM public.auth_request
+        """SELECT id,pkce_challenge,context FROM auth_request
            WHERE kind='MCP_LOGIN' AND digest=%s AND client_id=%s AND redirect_uri=%s
              AND expires_at>clock_timestamp() AND consumed_at IS NULL"""
         + (" AND identity_source='LOCAL'" if local_identity else "") + (" FOR UPDATE" if consume else ""),
@@ -270,7 +270,7 @@ def redirect_result(config: WorkBuddyConfig, state: str, code: str) -> RedirectR
 def read_employee(connection: Connection, corp: str | None, user: UUID, trace: str, *, lock=False):
     if corp is None:
         account = connection.execute(
-            "SELECT display_name FROM public.kb_user WHERE id=%s AND status='ACTIVE' AND (NOT %s OR login_method='DINGTALK')"
+            "SELECT display_name FROM kb_user WHERE id=%s AND status='ACTIVE' AND (NOT %s OR login_method='DINGTALK')"
             + (" FOR SHARE" if lock else ""),
             (user, scan_only()),
         ).fetchone()
@@ -278,7 +278,7 @@ def read_employee(connection: Connection, corp: str | None, user: UUID, trace: s
     employee = connection.execute(
         """SELECT u.display_name,u.status,o.status <> 'INITIALIZING'
                AND o.last_success_at > statement_timestamp() - make_interval(secs => %s)
-           FROM public.org_user u JOIN public.org_sync_state o ON o.corp_id=u.corp_id
+           FROM org_user u JOIN org_sync_state o ON o.corp_id=u.corp_id
            WHERE u.corp_id=%s AND u.id=%s""" + (" FOR SHARE OF u" if lock else ""),
         (ORG_SNAPSHOT_MAX_SECONDS, corp, user),
     ).fetchone()
@@ -304,7 +304,7 @@ def read_agent_actor(connection: Connection, request: Request, config: WorkBuddy
     if scheme.lower() != "bearer" or not token_matches_format(token):
         raise OAuthFailure(trace, "invalid_token", "WORKBUDDY_BEARER_REQUIRED", status=401, bearer=bearer_challenge(config))
     row = connection.execute(
-        """SELECT user_id, scopes FROM public.auth_session
+        """SELECT user_id, scopes FROM auth_session
            WHERE client_kind='MCP' AND client_id=%s AND audience=%s AND credential_digest=%s
              AND revoked_at IS NULL AND expires_at>statement_timestamp()"""
         + (" AND identity_source='LOCAL'" if corp is None else ""),
@@ -335,7 +335,7 @@ def exchange_code(connection: Connection, form: Form, config: WorkBuddyConfig, c
     if not token_matches_format(request.get("code")) or request.get("redirect_uri") != config.redirect_uri:
         raise grant
     row = connection.execute(
-        """SELECT id,user_id,pkce_challenge,context FROM public.auth_request
+        """SELECT id,user_id,pkce_challenge,context FROM auth_request
            WHERE kind='OAUTH_CODE' AND digest=%s AND client_id=%s AND redirect_uri=%s
              AND expires_at>clock_timestamp() AND consumed_at IS NULL"""
         + (" AND identity_source='LOCAL'" if corp is None else ""),
@@ -349,14 +349,14 @@ def exchange_code(connection: Connection, form: Form, config: WorkBuddyConfig, c
     require_agent_module(connection, user, config, corp, form.trace, token_request=True)
     # Credential invalidation locks the account first, then consumes codes.
     changed = connection.execute(
-        """UPDATE public.auth_request SET consumed_at=clock_timestamp()
+        """UPDATE auth_request SET consumed_at=clock_timestamp()
            WHERE id=%s AND consumed_at IS NULL AND expires_at>clock_timestamp() RETURNING id""", (request_id,),
     ).fetchone()
     if changed is None:
         raise grant
     identity_column, identity_value = (",identity_source", ",'LOCAL'") if corp is None else ("", "")
     session, = connection.execute(
-        f"""INSERT INTO public.auth_session (user_id,client_id,client_kind,credential_digest,scopes,audience,
+        f"""INSERT INTO auth_session (user_id,client_id,client_kind,credential_digest,scopes,audience,
                                             expires_at,refresh_digest,refresh_expires_at{identity_column})
             VALUES (%s,%s,'MCP',%s,%s,%s,clock_timestamp()+make_interval(secs=>%s),%s,
                     clock_timestamp()+make_interval(secs=>%s){identity_value}) RETURNING id""",
@@ -373,7 +373,7 @@ def rotate_refresh(connection: Connection, form: Form, config: WorkBuddyConfig, 
         raise invalid
     digest = digest_token(token)
     row = connection.execute(
-        """SELECT id,user_id FROM public.auth_session WHERE client_id=%s AND client_kind='MCP' AND refresh_digest=%s AND audience=%s
+        """SELECT id,user_id FROM auth_session WHERE client_id=%s AND client_kind='MCP' AND refresh_digest=%s AND audience=%s
            AND revoked_at IS NULL AND refresh_expires_at>clock_timestamp()"""
         + (" AND identity_source='LOCAL'" if corp is None else ""),
         (config.client_id, digest, config.audience),
@@ -382,7 +382,7 @@ def rotate_refresh(connection: Connection, form: Form, config: WorkBuddyConfig, 
         raise invalid
     require_agent_module(connection, row[1], config, corp, form.trace, token_request=True)
     session = connection.execute(
-        """UPDATE public.auth_session SET credential_digest=%s, refresh_digest=%s, expires_at=clock_timestamp()+make_interval(secs=>%s)
+        """UPDATE auth_session SET credential_digest=%s, refresh_digest=%s, expires_at=clock_timestamp()+make_interval(secs=>%s)
            WHERE id=%s AND refresh_digest=%s AND revoked_at IS NULL AND refresh_expires_at>clock_timestamp()
              AND client_kind='MCP' AND client_id=%s AND audience=%s AND scopes=ARRAY[%s]::text[]"""
         + (" AND identity_source='LOCAL'" if corp is None else "") + " RETURNING id",
@@ -440,7 +440,7 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
         context = {"browser": digest_token(browser), "state": state, "audience": config.audience}
         with auth_connection(database_url, trace, failure_reason="WORKBUDDY_OAUTH_DATABASE_ERROR") as connection:
             connection.execute(
-                f"""INSERT INTO public.auth_request (id,kind,digest,client_id,redirect_uri,pkce_challenge,context,expires_at{identity_column})
+                f"""INSERT INTO auth_request (id,kind,digest,client_id,redirect_uri,pkce_challenge,context,expires_at{identity_column})
                     VALUES (%s,'MCP_LOGIN',%s,%s,%s,%s,%s,clock_timestamp()+make_interval(secs=>%s){identity_value})""",
                 (request_id, digest_token(resume), config.client_id, config.redirect_uri, challenge, Jsonb(context), FLOW_TTL),
             )
@@ -492,12 +492,12 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
             employee = read_item_web_actor(connection, oauth, credential, trace)
             require_agent_module(connection, employee.user_id, config, corp, trace)
             intent, challenge, context = load_intent(connection, config, resume, browser, trace, consume=True, local_identity=local_identity)
-            changed = connection.execute("UPDATE public.auth_request SET consumed_at=clock_timestamp() WHERE id=%s AND expires_at>clock_timestamp() RETURNING id",
+            changed = connection.execute("UPDATE auth_request SET consumed_at=clock_timestamp() WHERE id=%s AND expires_at>clock_timestamp() RETURNING id",
                                          (intent,)).fetchone()
             if changed is None:
                 raise OAuthFailure(trace, "invalid_request", "WORKBUDDY_BROWSER_FLOW_EXPIRED")
             connection.execute(
-                f"""INSERT INTO public.auth_request (kind,digest,client_id,redirect_uri,user_id,pkce_challenge,context,expires_at{identity_column})
+                f"""INSERT INTO auth_request (kind,digest,client_id,redirect_uri,user_id,pkce_challenge,context,expires_at{identity_column})
                     VALUES ('OAUTH_CODE',%s,%s,%s,%s,%s,%s,clock_timestamp()+make_interval(secs=>%s){identity_value})""",
                 (digest_token(code), config.client_id, config.redirect_uri, employee.user_id, challenge,
                  Jsonb({"audience": config.audience, "scope": SCOPE}), CODE_TTL),
@@ -546,11 +546,11 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
                 # Match the account-before-credentials order used by password reset and deactivation.
                 if local_identity:
                     connection.execute(
-                        f"""SELECT id FROM public.kb_user WHERE id IN (SELECT user_id FROM public.auth_session WHERE {match})
+                        f"""SELECT id FROM kb_user WHERE id IN (SELECT user_id FROM auth_session WHERE {match})
                             ORDER BY id FOR SHARE""", params,
                     ).fetchall()
                 for session, user in connection.execute(
-                    f"""UPDATE public.auth_session SET revoked_at=clock_timestamp() WHERE {match} RETURNING id,user_id""", params,
+                    f"""UPDATE auth_session SET revoked_at=clock_timestamp() WHERE {match} RETURNING id,user_id""", params,
                 ).fetchall():
                     append_audit(connection, actor_kind="USER", actor_user_id=user, action="MCP_TOKEN_REVOKED", result="SUCCESS",
                                  trace_id=trace, details={"sessionId": str(session)})

@@ -28,7 +28,7 @@ def append_audit(
     require_transaction(connection, "append_audit")
     connection.execute(
         """
-        INSERT INTO public.audit_event
+        INSERT INTO audit_event
             (actor_kind, actor_user_id, space_id, resource_id, version_id, action,
              result, reason_code, trace_id, details)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)

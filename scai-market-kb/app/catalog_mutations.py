@@ -68,7 +68,7 @@ def update_item(access: ItemAccess, item: Item, title: str, name_key: str, paren
         duplicate, = connection.execute(
             """
             SELECT EXISTS (
-                SELECT FROM public.kb_item WHERE space_id=%s AND parent_id IS NOT DISTINCT FROM %s
+                SELECT FROM kb_item WHERE space_id=%s AND parent_id IS NOT DISTINCT FROM %s
                 AND id<>%s AND kind='DOCUMENT' AND state='ACTIVE' AND access_mode='INHERIT'
                 AND source_object_id IS NULL AND message_source_object_id IS NULL AND meeting_id IS NULL AND name_key=%s
             )
@@ -81,7 +81,7 @@ def update_item(access: ItemAccess, item: Item, title: str, name_key: str, paren
         with connection.transaction():
             revision, = connection.execute(
                 """
-                UPDATE public.kb_item SET parent_id=%s,title=%s,name_key=%s,revision=revision+1,updated_at=clock_timestamp()
+                UPDATE kb_item SET parent_id=%s,title=%s,name_key=%s,revision=revision+1,updated_at=clock_timestamp()
                 WHERE id=%s RETURNING revision
                 """, (parent_id, title, name_key, item.id),
             ).fetchone()
@@ -103,7 +103,7 @@ def move_items(access: ItemAccess, items: list[Item], parent_id: UUID | None) ->
         revision = item.revision
         if moved:
             title, name_key = access.connection.execute(
-                "SELECT title,name_key FROM public.kb_item WHERE id=%s", (item.id,),
+                "SELECT title,name_key FROM kb_item WHERE id=%s", (item.id,),
             ).fetchone()
             try:
                 revision = update_item(access, item, title, name_key, parent_id)
@@ -140,7 +140,7 @@ def register_catalog_mutations(app: FastAPI, database_url: str, oauth: DingTalkC
             initial = ItemAccess(connection, corp_id, actor.user_id, trace)
             initial.require_manual_write(item_id)
             lock_folder_destination(initial, initial.item(item_id).space_id, None)
-            connection.execute("SELECT id FROM public.kb_item WHERE id=%s FOR NO KEY UPDATE", (item_id,)).fetchone()
+            connection.execute("SELECT id FROM kb_item WHERE id=%s FOR NO KEY UPDATE", (item_id,)).fetchone()
             read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
             access = ItemAccess(connection, corp_id, actor.user_id, trace)
             access.require_manual_write(item_id)
@@ -155,7 +155,7 @@ def register_catalog_mutations(app: FastAPI, database_url: str, oauth: DingTalkC
             else:
                 if item.revision != revision:
                     raise AuthError(409, "REVISION_CONFLICT", "CATALOG_ITEM_REVISION_CHANGED", trace)
-                old_title, old_key = connection.execute("SELECT title,name_key FROM public.kb_item WHERE id=%s", (item.id,)).fetchone()
+                old_title, old_key = connection.execute("SELECT title,name_key FROM kb_item WHERE id=%s", (item.id,)).fetchone()
                 title, name_key = name if name is not None else (old_title, old_key)
                 renamed, moved = title != old_title, parent != item.parent_id
                 updated = update_item(access, item, title, name_key, parent) if renamed or moved else revision
@@ -190,7 +190,7 @@ def register_catalog_mutations(app: FastAPI, database_url: str, oauth: DingTalkC
             initial.space_role(space_id)
             lock_folder_destination(initial, space_id, None)
             locked = connection.execute(
-                "SELECT id FROM public.kb_item WHERE space_id=%s AND id=ANY(%s) ORDER BY id FOR NO KEY UPDATE",
+                "SELECT id FROM kb_item WHERE space_id=%s AND id=ANY(%s) ORDER BY id FOR NO KEY UPDATE",
                 (space_id, item_ids),
             ).fetchall()
             read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)

@@ -141,8 +141,8 @@ def register_employee_content(app: FastAPI, database_url: str):
             archive_actor(connection, request, owner)
             rows = connection.execute(
                 """SELECT a.id,a.actor_id,u.display_name,a.owner_id,w.display_name,a.space_id,p.name,a.created_at,p.kind
-                   FROM public.dws_archive a JOIN public.kb_user u ON u.id=a.actor_id
-                   JOIN public.kb_user w ON w.id=a.owner_id JOIN public.kb_space p ON p.id=a.space_id
+                   FROM dws_archive a JOIN kb_user u ON u.id=a.actor_id
+                   JOIN kb_user w ON w.id=a.owner_id JOIN kb_space p ON p.id=a.space_id
                    WHERE a.owner_id=%s AND (%s::uuid IS NULL OR a.id=%s) ORDER BY a.created_at DESC""",
                 (owner, job, job)).fetchall()
             summaries = [dict(id=str(r[0]), actorId=str(r[1]), actorName=r[2], ownerId=str(r[3]), ownerName=r[4],
@@ -153,8 +153,8 @@ def register_employee_content(app: FastAPI, database_url: str):
                 raise AuthError(404, "RESOURCE_NOT_FOUND", "DWS_ARCHIVE_NOT_FOUND", trace)
             entries = connection.execute(
                 """SELECT s.selection->>'kind',o.state,o.error_code,d.item_id,d.version_id
-                   FROM public.dws_archive_selection s JOIN public.outbox_event o ON o.id=s.outbox_id
-                   LEFT JOIN public.dws_archive_output d ON d.selection_id=s.id AND d.is_selected
+                   FROM dws_archive_selection s JOIN outbox_event o ON o.id=s.outbox_id
+                   LEFT JOIN dws_archive_output d ON d.selection_id=s.id AND d.is_selected
                    WHERE s.archive_id=%s ORDER BY s.position""", (job,)).fetchall()
             items = [dict(kind=k, state=state, errorCode=err, itemId=str(i) if i else None,
                           versionId=str(v) if v else None) for k,state,err,i,v in entries]

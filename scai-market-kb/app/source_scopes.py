@@ -70,7 +70,7 @@ def source_missing(trace: str, reason: str) -> AuthError:
 
 
 def require_system_admin(connection: Connection, user: UUID, trace: str, *, local: bool) -> None:
-    query = "SELECT user_id FROM public.kb_system_admin WHERE user_id=%s"
+    query = "SELECT user_id FROM kb_system_admin WHERE user_id=%s"
     if local:
         query += " AND revoked_at IS NULL"
     if connection.execute(query + " FOR SHARE", (user,)).fetchone() is None:
@@ -82,8 +82,8 @@ def load_scope(connection: Connection, scope: UUID, trace: str, *, require_activ
         """SELECT s.connection_id,c.provider,c.provider_tenant_key,c.credential_ref,s.space_id,s.parent_id,s.selector,
                   s.history_from,s.history_to,c.revision,s.revision,c.state,s.state,
                   (s.authorization_expires_at IS NULL OR s.authorization_expires_at>clock_timestamp()),p.active
-           FROM public.source_scope s JOIN public.source_connection c ON s.connection_id=c.id
-           JOIN public.kb_space p ON p.id=s.space_id WHERE s.id=%s""" + (" FOR SHARE OF c,s" if lock else ""), (scope,),
+           FROM source_scope s JOIN source_connection c ON s.connection_id=c.id
+           JOIN kb_space p ON p.id=s.space_id WHERE s.id=%s""" + (" FOR SHARE OF c,s" if lock else ""), (scope,),
     ).fetchone()
     if row is None:
         raise source_missing(trace, "SOURCE_SCOPE_NOT_FOUND")
@@ -150,7 +150,7 @@ def create_connection(connection: Connection, _: UUID | None, spec: ConnectionCr
     if not spec.tenant.isprintable():
         raise source_invalid(trace, "SOURCE_TENANT_INVALID")
     record = connection.execute(
-        """INSERT INTO public.source_connection (provider,provider_tenant_key,credential_ref,state) VALUES (%s,%s,%s,%s)
+        """INSERT INTO source_connection (provider,provider_tenant_key,credential_ref,state) VALUES (%s,%s,%s,%s)
            ON CONFLICT DO NOTHING RETURNING id,revision""",
         (spec.provider, spec.tenant, spec.credential_ref, spec.state),
     ).fetchone()
@@ -167,7 +167,7 @@ def check_config_revision(current: int, expected: int | None, trace: str) -> Non
 
 
 def update_connection(connection: Connection, identity: UUID, spec: ConnectionChange, trace: str, *, expected: int | None = None):
-    record = connection.execute("SELECT provider,state,credential_ref,revision FROM public.source_connection WHERE id=%s AND credential_ref NOT LIKE 'employee:%%' FOR NO KEY UPDATE",
+    record = connection.execute("SELECT provider,state,credential_ref,revision FROM source_connection WHERE id=%s AND credential_ref NOT LIKE 'employee:%%' FOR NO KEY UPDATE",
                                 (identity,)).fetchone()
     if record is None:
         raise source_missing(trace, "SOURCE_CONNECTION_NOT_FOUND")
@@ -176,14 +176,14 @@ def update_connection(connection: Connection, identity: UUID, spec: ConnectionCh
     before = {"state": state, "revision": revision, "credentialRefChanged": credential != spec.credential_ref}
     if (state, credential) != (spec.state, spec.credential_ref):
         revision, = connection.execute(
-            """UPDATE public.source_connection SET credential_ref=%s,state=%s,revision=revision+1,updated_at=clock_timestamp()
+            """UPDATE source_connection SET credential_ref=%s,state=%s,revision=revision+1,updated_at=clock_timestamp()
                WHERE id=%s RETURNING revision""", (spec.credential_ref, spec.state, identity),
         ).fetchone()
         if spec.state == "ACTIVE":
             connection.execute(
-                """UPDATE public.kb_item i SET state='PENDING',policy_checked_at=NULL,policy_valid_until=NULL,
+                """UPDATE kb_item i SET state='PENDING',policy_checked_at=NULL,policy_valid_until=NULL,
                           revision=revision+1,updated_at=clock_timestamp()
-                   FROM public.source_object o WHERE i.source_object_id=o.id AND o.connection_id=%s
+                   FROM source_object o WHERE i.source_object_id=o.id AND o.connection_id=%s
                      AND i.state='ACTIVE' AND i.access_mode='SOURCE'""", (identity,),
             )
         enqueue(connection, event_type="SOURCE_CONNECTION_CHANGED", aggregate_id=identity,
@@ -193,32 +193,32 @@ def update_connection(connection: Connection, identity: UUID, spec: ConnectionCh
 
 def create_scope(connection: Connection, identity: UUID, spec: ScopeCreate, trace: str):
     validate_scope(spec, trace)
-    record = connection.execute("SELECT provider FROM public.source_connection WHERE id=%s AND credential_ref NOT LIKE 'employee:%%' FOR NO KEY UPDATE", (identity,)).fetchone()
+    record = connection.execute("SELECT provider FROM source_connection WHERE id=%s AND credential_ref NOT LIKE 'employee:%%' FOR NO KEY UPDATE", (identity,)).fetchone()
     if record is None:
         raise source_missing(trace, "SOURCE_CONNECTION_NOT_FOUND")
     if spec.selector.kind not in SELECTOR_KINDS[record[0]]:
         raise source_invalid(trace, "SOURCE_SELECTOR_KIND_UNSUPPORTED")
-    if connection.execute("SELECT 1 FROM public.kb_space WHERE id=%s AND active AND kind<>'PERSONAL' FOR SHARE", (spec.space_id,)).fetchone() is None:
+    if connection.execute("SELECT 1 FROM kb_space WHERE id=%s AND active AND kind<>'PERSONAL' FOR SHARE", (spec.space_id,)).fetchone() is None:
         raise source_missing(trace, "SOURCE_TARGET_SPACE_NOT_FOUND")
     if spec.parent_id is not None and connection.execute(
-        "SELECT 1 FROM public.kb_item WHERE id=%s AND space_id=%s AND state='ACTIVE' AND kind='FOLDER' FOR SHARE",
+        "SELECT 1 FROM kb_item WHERE id=%s AND space_id=%s AND state='ACTIVE' AND kind='FOLDER' FOR SHARE",
         (spec.parent_id, spec.space_id),
     ).fetchone() is None:
         raise source_missing(trace, "SOURCE_TARGET_FOLDER_NOT_FOUND")
     clash = connection.execute(
-        """SELECT 1 FROM public.source_scope WHERE connection_id=%s AND selector->>'kind'=%s
+        """SELECT 1 FROM source_scope WHERE connection_id=%s AND selector->>'kind'=%s
            AND (selector->'ids') ?| %s::text[] LIMIT 1""", (identity, spec.selector.kind, spec.selector.ids),
     ).fetchone()
     if clash is not None:
         raise AuthError(409, "ITEM_STATE_CONFLICT", "SOURCE_SELECTOR_ALREADY_ASSIGNED", trace)
     links = [link.meeting_id for link in (spec.selector.meeting_links or {}).values()]
     if links and connection.execute(
-        """SELECT 1 FROM public.source_scope s, jsonb_each(coalesce(s.selector->'meetingLinks','{}'::jsonb)) AS link
+        """SELECT 1 FROM source_scope s, jsonb_each(coalesce(s.selector->'meetingLinks','{}'::jsonb)) AS link
            WHERE s.connection_id=%s AND link.value->>'meetingId'=ANY(%s) LIMIT 1""", (identity, links),
     ).fetchone() is not None:
         raise AuthError(409, "ITEM_STATE_CONFLICT", "SOURCE_MEETING_LINK_ALREADY_ASSIGNED", trace)
     row = connection.execute(
-        """INSERT INTO public.source_scope (connection_id,space_id,parent_id,selector,history_from,history_to,authorization_ref,
+        """INSERT INTO source_scope (connection_id,space_id,parent_id,selector,history_from,history_to,authorization_ref,
                                             authorization_expires_at,acl_max_age_seconds,state)
            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id,revision""",
         (identity, spec.space_id, spec.parent_id, Jsonb(spec.selector.model_dump(mode="json", by_alias=True, exclude_none=True)), spec.window.start, spec.window.end,
@@ -232,8 +232,8 @@ def update_scope(connection: Connection, identity: UUID, spec: ScopeChange, trac
     validate_scope(spec, trace)
     row = connection.execute(
         """SELECT space_id,state,authorization_ref,authorization_expires_at,acl_max_age_seconds,revision
-           FROM public.source_scope WHERE id=%s AND connection_id IN
-           (SELECT id FROM public.source_connection WHERE credential_ref NOT LIKE 'employee:%%') FOR NO KEY UPDATE""",
+           FROM source_scope WHERE id=%s AND connection_id IN
+           (SELECT id FROM source_connection WHERE credential_ref NOT LIKE 'employee:%%') FOR NO KEY UPDATE""",
         (identity,),
     ).fetchone()
     if row is None:
@@ -245,15 +245,15 @@ def update_scope(connection: Connection, identity: UUID, spec: ScopeChange, trac
     before = {"state": state, "revision": revision, "authorizationChanged": (proof, expiry, age) != (spec.authorization, spec.expires, spec.acl_max_age)}
     if (state, proof, expiry, age) != (spec.state, spec.authorization, spec.expires, spec.acl_max_age):
         revision, = connection.execute(
-            """UPDATE public.source_scope SET state=%s,authorization_ref=%s,authorization_expires_at=%s,
+            """UPDATE source_scope SET state=%s,authorization_ref=%s,authorization_expires_at=%s,
                       acl_max_age_seconds=%s,revision=revision+1 WHERE id=%s RETURNING revision""",
             (spec.state, spec.authorization, spec.expires, spec.acl_max_age, identity),
         ).fetchone()
         if spec.state == "ACTIVE":
             connection.execute(
-                """UPDATE public.kb_item i SET state='PENDING',policy_checked_at=NULL,policy_valid_until=NULL,
+                """UPDATE kb_item i SET state='PENDING',policy_checked_at=NULL,policy_valid_until=NULL,
                           revision=revision+1,updated_at=clock_timestamp()
-                   FROM public.source_object o WHERE i.source_object_id=o.id AND o.scope_id=%s
+                   FROM source_object o WHERE i.source_object_id=o.id AND o.scope_id=%s
                      AND i.state='ACTIVE' AND i.access_mode='SOURCE'""", (identity,),
             )
         enqueue(connection, event_type="SOURCE_SCOPE_CHANGED", aggregate_id=identity, dedupe_key=f"source-scope:{identity}:{revision}",
@@ -275,7 +275,7 @@ def register_source_scopes(app: FastAPI, database_url: str, oauth: DingTalkClien
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
             administrator = actor.system_admin if oauth is None else connection.execute(
-                "SELECT 1 FROM public.kb_system_admin WHERE user_id=%s", (actor.user_id,),
+                "SELECT 1 FROM kb_system_admin WHERE user_id=%s", (actor.user_id,),
             ).fetchone() is not None
             modules = set()
             if oauth is None:
@@ -289,8 +289,8 @@ def register_source_scopes(app: FastAPI, database_url: str, oauth: DingTalkClien
             if not administrator and not space_ids:
                 raise AuthError(403, "ACTION_FORBIDDEN", "SOURCE_ADMIN_REQUIRED", trace)
             rows = connection.execute(
-                """SELECT c.id,c.provider,c.provider_tenant_key,c.credential_ref,c.state,c.revision FROM public.source_connection c
-                   WHERE (%s OR EXISTS (SELECT FROM public.source_scope s WHERE s.connection_id=c.id AND s.space_id=ANY(%s::uuid[])))
+                """SELECT c.id,c.provider,c.provider_tenant_key,c.credential_ref,c.state,c.revision FROM source_connection c
+                   WHERE (%s OR EXISTS (SELECT FROM source_scope s WHERE s.connection_id=c.id AND s.space_id=ANY(%s::uuid[])))
                      AND (%s::uuid IS NULL OR c.id>%s)
                    ORDER BY CASE WHEN %s THEN c.provider END,c.id LIMIT %s""",
                 (administrator, space_ids, cursor, cursor, legacy_order, page_size + 1 if page_size is not None else None),
@@ -298,7 +298,7 @@ def register_source_scopes(app: FastAPI, database_url: str, oauth: DingTalkClien
             items = []
             for key, provider, tenant, credential, state, revision in rows[:page_size]:
                 scope_rows = connection.execute(
-                    f"""SELECT {SCOPE_COLUMNS} FROM public.source_scope WHERE connection_id=%s AND (%s OR space_id=ANY(%s::uuid[]))
+                    f"""SELECT {SCOPE_COLUMNS} FROM source_scope WHERE connection_id=%s AND (%s OR space_id=ANY(%s::uuid[]))
                         ORDER BY id""", (key, administrator, space_ids),
                 ).fetchall() if show_scopes else []
                 item = {"id": str(key), "provider": provider, "state": state, "revision": revision,

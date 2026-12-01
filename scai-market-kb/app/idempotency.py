@@ -21,7 +21,7 @@ def reserve_request(
 ) -> str | None:
     claimed = connection.execute(
         """
-        INSERT INTO public.api_idempotency (user_id, operation, request_key, request_digest, expires_at)
+        INSERT INTO api_idempotency (user_id, operation, request_key, request_digest, expires_at)
         VALUES (%s, %s, %s, %s, clock_timestamp() + interval '24 hours')
         ON CONFLICT (user_id, operation, request_key) DO UPDATE SET request_digest = EXCLUDED.request_digest,
             result_ref = NULL, status_code = NULL, expires_at = clock_timestamp() + interval '24 hours'
@@ -35,7 +35,7 @@ def reserve_request(
 
     previous_digest, result_ref, status = connection.execute(
         """
-        SELECT request_digest, result_ref, status_code FROM public.api_idempotency
+        SELECT request_digest, result_ref, status_code FROM api_idempotency
         WHERE user_id = %s AND operation = %s AND request_key = %s
         """,
         slot,
@@ -50,7 +50,7 @@ def reserve_request(
 def complete_request(connection: Connection, slot: RequestSlot, trace_id: str, *, status_code: int = 200) -> None:
     connection.execute(
         """
-        UPDATE public.api_idempotency SET result_ref = %s, status_code = %s
+        UPDATE api_idempotency SET result_ref = %s, status_code = %s
         WHERE user_id = %s AND operation = %s AND request_key = %s
         """,
         (trace_id, status_code, *slot),

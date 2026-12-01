@@ -43,7 +43,7 @@ class ReplaceSpaceRoles(AuthInput):
 
 def lock_active_spaces(connection: Connection, spaces: list[UUID], trace: str) -> None:
     locked = connection.execute(
-        "SELECT id FROM public.kb_space WHERE id=ANY(%s) AND active AND kind<>'PERSONAL' ORDER BY id FOR SHARE", (spaces,),
+        "SELECT id FROM kb_space WHERE id=ANY(%s) AND active AND kind<>'PERSONAL' ORDER BY id FOR SHARE", (spaces,),
     ).fetchall()
     if len(locked) != len(spaces):
         raise AuthError(404, "RESOURCE_NOT_FOUND", "SPACE_ROLE_TARGET_NOT_ACTIVE", trace,
@@ -53,7 +53,7 @@ def lock_active_spaces(connection: Connection, spaces: list[UUID], trace: str) -
 def put_role(connection: Connection, space: UUID, user: UUID, role: Role, actor: UUID) -> UUID:
     binding, = connection.execute(
         """
-        INSERT INTO public.kb_space_role(space_id,user_id,role,granted_by) VALUES (%s,%s,%s,%s)
+        INSERT INTO kb_space_role(space_id,user_id,role,granted_by) VALUES (%s,%s,%s,%s)
         ON CONFLICT (space_id,user_id) WHERE revoked_at IS NULL DO UPDATE
         SET role=EXCLUDED.role,
             granted_by=CASE WHEN kb_space_role.role=EXCLUDED.role THEN kb_space_role.granted_by ELSE EXCLUDED.granted_by END
@@ -68,7 +68,7 @@ def replace_roles(connection: Connection, user: UUID, body: ReplaceSpaceRoles, a
     lock_active_spaces(connection, spaces, trace)
     connection.execute(
         """
-        UPDATE public.kb_space_role SET revoked_at=clock_timestamp()
+        UPDATE kb_space_role SET revoked_at=clock_timestamp()
         WHERE user_id=%s AND revoked_at IS NULL AND NOT (space_id=ANY(%s::uuid[]))
         """, (user, spaces),
     )
@@ -101,7 +101,7 @@ def register_local_spaces(app: FastAPI, database_url: str) -> None:
             identity = uuid4()
             created = connection.execute(
                 """
-                INSERT INTO public.kb_space(id,code,name,kind,personal_owner_id)
+                INSERT INTO kb_space(id,code,name,kind,personal_owner_id)
                 VALUES (%s,%s,'个人资料','PERSONAL',%s) ON CONFLICT (personal_owner_id) DO NOTHING RETURNING id
                 """, (identity, f"personal-{identity.hex}", actor.user_id),
             ).fetchone()
@@ -122,7 +122,7 @@ def register_local_spaces(app: FastAPI, database_url: str) -> None:
             require_any_module(connection, actor.user_id, ("space_roles", "source_config"), trace)
             rows = connection.execute(
                 """
-                SELECT id,code,name,kind,active FROM public.kb_space WHERE kind<>'PERSONAL' AND (%s::uuid IS NULL OR id>%s)
+                SELECT id,code,name,kind,active FROM kb_space WHERE kind<>'PERSONAL' AND (%s::uuid IS NULL OR id>%s)
                 ORDER BY id LIMIT %s
                 """, (cursor, cursor, limit + 1),
             ).fetchall()
@@ -142,7 +142,7 @@ def register_local_spaces(app: FastAPI, database_url: str) -> None:
                 # Retain revoked rows so a DELETE replay can still resolve its original subject.
                 require_admin(connection, request, trace, module="space_roles")
                 owner = connection.execute(
-                    "SELECT user_id FROM public.kb_space_role WHERE id=%s AND space_id=%s AND user_id IS NOT NULL",
+                    "SELECT user_id FROM kb_space_role WHERE id=%s AND space_id=%s AND user_id IS NOT NULL",
                     (binding, space),
                 ).fetchone()
                 if owner is None:
@@ -169,7 +169,7 @@ def register_local_spaces(app: FastAPI, database_url: str) -> None:
             else:
                 changed = connection.execute(
                     """
-                    UPDATE public.kb_space_role SET revoked_at=clock_timestamp()
+                    UPDATE kb_space_role SET revoked_at=clock_timestamp()
                     WHERE id=%s AND space_id=%s AND user_id=%s AND revoked_at IS NULL RETURNING id
                     """, (binding, space, user),
                 ).fetchone()
@@ -178,7 +178,7 @@ def register_local_spaces(app: FastAPI, database_url: str) -> None:
                 resource = binding
                 data = {"id": str(binding), "deleted": True}
             new_revision, = connection.execute(
-                "UPDATE public.kb_user SET revision=revision+1,updated_at=clock_timestamp() WHERE id=%s RETURNING revision",
+                "UPDATE kb_user SET revision=revision+1,updated_at=clock_timestamp() WHERE id=%s RETURNING revision",
                 (user,),
             ).fetchone()
             data.update(userId=str(user), revision=new_revision)

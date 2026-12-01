@@ -5,6 +5,7 @@ import psycopg
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
+from app.database import connect_database
 from app.catalog import register_catalog
 from app.catalog_mutations import register_catalog_mutations
 from app.config import require_database_url
@@ -92,7 +93,7 @@ def create_app(
     def health() -> JSONResponse:
         trace_id = uuid4().hex
         try:
-            with psycopg.connect(database_url, connect_timeout=3, options="-c statement_timeout=3000") as connection:
+            with connect_database(database_url, connect_timeout=3, options="-c statement_timeout=3000") as connection:
                 verify_schema(connection, migrations)
                 if scan_client is not None and scan_only() and not scan_admin_ready(connection, scan_client.config.corp_id):
                     LOGGER.error("health_dingtalk_admin_not_ready trace_id=%s", trace_id)

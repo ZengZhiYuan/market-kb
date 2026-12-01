@@ -8,9 +8,9 @@ from app.web_auth import AuthError
 def effective_modules(connection: Connection, user_id: UUID) -> list[str]:
     return [code for (code,) in connection.execute(
         """
-        SELECT m.code FROM public.kb_permission_module m
-        LEFT JOIN public.kb_user_module_policy p ON p.user_id=%s
-        LEFT JOIN public.kb_user_module g ON g.user_id=p.user_id AND g.module_code=m.code
+        SELECT m.code FROM kb_permission_module m
+        LEFT JOIN kb_user_module_policy p ON p.user_id=%s
+        LEFT JOIN kb_user_module g ON g.user_id=p.user_id AND g.module_code=m.code
         WHERE CASE WHEN p.user_id IS NULL THEN m.default_enabled ELSE g.module_code IS NOT NULL END
         ORDER BY m.display_order
         """, (user_id,),
@@ -21,9 +21,9 @@ def require_module(connection: Connection, user_id: UUID, module: str, trace: st
     row = connection.execute(
         """
         SELECT CASE WHEN p.user_id IS NULL THEN m.default_enabled ELSE g.module_code IS NOT NULL END
-        FROM public.kb_permission_module m
-        LEFT JOIN public.kb_user_module_policy p ON p.user_id=%s
-        LEFT JOIN public.kb_user_module g ON g.user_id=p.user_id AND g.module_code=m.code
+        FROM kb_permission_module m
+        LEFT JOIN kb_user_module_policy p ON p.user_id=%s
+        LEFT JOIN kb_user_module g ON g.user_id=p.user_id AND g.module_code=m.code
         WHERE m.code=%s
         """, (user_id, module),
     ).fetchone()

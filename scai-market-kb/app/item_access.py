@@ -100,14 +100,14 @@ class ItemAccess:
         self.local_source_identity = corp_id is None
         if corp_id is None:
             account = connection.execute(
-                "SELECT statement_timestamp(),status,true FROM public.kb_user WHERE id=%s", (user_id,),
+                "SELECT statement_timestamp(),status,true FROM kb_user WHERE id=%s", (user_id,),
             ).fetchone()
         else:
             account = connection.execute(
                 """
                 SELECT statement_timestamp(), u.status,
                        o.status <> 'INITIALIZING' AND o.last_success_at > statement_timestamp() - make_interval(secs => %s)
-                FROM public.org_user u JOIN public.org_sync_state o ON o.corp_id = u.corp_id
+                FROM org_user u JOIN org_sync_state o ON o.corp_id = u.corp_id
                 WHERE u.id = %s AND u.corp_id = %s
                 """, (ORG_SNAPSHOT_MAX_SECONDS, user_id, corp_id),
             ).fetchone()
@@ -137,7 +137,7 @@ class ItemAccess:
                 SELECT id, space_id, parent_id, kind, state, access_mode, policy_evidence_ref,
                        policy_checked_at, policy_valid_until, agent_allowed, allow_manual_write,
                        source_object_id, message_source_object_id, meeting_id, revision, created_at, updated_at
-                FROM public.kb_item WHERE id = %s
+                FROM kb_item WHERE id = %s
                 """, (item_id,),
             ).fetchone()
             if row is None:
@@ -193,7 +193,7 @@ class ItemAccess:
             return ()
         rows = self.connection.execute(
             """
-            SELECT id, item_id, released_at, derived_from_version_id FROM public.kb_version
+            SELECT id, item_id, released_at, derived_from_version_id FROM kb_version
             WHERE item_id = %s AND released_at <= %s ORDER BY version_no DESC
             """,
             (item_id, self.now),
@@ -204,14 +204,14 @@ class ItemAccess:
 
     def has_derived_versions(self, item_id: UUID) -> bool:
         return self.connection.execute(
-            "SELECT EXISTS (SELECT FROM public.kb_version WHERE item_id = %s AND derived_from_version_id IS NOT NULL)",
+            "SELECT EXISTS (SELECT FROM kb_version WHERE item_id = %s AND derived_from_version_id IS NOT NULL)",
             (item_id,),
         ).fetchone()[0]
 
     def _version(self, version_id: UUID) -> Version:
         if version_id not in self._version_rows:
             row = self.connection.execute(
-                "SELECT id, item_id, released_at, derived_from_version_id FROM public.kb_version WHERE id = %s",
+                "SELECT id, item_id, released_at, derived_from_version_id FROM kb_version WHERE id = %s",
                 (version_id,),
             ).fetchone()
             if row is None:
@@ -227,9 +227,9 @@ class ItemAccess:
                 f"""
                 SELECT o.connection_id, s.space_id, o.source_state, c.state, s.state,
                        s.authorization_expires_at, s.acl_max_age_seconds, {owner_sql}
-                FROM public.source_object o JOIN public.source_connection c ON c.id = o.connection_id
-                JOIN public.source_scope s ON s.id = o.scope_id AND s.connection_id = o.connection_id
-                JOIN public.kb_space p ON p.id=s.space_id WHERE o.id = %s
+                FROM source_object o JOIN source_connection c ON c.id = o.connection_id
+                JOIN source_scope s ON s.id = o.scope_id AND s.connection_id = o.connection_id
+                JOIN kb_space p ON p.id=s.space_id WHERE o.id = %s
                 """,
                 (source_id,),
             ).fetchone()
@@ -277,14 +277,14 @@ class ItemAccess:
         if connection_id not in self._revoked:
             revoked, = self.connection.execute(
                 """
-                SELECT EXISTS (SELECT FROM public.source_user_link WHERE connection_id = %s
+                SELECT EXISTS (SELECT FROM source_user_link WHERE connection_id = %s
                                AND user_id = %s AND state = 'REVOKED')
                 """,
                 (connection_id, self.user_id),
             ).fetchone()
             if self.local_source_identity and not revoked:
                 revoked, = self.connection.execute(
-                    "SELECT EXISTS (SELECT FROM public.source_user_revocation WHERE connection_id=%s AND user_id=%s)",
+                    "SELECT EXISTS (SELECT FROM source_user_revocation WHERE connection_id=%s AND user_id=%s)",
                     (connection_id, self.user_id),
                 ).fetchone()
             self._revoked[connection_id] = revoked
@@ -298,14 +298,14 @@ class ItemAccess:
             matches = self.connection.execute(
                 """
                 SELECT g.version_id, g.action
-                FROM public.kb_item_grant g JOIN public.source_user_link l ON l.id = g.source_user_link_id
+                FROM kb_item_grant g JOIN source_user_link l ON l.id = g.source_user_link_id
                 WHERE g.item_id = %s AND l.user_id = %s AND l.connection_id = %s AND l.state = 'VERIFIED'
                 """,
                 (item.id, self.user_id, source.connection_id),
             ).fetchall()
         elif self.corp_id is None:
             matches = self.connection.execute(
-                "SELECT version_id,action FROM public.kb_item_grant WHERE item_id=%s AND user_id=%s",
+                "SELECT version_id,action FROM kb_item_grant WHERE item_id=%s AND user_id=%s",
                 (item.id, self.user_id),
             ).fetchall()
         else:
@@ -314,7 +314,7 @@ class ItemAccess:
             units = self._units[item.space_id]
             grants = self.connection.execute(
                 """
-                SELECT version_id, action, user_id, unit_id, include_descendants FROM public.kb_item_grant
+                SELECT version_id, action, user_id, unit_id, include_descendants FROM kb_item_grant
                 WHERE item_id = %s AND source_user_link_id IS NULL
                 """,
                 (item.id,),
@@ -337,7 +337,7 @@ class ItemAccess:
     def _space_is_active(self, space_id: UUID) -> bool:
         if space_id not in self._active_spaces:
             self._active_spaces[space_id] = self.connection.execute(
-                "SELECT EXISTS (SELECT FROM public.kb_space WHERE id = %s AND active)", (space_id,),
+                "SELECT EXISTS (SELECT FROM kb_space WHERE id = %s AND active)", (space_id,),
             ).fetchone()[0]
         return self._active_spaces[space_id]
 
@@ -479,9 +479,9 @@ class ItemAccess:
     def matches_append_base(self, item_id: UUID, version_id: UUID | None) -> bool:
         current, tail = self.connection.execute(
             """
-            SELECT current_version_id, (SELECT id FROM public.kb_version
+            SELECT current_version_id, (SELECT id FROM kb_version
                 WHERE item_id = i.id ORDER BY version_no DESC LIMIT 1)
-            FROM public.kb_item i WHERE i.id = %s
+            FROM kb_item i WHERE i.id = %s
             """, (item_id,),
         ).fetchone()
         return version_id is not None and current == tail == version_id

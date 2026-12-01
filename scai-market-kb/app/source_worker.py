@@ -73,8 +73,8 @@ def handle_archive(connection: Connection, task: OutboxTask) -> None:
 def handle_configuration(connection: Connection, task: OutboxTask) -> None:
     is_connection = task.event_type == "SOURCE_CONNECTION_CHANGED"
     active = connection.execute(
-        """SELECT r.id FROM public.ingest_run r JOIN public.source_scope s ON s.id=r.scope_id
-           JOIN public.source_connection c ON c.id=s.connection_id
+        """SELECT r.id FROM ingest_run r JOIN source_scope s ON s.id=r.scope_id
+           JOIN source_connection c ON c.id=s.connection_id
            WHERE (CASE WHEN %s THEN c.id ELSE s.id END)=%s AND r.state IN ('QUEUED','RUNNING')
              AND (r.scope_revision<>s.revision OR r.connection_revision<>c.revision)
            FOR UPDATE OF r SKIP LOCKED""", (is_connection, task.aggregate_id),

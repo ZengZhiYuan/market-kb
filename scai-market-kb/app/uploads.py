@@ -110,7 +110,7 @@ def load_upload(connection: Connection, upload_id: UUID, trace_id: str, *, local
         SELECT id,user_id,space_id,parent_id,target_item_id,expected_version_id,import_item_id,file_name,
                declared_content_type,declared_size_bytes,declared_sha256,staging_bucket,staging_key,multipart_id,
                state,expires_at,result_version_id,trace_id,error_code,completion_parts,{source_column}
-        FROM public.upload_session WHERE id = %s
+        FROM upload_session WHERE id = %s
         """ + (" FOR NO KEY UPDATE" if lock else ""), (upload_id,),
     ).fetchone()
     if row is None:
@@ -132,9 +132,9 @@ def authorize_target(access: ItemAccess, destination: UploadSpec | Upload, *, ch
         row = access.connection.execute(
             """
             SELECT a.source_object_id,a.artifact_kind,a.source_revision_key,a.state,a.source_locator,r.id,s.id,c.id,a.discovered_key
-            FROM public.ingest_item a JOIN public.ingest_run r ON r.id = a.run_id
-            JOIN public.source_scope s ON s.id = r.scope_id JOIN public.source_connection c ON c.id = s.connection_id
-            JOIN public.source_object o ON o.id = a.source_object_id AND o.scope_id = s.id
+            FROM ingest_item a JOIN ingest_run r ON r.id = a.run_id
+            JOIN source_scope s ON s.id = r.scope_id JOIN source_connection c ON c.id = s.connection_id
+            JOIN source_object o ON o.id = a.source_object_id AND o.scope_id = s.id
             WHERE a.id = %s AND a.acquisition_mode = 'AUTHORIZED_EXPORT' AND s.space_id = %s
             AND s.parent_id IS NOT DISTINCT FROM %s AND s.state = 'ACTIVE' AND c.state = 'ACTIVE'
             AND o.source_state = 'ACTIVE'
@@ -176,10 +176,10 @@ def authorize_target(access: ItemAccess, destination: UploadSpec | Upload, *, ch
 
 
 def lock_destination(connection: Connection, destination: UploadSpec | Upload) -> None:
-    connection.execute("SELECT id FROM public.kb_space WHERE id = %s FOR NO KEY UPDATE", (destination.space_id,)).fetchone()
+    connection.execute("SELECT id FROM kb_space WHERE id = %s FOR NO KEY UPDATE", (destination.space_id,)).fetchone()
     ids = [value for value in (destination.parent_id, destination.target_id) if value is not None]
     if ids:
-        connection.execute("SELECT id FROM public.kb_item WHERE id = ANY(%s::uuid[]) ORDER BY id FOR NO KEY UPDATE", (ids,)).fetchall()
+        connection.execute("SELECT id FROM kb_item WHERE id = ANY(%s::uuid[]) ORDER BY id FOR NO KEY UPDATE", (ids,)).fetchall()
 
 
 def require_key(request: Request, trace_id: str) -> str:
@@ -224,7 +224,7 @@ def storage_api(trace_id: str):
 
 def replay_target(connection: Connection, user_id: UUID, action: str, trace: str, trace_id: str) -> UUID:
     row = connection.execute(
-        "SELECT resource_id FROM public.audit_event WHERE trace_id = %s AND actor_user_id = %s AND action = %s AND result = 'SUCCESS'",
+        "SELECT resource_id FROM audit_event WHERE trace_id = %s AND actor_user_id = %s AND action = %s AND result = 'SUCCESS'",
         (trace, user_id, action),
     ).fetchone()
     if row is None or row[0] is None:
@@ -238,14 +238,14 @@ def upload_status(connection: Connection, upload: Upload, now: datetime) -> dict
         state, error = "EXPIRED", "UPLOAD_EXPIRED"
     if state == "VERIFYING":
         row = connection.execute(
-            "SELECT error_code FROM public.outbox_event WHERE dedupe_key = %s AND state = 'FAILED'", (f"upload:{upload.id}",),
+            "SELECT error_code FROM outbox_event WHERE dedupe_key = %s AND state = 'FAILED'", (f"upload:{upload.id}",),
         ).fetchone()
         if row is not None:
             state, error = "FAILED", row[0]
     data = {"uploadId": str(upload.id), "state": state, "errorCode": error}
     if upload.version_id is not None:
         item, revision = connection.execute(
-            "SELECT i.id,i.revision FROM public.kb_version v JOIN public.kb_item i ON v.item_id = i.id WHERE v.id = %s",
+            "SELECT i.id,i.revision FROM kb_version v JOIN kb_item i ON v.item_id = i.id WHERE v.id = %s",
             (upload.version_id,),
         ).fetchone()
         data.update(itemId=str(item), versionId=str(upload.version_id), revision=revision)
@@ -302,7 +302,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
                 multipart = store.start_multipart(stage, spec.content_type) if spec.size > PART_SIZE else None
                 connection.execute(
                     """
-                    INSERT INTO public.upload_session (id,user_id,space_id,parent_id,target_item_id,expected_version_id,
+                    INSERT INTO upload_session (id,user_id,space_id,parent_id,target_item_id,expected_version_id,
                         import_item_id,file_name,declared_content_type,declared_size_bytes,declared_sha256,
                         staging_key,staging_bucket,multipart_id,expires_at,trace_id)
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+interval '1 hour',%s)
@@ -310,7 +310,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
                           spec.import_id, spec.title, spec.content_type, spec.size, spec.sha256, stage, store.bucket, multipart, trace_id),
                 )
                 if spec.declared_source_platform is not None:
-                    connection.execute("UPDATE public.upload_session SET declared_source_platform=%s WHERE id=%s",
+                    connection.execute("UPDATE upload_session SET declared_source_platform=%s WHERE id=%s",
                                        (spec.declared_source_platform, upload_id))
                 upload = load_upload(connection, upload_id, trace_id, local_identity=local_identity)
                 append_audit(connection, actor_kind="USER", actor_user_id=access.user_id, space_id=spec.space_id, resource_id=upload.id,
@@ -358,7 +358,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
                     authorize_target(access, upload)
                     upload_seconds(upload, access.now, trace_id)
                     require_store(storage, trace_id)
-                    connection.execute("UPDATE public.upload_session SET state = 'VERIFYING', completion_parts = %s WHERE id = %s",
+                    connection.execute("UPDATE upload_session SET state = 'VERIFYING', completion_parts = %s WHERE id = %s",
                                        (Jsonb(manifest), upload.id))
                     enqueue(connection, event_type=UPLOAD_VERIFY, aggregate_id=upload.id, dedupe_key=f"upload:{upload.id}",
                             trace_id=trace_id, payload={"corpId": corp_id})

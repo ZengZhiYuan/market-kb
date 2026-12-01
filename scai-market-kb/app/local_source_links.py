@@ -32,7 +32,7 @@ def change_link(connection: Connection, source: UUID, active: bool, actor: UUID,
     validate_evidence(update.verification_ref, trace)
     row = connection.execute(
         """
-        SELECT id,user_id,state FROM public.source_user_link
+        SELECT id,user_id,state FROM source_user_link
         WHERE connection_id=%s AND external_user_key=%s FOR UPDATE
         """, (source, update.external_key),
     ).fetchone()
@@ -46,18 +46,18 @@ def change_link(connection: Connection, source: UUID, active: bool, actor: UUID,
                             public_message="绑定归属已变化，请刷新后重试。")
         revoked_at, = connection.execute(
             """
-            UPDATE public.source_user_link SET state='REVOKED',revoked_at=coalesce(revoked_at,clock_timestamp())
+            UPDATE source_user_link SET state='REVOKED',revoked_at=coalesce(revoked_at,clock_timestamp())
             WHERE id=%s RETURNING revoked_at
             """, (link,),
         ).fetchone()
         connection.execute(
             """
-            INSERT INTO public.source_user_revocation (connection_id,user_id,revoked_at) VALUES (%s,%s,%s)
+            INSERT INTO source_user_revocation (connection_id,user_id,revoked_at) VALUES (%s,%s,%s)
             ON CONFLICT (connection_id,user_id) DO UPDATE
             SET revoked_at=greatest(source_user_revocation.revoked_at,EXCLUDED.revoked_at)
             """, (source, owner, revoked_at),
         )
-        connection.execute("DELETE FROM public.kb_item_grant WHERE source_user_link_id=%s", (link,))
+        connection.execute("DELETE FROM kb_item_grant WHERE source_user_link_id=%s", (link,))
     else:
         if not active or not update.verification_ref:
             raise AuthError(422, "SOURCE_AUTHORIZATION_REQUIRED", "SOURCE_LINK_VERIFICATION_REQUIRED", trace)
@@ -67,10 +67,10 @@ def change_link(connection: Connection, source: UUID, active: bool, actor: UUID,
         if row is not None and row[2] == "VERIFIED" and row[1] != update.user_id:
             raise AuthError(409, "SOURCE_LINK_CONFLICT", "SOURCE_LINK_REVOKE_REQUIRED", trace)
         if row is not None and row[2] != "VERIFIED":
-            connection.execute("DELETE FROM public.kb_item_grant WHERE source_user_link_id=%s", (row[0],))
+            connection.execute("DELETE FROM kb_item_grant WHERE source_user_link_id=%s", (row[0],))
         link, = connection.execute(
             """
-            INSERT INTO public.source_user_link (connection_id,external_user_key,user_id,state,verification_ref,verified_by,verified_at)
+            INSERT INTO source_user_link (connection_id,external_user_key,user_id,state,verification_ref,verified_by,verified_at)
             VALUES (%s,%s,%s,'VERIFIED',%s,%s,clock_timestamp())
             ON CONFLICT (connection_id,external_user_key) DO UPDATE
             SET user_id=EXCLUDED.user_id,state='VERIFIED',verification_ref=EXCLUDED.verification_ref,
@@ -93,7 +93,7 @@ def register_local_source_links(app: FastAPI, database_url: str) -> None:
             actor = require_admin(connection, request, trace, write=True, target=update.user_id, module="source_identities")
             # The connection lock covers first bind as well as updates of an existing mapping or its ACL.
             source = connection.execute(
-                "SELECT provider,provider_tenant_key,state FROM public.source_connection WHERE id=%s FOR NO KEY UPDATE",
+                "SELECT provider,provider_tenant_key,state FROM source_connection WHERE id=%s FOR NO KEY UPDATE",
                 (connection_id,),
             ).fetchone()
             if source is None:

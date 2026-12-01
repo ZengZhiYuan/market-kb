@@ -38,8 +38,8 @@ def retention_days() -> int | None:
 
 def locked_item(access: ItemAccess, item_id: UUID) -> None:
     item = access.item_for_management(item_id)
-    access.connection.execute("SELECT id FROM public.kb_space WHERE id=%s FOR NO KEY UPDATE", (item.space_id,)).fetchone()
-    access.connection.execute("SELECT id FROM public.kb_item WHERE id=%s FOR NO KEY UPDATE", (item.id,)).fetchone()
+    access.connection.execute("SELECT id FROM kb_space WHERE id=%s FOR NO KEY UPDATE", (item.space_id,)).fetchone()
+    access.connection.execute("SELECT id FROM kb_item WHERE id=%s FOR NO KEY UPDATE", (item.id,)).fetchone()
 
 
 def trash_item(access: ItemAccess, item, days: int | None):
@@ -47,12 +47,12 @@ def trash_item(access: ItemAccess, item, days: int | None):
         raise AuthError(409, "ITEM_STATE_CONFLICT", "ITEM_NOT_TRASHABLE", access.trace_id)
     connection = access.connection
     if item.kind == "FOLDER" and connection.execute(
-        "SELECT EXISTS (SELECT FROM public.kb_item WHERE parent_id=%s AND state IN ('ACTIVE','PENDING'))", (item.id,),
+        "SELECT EXISTS (SELECT FROM kb_item WHERE parent_id=%s AND state IN ('ACTIVE','PENDING'))", (item.id,),
     ).fetchone()[0]:
         raise AuthError(409, "FOLDER_NOT_EMPTY", "TRASH_NONEMPTY_FOLDER", access.trace_id)
     return connection.execute(
         """
-        UPDATE public.kb_item SET trashed_from_state=state,state='TRASHED',revision=revision+1,
+        UPDATE kb_item SET trashed_from_state=state,state='TRASHED',revision=revision+1,
             trashed_at=clock_timestamp(),retain_until=clock_timestamp()+make_interval(days=>%s),updated_at=clock_timestamp()
         WHERE id=%s RETURNING state,revision,retain_until
         """, (days, item.id),
@@ -65,7 +65,7 @@ def restore_item(access: ItemAccess, item):
     connection = access.connection
     previous, expired = connection.execute(
         """SELECT trashed_from_state,NOT retention_hold AND COALESCE(retain_until <= clock_timestamp(),false)
-           FROM public.kb_item WHERE id=%s""", (item.id,),
+           FROM kb_item WHERE id=%s""", (item.id,),
     ).fetchone()
     if expired:
         raise AuthError(409, "ITEM_STATE_CONFLICT", "RESTORE_RETENTION_EXPIRED", access.trace_id)
@@ -80,7 +80,7 @@ def restore_item(access: ItemAccess, item):
     try:
         with connection.transaction():
             return connection.execute(
-                """UPDATE public.kb_item SET state=%s,revision=revision+1,trashed_at=NULL,retain_until=NULL,
+                """UPDATE kb_item SET state=%s,revision=revision+1,trashed_at=NULL,retain_until=NULL,
                    trashed_from_state=NULL,updated_at=clock_timestamp() WHERE id=%s
                    RETURNING state,revision,retain_until""", (state, item.id),
             ).fetchone()
@@ -156,7 +156,7 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
             if access.space_role(space_id) != "SPACE_ADMIN":
                 raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_SPACE_ADMIN_REQUIRED", trace)
             rows = connection.execute(
-                """SELECT id FROM public.kb_item WHERE space_id=%s AND (%s OR state IN ('ACTIVE','PENDING'))
+                """SELECT id FROM kb_item WHERE space_id=%s AND (%s OR state IN ('ACTIVE','PENDING'))
                    AND (%s::text IS NULL OR state=%s)
                    AND (%s::uuid IS NULL OR id=%s) AND (%s::uuid IS NULL OR source_object_id=%s)
                    AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT %s""",
@@ -171,7 +171,7 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
                     if error.status not in {403, 404, 503}:
                         raise
                 else:
-                    metadata["title"], = connection.execute("SELECT title FROM public.kb_item WHERE id=%s", (key,)).fetchone()
+                    metadata["title"], = connection.execute("SELECT title FROM kb_item WHERE id=%s", (key,)).fetchone()
                     candidate = manual_draft(access, access.item(key)) if publishing_enabled else None
                     if candidate is not None:
                         current, draft, number = candidate
@@ -200,13 +200,13 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
                 raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_SPACE_ADMIN_REQUIRED", trace)
             position = None
             if cursor is not None:
-                position = connection.execute("SELECT created_at FROM public.audit_event WHERE id=%s AND space_id=%s",
+                position = connection.execute("SELECT created_at FROM audit_event WHERE id=%s AND space_id=%s",
                                               (cursor, space_id)).fetchone()
                 if position is None:
                     raise AuthError(400, "INVALID_ARGUMENT", "AUDIT_CURSOR_INVALID", trace, public_message="审计游标无效。")
             rows = connection.execute(
                 """SELECT id,created_at,action,result,reason_code,trace_id,actor_user_id,resource_id,version_id
-                   FROM public.audit_event WHERE space_id=%s AND (%s::text IS NULL OR action=%s)
+                   FROM audit_event WHERE space_id=%s AND (%s::text IS NULL OR action=%s)
                    AND (%s::uuid IS NULL OR resource_id=%s) AND (%s::timestamptz IS NULL OR created_at <%s)
                    AND (%s::timestamptz IS NULL OR created_at >=%s) AND (%s::uuid IS NULL OR (created_at,id)<(%s,%s))
                    ORDER BY created_at DESC,id DESC LIMIT %s""", (space_id, action, action, resource, resource, before, before,

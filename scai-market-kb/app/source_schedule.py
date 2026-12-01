@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 import psycopg
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel, ValidationError
 
+from app.database import connect_database
 from app.audit import append_audit
 from app.config import require_database_url
 from app.ingest import IncrementalCheckpointPaused, RunRequest, begin_run, lock_scope_for_run
@@ -48,7 +49,7 @@ def cursor_time(cursor):
 def enqueue_scheduled(connection, settings: Schedule, trace: str) -> tuple[str, UUID | None]:
     with connection.transaction():
         scope = lock_scope_for_run(connection, settings.scope_id, trace)
-        cursor, now = connection.execute("SELECT cursor,clock_timestamp() FROM public.source_scope WHERE id=%s", (scope.id,)).fetchone()
+        cursor, now = connection.execute("SELECT cursor,clock_timestamp() FROM source_scope WHERE id=%s", (scope.id,)).fetchone()
         if settings.first_from < scope.starts_at or (scope.ends_at is not None and settings.first_from > scope.ends_at):
             raise ScheduleError("INGEST_SCHEDULE_START_OUTSIDE_APPROVAL")
         start = max(settings.first_from, cursor_time(cursor)) if cursor is not None else settings.first_from
@@ -115,7 +116,7 @@ def main():
     except ScheduleError as error:
         LOGGER.error("ingest_schedule_manifest_failed code=%s", error)
         raise SystemExit(1) from None
-    with psycopg.connect(require_database_url(), autocommit=True, connect_timeout=5) as connection:
+    with connect_database(require_database_url(), autocommit=True, connect_timeout=5) as connection:
         verify_schema(connection, load_migrations())
         errors = enqueue_manifest(connection, manifest)
     if errors:

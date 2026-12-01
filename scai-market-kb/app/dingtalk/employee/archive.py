@@ -69,14 +69,14 @@ def destination(connection, actor, owner, requested, trace, *, create=False):
         if create:
             identity = uuid4()
             connection.execute(
-                """INSERT INTO public.kb_space(id,code,name,kind,personal_owner_id)
+                """INSERT INTO kb_space(id,code,name,kind,personal_owner_id)
                    VALUES (%s,%s,'个人资料','PERSONAL',%s) ON CONFLICT (personal_owner_id) DO NOTHING""",
                 (identity, f"personal-{identity.hex}", owner))
-        row = connection.execute("SELECT id FROM public.kb_space WHERE personal_owner_id=%s AND active FOR SHARE",
+        row = connection.execute("SELECT id FROM kb_space WHERE personal_owner_id=%s AND active FOR SHARE",
                                  (owner,)).fetchone()
     else:
         row = connection.execute(
-            """SELECT s.id FROM public.kb_space s JOIN public.kb_space_role r ON r.space_id=s.id
+            """SELECT s.id FROM kb_space s JOIN kb_space_role r ON r.space_id=s.id
                WHERE s.id=%s AND s.active AND s.kind<>'PERSONAL' AND r.user_id=%s AND r.revoked_at IS NULL
                AND r.role IN ('EDITOR','SPACE_ADMIN') FOR SHARE OF s,r""", (requested, actor)).fetchone()
     if not row:
@@ -89,11 +89,11 @@ def submit(connection, actor, grant, spec, key, trace):
     fingerprint = digest([str(grant.owner_id), grant.version, spec.model_dump(mode="json")])
     space = destination(connection, actor, grant.owner_id, spec.spaceId, trace, create=True)
     row = connection.execute(
-        """INSERT INTO public.dws_archive(actor_id,owner_id,grant_version,space_id,request_key,request_digest)
+        """INSERT INTO dws_archive(actor_id,owner_id,grant_version,space_id,request_key,request_digest)
            VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(actor_id,request_key) DO NOTHING RETURNING id""",
         (actor, grant.owner_id, grant.version, space, key, fingerprint)).fetchone()
     if row is None:
-        job, stored = connection.execute("SELECT id,request_digest FROM public.dws_archive WHERE actor_id=%s AND request_key=%s",
+        job, stored = connection.execute("SELECT id,request_digest FROM dws_archive WHERE actor_id=%s AND request_key=%s",
                                          (actor, key)).fetchone()
         if stored != fingerprint:
             raise AuthError(409, "IDEMPOTENCY_CONFLICT", "DWS_ARCHIVE_REQUEST_CHANGED", trace)
@@ -102,11 +102,11 @@ def submit(connection, actor, grant, spec, key, trace):
     selections = {s.model_dump_json(exclude_none=True): s for s in spec.selections}
     for index, entry in enumerate(selections.values()):
         selection, = connection.execute(
-            "INSERT INTO public.dws_archive_selection(archive_id,position,selection) VALUES (%s,%s,%s) RETURNING id",
+            "INSERT INTO dws_archive_selection(archive_id,position,selection) VALUES (%s,%s,%s) RETURNING id",
             (job, index, Jsonb(entry.model_dump(exclude_none=True)))).fetchone()
         event = enqueue(connection, event_type="DWS_EMPLOYEE_ARCHIVE", aggregate_id=selection,
                         dedupe_key=f"dws-employee-archive:{selection}", payload={"archiveId": str(job)}, trace_id=trace)
-        connection.execute("UPDATE public.dws_archive_selection SET outbox_id=%s WHERE id=%s", (event, selection))
+        connection.execute("UPDATE dws_archive_selection SET outbox_id=%s WHERE id=%s", (event, selection))
     append_audit(connection, actor_kind="USER", actor_user_id=actor, resource_id=job, space_id=space,
                  action="DWS_ARCHIVE_SUBMIT", result="QUEUED", trace_id=trace,
                  details={"ownerId": str(grant.owner_id), "grantVersion": grant.version, "count": len(selections)})
@@ -129,17 +129,17 @@ def archive_scope(connection, grant, space, entry, trace):
     external = grant.profile.split(":", 1)[1]
     # 为同一员工和空间串行创建来源、会话范围。普通采集的企业连接不参与冲突匹配。
     source, = connection.execute(
-        """INSERT INTO public.source_connection(provider,provider_tenant_key,credential_ref,employee_owner_id,
+        """INSERT INTO source_connection(provider,provider_tenant_key,credential_ref,employee_owner_id,
                employee_external_id,employee_space_id) VALUES (%s,%s,%s,%s,%s,%s)
            ON CONFLICT (provider,provider_tenant_key,employee_owner_id,employee_external_id,employee_space_id)
            WHERE employee_owner_id IS NOT NULL DO UPDATE SET employee_owner_id=excluded.employee_owner_id RETURNING id""",
         (provider, grant.corp_id, f"employee:{grant.owner_id}", grant.owner_id, external, space)).fetchone()
     selector = {"kind": "MINUTES" if entry.meeting else "CONVERSATION", "ids": [entry.selector_id]}
-    scope = connection.execute("SELECT id FROM public.source_scope WHERE connection_id=%s AND selector=%s",
+    scope = connection.execute("SELECT id FROM source_scope WHERE connection_id=%s AND selector=%s",
                                (source, Jsonb(selector))).fetchone()
     if scope is None:
         scope = connection.execute(
-            """INSERT INTO public.source_scope(connection_id,space_id,selector,history_from,authorization_ref)
+            """INSERT INTO source_scope(connection_id,space_id,selector,history_from,authorization_ref)
                VALUES (%s,%s,%s,%s,%s) RETURNING id""",
             (source, space, Jsonb(selector), entry.source_time, f"employee-dws:{grant.owner_id}")).fetchone()
     return load_scope(connection, scope[0], trace)
@@ -149,26 +149,26 @@ def release_personal(connection, grant, scope, item, version, trace):
     """个人副本仅授予真实来源员工查看、预览、下载；共享空间继续逐版本审核。"""
     external = grant.profile.split(":", 1)[1]
     link = connection.execute(
-        """INSERT INTO public.source_user_link(connection_id,external_user_key,user_id,state,verification_ref,verified_by,verified_at)
+        """INSERT INTO source_user_link(connection_id,external_user_key,user_id,state,verification_ref,verified_by,verified_at)
            VALUES (%s,%s,%s,'VERIFIED',%s,%s,clock_timestamp())
            ON CONFLICT(connection_id,external_user_key) DO NOTHING RETURNING id""",
         (scope.connection_id, external, grant.owner_id, f"dws:{grant.version}", grant.owner_id)).fetchone()
     if not link:
-        link = connection.execute("""SELECT id FROM public.source_user_link WHERE connection_id=%s AND external_user_key=%s
+        link = connection.execute("""SELECT id FROM source_user_link WHERE connection_id=%s AND external_user_key=%s
                                      AND user_id=%s AND state='VERIFIED' FOR SHARE""",
                                   (scope.connection_id, external, grant.owner_id)).fetchone()
     if not link:
         raise PermanentTaskError("DWS_ARCHIVE_SOURCE_LINK_REVOKED")
     connection.execute(
-        """INSERT INTO public.kb_item_grant(item_id,source_user_link_id,version_id,action)
+        """INSERT INTO kb_item_grant(item_id,source_user_link_id,version_id,action)
            SELECT %s,%s,%s,action FROM unnest(ARRAY['VIEW','PREVIEW','DOWNLOAD']) action
-           WHERE NOT EXISTS (SELECT FROM public.kb_item_grant g WHERE g.item_id=%s AND g.source_user_link_id=%s
+           WHERE NOT EXISTS (SELECT FROM kb_item_grant g WHERE g.item_id=%s AND g.source_user_link_id=%s
                              AND g.version_id=%s AND g.action=action.action)""",
         (item, link[0], version, item, link[0], version))
-    released = connection.execute("""UPDATE public.kb_version SET released_at=clock_timestamp()
+    released = connection.execute("""UPDATE kb_version SET released_at=clock_timestamp()
                                      WHERE id=%s AND released_at IS NULL RETURNING id""", (version,)).fetchone()
     if released:
-        connection.execute("""UPDATE public.kb_item SET state='ACTIVE',current_version_id=%s,policy_checked_at=clock_timestamp(),
+        connection.execute("""UPDATE kb_item SET state='ACTIVE',current_version_id=%s,policy_checked_at=clock_timestamp(),
                               policy_evidence_ref='dws:personal-owner',policy_valid_until=NULL,revision=revision+1,
                               updated_at=clock_timestamp() WHERE id=%s""", (version, item))
         enqueue(connection, event_type="ITEM_VERSION_RELEASED", aggregate_id=item, dedupe_key=f"release-version:{version}",
@@ -186,8 +186,8 @@ def checked_grant(connection, actor, owner, version, trace, *, lock=False):
 def handle_selection(connection, task):
     row = connection.execute(
         """SELECT a.actor_id,a.owner_id,a.grant_version,a.space_id,p.kind,r.selection
-           FROM public.dws_archive_selection r JOIN public.dws_archive a ON a.id=r.archive_id
-           JOIN public.kb_space p ON p.id=a.space_id WHERE r.id=%s""", (task.aggregate_id,)).fetchone()
+           FROM dws_archive_selection r JOIN dws_archive a ON a.id=r.archive_id
+           JOIN kb_space p ON p.id=a.space_id WHERE r.id=%s""", (task.aggregate_id,)).fetchone()
     if not row:
         raise PermanentTaskError("DWS_ARCHIVE_SELECTION_MISSING")
     actor, owner, version_no, space, space_kind, spec = row
@@ -217,7 +217,7 @@ def handle_selection(connection, task):
                 if space_kind == "PERSONAL":
                     release_personal(connection, grant, scope, item, saved, trace)
                 connection.execute(
-                    """INSERT INTO public.dws_archive_output(selection_id,scope_id,item_id,version_id,is_selected)
+                    """INSERT INTO dws_archive_output(selection_id,scope_id,item_id,version_id,is_selected)
                        VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
                     (task.aggregate_id, scope.id, item, saved, entry.kind == selection["kind"]))
                 append_audit(connection, actor_kind="USER", actor_user_id=actor, action="DWS_ARCHIVE_STORED",

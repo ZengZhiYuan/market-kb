@@ -4,6 +4,8 @@ services:
     init: true
     restart: unless-stopped
     read_only: true
+    environment:
+      KB_DATABASE_SCHEMA: ${KB_DATABASE_SCHEMA:-public}
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,mode=1777
     cap_drop: [ALL]

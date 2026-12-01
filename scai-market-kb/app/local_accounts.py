@@ -82,7 +82,7 @@ def user_data(row: dict) -> dict:
 
 def get_user(connection: Connection, user: UUID, trace: str) -> dict:
     with connection.cursor(row_factory=dict_row) as cursor:
-        target = cursor.execute(f"SELECT {USER_FIELDS} FROM public.kb_user WHERE id=%s", (user,)).fetchone()
+        target = cursor.execute(f"SELECT {USER_FIELDS} FROM kb_user WHERE id=%s", (user,)).fetchone()
     if target is None:
         raise AuthError(404, "RESOURCE_NOT_FOUND", "LOCAL_ACCOUNT_NOT_FOUND", trace)
     return target
@@ -98,9 +98,9 @@ def require_admin(connection: Connection, request: Request, trace: str, *, write
         verify_web_csrf(request, token, trace)
         # Credential transitions lock the user before touching sessions or enrollment rows.
         users = [actor.user_id] if target is None or target == actor.user_id else [actor.user_id, target]
-        connection.execute("SELECT id FROM public.kb_user WHERE id=ANY(%s) ORDER BY id FOR UPDATE", (users,)).fetchall()
+        connection.execute("SELECT id FROM kb_user WHERE id=ANY(%s) ORDER BY id FOR UPDATE", (users,)).fetchall()
         actor = read_local_session(connection, token, trace)
-        allowed = connection.execute("SELECT user_id FROM public.kb_system_admin WHERE user_id=%s AND revoked_at IS NULL FOR SHARE",
+        allowed = connection.execute("SELECT user_id FROM kb_system_admin WHERE user_id=%s AND revoked_at IS NULL FOR SHARE",
                                      (actor.user_id,)).fetchone()
         if allowed is None:
             raise AuthError(403, "ACTION_FORBIDDEN", "SYSTEM_ADMIN_REQUIRED", trace)
@@ -130,12 +130,12 @@ def create_account(connection: Connection, body: UserCreate, trace: str) -> UUID
     try:
         if body.existing_user_id is None:
             user, = connection.execute(
-                "INSERT INTO public.kb_user (login_name,login_name_key,display_name) VALUES (%s,%s,%s) RETURNING id", values,
+                "INSERT INTO kb_user (login_name,login_name_key,display_name) VALUES (%s,%s,%s) RETURNING id", values,
             ).fetchone()
             return user
         adopted = connection.execute(
             """
-            UPDATE public.kb_user SET login_name=%s,login_name_key=%s,display_name=%s,status='PENDING',
+            UPDATE kb_user SET login_name=%s,login_name_key=%s,display_name=%s,status='PENDING',
                                       revision=revision+1,updated_at=clock_timestamp()
             WHERE id=%s AND status='DISABLED' AND login_name IS NULL RETURNING id
             """, (*values, body.existing_user_id),
@@ -150,14 +150,14 @@ def create_account(connection: Connection, body: UserCreate, trace: str) -> UUID
 
 
 def revoke_sessions_and_codes(connection: Connection, user: UUID) -> None:
-    connection.execute("UPDATE public.auth_session SET revoked_at=clock_timestamp() WHERE user_id=%s AND revoked_at IS NULL", (user,))
-    connection.execute("UPDATE public.auth_request SET consumed_at=clock_timestamp() WHERE user_id=%s AND consumed_at IS NULL", (user,))
+    connection.execute("UPDATE auth_session SET revoked_at=clock_timestamp() WHERE user_id=%s AND revoked_at IS NULL", (user,))
+    connection.execute("UPDATE auth_request SET consumed_at=clock_timestamp() WHERE user_id=%s AND consumed_at IS NULL", (user,))
 
 
 def revoke_enrollment(connection: Connection, user: UUID) -> None:
     connection.execute(
         """
-        UPDATE public.auth_enrollment SET revoked_at=clock_timestamp()
+        UPDATE auth_enrollment SET revoked_at=clock_timestamp()
         WHERE user_id=%s AND revoked_at IS NULL AND consumed_at IS NULL
         """, (user,),
     )
@@ -166,8 +166,8 @@ def revoke_enrollment(connection: Connection, user: UUID) -> None:
 def require_alternate_admin(connection: Connection, user: UUID, trace: str) -> None:
     connection.execute("SELECT pg_advisory_xact_lock(7011,23)")
     last_admin, = connection.execute(
-        """SELECT EXISTS (SELECT FROM public.kb_system_admin WHERE user_id=%s AND revoked_at IS NULL)
-                  AND NOT EXISTS (SELECT FROM public.kb_system_admin a JOIN public.kb_user u ON u.id=a.user_id
+        """SELECT EXISTS (SELECT FROM kb_system_admin WHERE user_id=%s AND revoked_at IS NULL)
+                  AND NOT EXISTS (SELECT FROM kb_system_admin a JOIN kb_user u ON u.id=a.user_id
                                   WHERE a.user_id<>%s AND a.revoked_at IS NULL AND u.status='ACTIVE'
                                     AND (NOT %s OR u.login_method='DINGTALK'))""",
         (user, user, scan_only()),
@@ -189,7 +189,7 @@ def update_account(connection: Connection, user: UUID, row: dict, body: UserUpda
         status = "PENDING"
     connection.execute(
         """
-        UPDATE public.kb_user SET display_name=coalesce(%s,display_name),status=%s,
+        UPDATE kb_user SET display_name=coalesce(%s,display_name),status=%s,
              password_hash=CASE WHEN %s='DISABLED' THEN NULL ELSE password_hash END,
              revision=revision+1,updated_at=clock_timestamp() WHERE id=%s
         """, (body.display_name, status, status, user),
@@ -202,7 +202,7 @@ def issue_credential(connection: Connection, user: UUID, issuer: UUID, kind: str
     token = secrets.token_urlsafe(32)
     credential, expires = connection.execute(
         """
-        INSERT INTO public.auth_enrollment (user_id,issued_by,kind,token_digest,expires_at)
+        INSERT INTO auth_enrollment (user_id,issued_by,kind,token_digest,expires_at)
         VALUES (%s,%s,%s,%s,clock_timestamp()+make_interval(secs => %s)) RETURNING id,expires_at
         """, (user, issuer, kind, digest_token(token), ENROLLMENT_SECONDS),
     ).fetchone()
@@ -216,7 +216,7 @@ def issue_for_account(connection: Connection, user: UUID, issuer: UUID, row: dic
     kind = body.kind
     status = row["status"]
     if kind == "RESET" and status == "PENDING":
-        prior, = connection.execute("SELECT EXISTS (SELECT FROM public.auth_enrollment WHERE user_id=%s AND kind='RESET')", (user,)).fetchone()
+        prior, = connection.execute("SELECT EXISTS (SELECT FROM auth_enrollment WHERE user_id=%s AND kind='RESET')", (user,)).fetchone()
         if not prior:
             raise account_conflict(trace, "LOCAL_RESET_BEFORE_ACTIVATION", "该账号需要先完成激活。")
     if not ((kind == "ACTIVATE" and status == "PENDING") or (kind == "RESET" and status in {"ACTIVE", "PENDING"})):
@@ -224,7 +224,7 @@ def issue_for_account(connection: Connection, user: UUID, issuer: UUID, row: dic
     if kind == "RESET":
         revoke_sessions_and_codes(connection, user)
     connection.execute(
-        "UPDATE public.kb_user SET status='PENDING',password_hash=NULL,revision=revision+1,updated_at=clock_timestamp() WHERE id=%s",
+        "UPDATE kb_user SET status='PENDING',password_hash=NULL,revision=revision+1,updated_at=clock_timestamp() WHERE id=%s",
         (user,),
     )
     metadata, token = issue_credential(connection, user, issuer, kind)
@@ -246,7 +246,7 @@ def admin_write(request: Request, database_url: str, action: str, body: AuthInpu
         replay = reserve_request(connection, slot, fingerprint, trace, "LOCAL_ACCOUNT", status_code=status)
         if replay is not None:
             recorded = connection.execute(
-                "SELECT details->'response' FROM public.audit_event WHERE trace_id=%s AND actor_user_id=%s AND action=%s",
+                "SELECT details->'response' FROM audit_event WHERE trace_id=%s AND actor_user_id=%s AND action=%s",
                 (replay, actor.user_id, action),
             ).fetchone()
             if recorded is None or not isinstance(recorded[0], dict):
@@ -271,7 +271,7 @@ def register_local_accounts(app: FastAPI, database_url: str) -> None:
         with auth_connection(database_url, trace) as connection:
             require_admin(connection, request, trace)
             with connection.cursor(row_factory=dict_row) as rows:
-                data = rows.execute(f"SELECT {USER_FIELDS} FROM public.kb_user WHERE (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT %s",
+                data = rows.execute(f"SELECT {USER_FIELDS} FROM kb_user WHERE (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT %s",
                                     (cursor, cursor, limit + 1)).fetchall()
         return auth_result({"items": [user_data(row) for row in data[:limit]],
                             "nextCursor": str(data[limit - 1]["id"]) if len(data) > limit else None}, trace)
@@ -288,7 +288,7 @@ def register_local_accounts(app: FastAPI, database_url: str) -> None:
             rows = connection.execute(
                 """
                 SELECT l.id,l.connection_id,c.provider,c.provider_tenant_key,l.external_user_key,l.state,l.verified_at,l.revoked_at
-                FROM public.source_user_link l JOIN public.source_connection c ON c.id=l.connection_id
+                FROM source_user_link l JOIN source_connection c ON c.id=l.connection_id
                 WHERE l.user_id=%s ORDER BY c.provider,c.provider_tenant_key,l.external_user_key
                 """, (user_id,),
             ).fetchall() if "source_identities" in modules else []
@@ -327,10 +327,10 @@ def register_local_accounts(app: FastAPI, database_url: str) -> None:
 
 def bootstrap_admin(connection: Connection, body: UserCreate, trace: str) -> dict:
     with connection.transaction():
-        connection.execute("LOCK TABLE public.kb_system_admin IN SHARE ROW EXCLUSIVE MODE")
+        connection.execute("LOCK TABLE kb_system_admin IN SHARE ROW EXCLUSIVE MODE")
         admins = connection.execute(
             """
-            SELECT u.id,u.login_name_key,u.status FROM public.kb_system_admin a JOIN public.kb_user u ON u.id=a.user_id
+            SELECT u.id,u.login_name_key,u.status FROM kb_system_admin a JOIN kb_user u ON u.id=a.user_id
             WHERE a.revoked_at IS NULL
             """,
         ).fetchall()
@@ -338,14 +338,14 @@ def bootstrap_admin(connection: Connection, body: UserCreate, trace: str) -> dic
             user = create_account(connection, body, trace)
             connection.execute(
                 """
-                INSERT INTO public.kb_system_admin (user_id) VALUES (%s)
+                INSERT INTO kb_system_admin (user_id) VALUES (%s)
                 ON CONFLICT (user_id) DO UPDATE SET revoked_at=NULL,created_at=clock_timestamp(),granted_by=NULL
                 """, (user,),
             )
         elif (len(admins) == 1 and admins[0][1:] == (login_key(body.login_name), "PENDING")
               and body.existing_user_id in (None, admins[0][0])):
             user = admins[0][0]
-            connection.execute("SELECT id FROM public.kb_user WHERE id=%s FOR UPDATE", (user,)).fetchone()
+            connection.execute("SELECT id FROM kb_user WHERE id=%s FOR UPDATE", (user,)).fetchone()
             if get_user(connection, user, trace)["status"] != "PENDING":
                 raise account_conflict(trace, "LOCAL_ADMIN_ALREADY_CONFIGURED", "首个管理员已开通。")
         else:

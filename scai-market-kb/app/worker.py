@@ -9,6 +9,7 @@ from pathlib import Path
 
 import psycopg
 
+from app.database import connect_database
 from app.config import require_database_url
 from app.migrate import load_migrations, verify_schema
 from app.outbox import LeaseLost, OutboxTask, RetryableTaskError, TaskError, audit_task, claim_next, finish_task
@@ -171,7 +172,7 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     try:
-        with psycopg.connect(require_database_url(), autocommit=True, connect_timeout=5) as connection:
+        with connect_database(require_database_url(), autocommit=True, connect_timeout=5) as connection:
             verify_schema(connection, load_migrations())
             worker = OutboxWorker(
                 connection,

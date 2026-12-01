@@ -51,8 +51,8 @@ def configured_scan_client() -> DingTalkClient | None:
 
 def scan_admin_ready(connection: Connection, corp: str) -> bool:
     return connection.execute(
-        """SELECT EXISTS (SELECT FROM public.kb_system_admin a JOIN public.kb_user u ON u.id=a.user_id
-           JOIN public.kb_login_identity i ON i.user_id=u.id AND i.provider='DINGTALK'
+        """SELECT EXISTS (SELECT FROM kb_system_admin a JOIN kb_user u ON u.id=a.user_id
+           JOIN kb_login_identity i ON i.user_id=u.id AND i.provider='DINGTALK'
            WHERE a.revoked_at IS NULL AND u.status='ACTIVE' AND u.login_method='DINGTALK'
              AND i.corp_id=%s AND i.revoked_at IS NULL)""", (corp,),
     ).fetchone()[0]
@@ -60,7 +60,7 @@ def scan_admin_ready(connection: Connection, corp: str) -> bool:
 
 def binding(connection: Connection, user: UUID, corp: str) -> dict | None:
     row = connection.execute(
-        """SELECT external_user_id,verified_at FROM public.kb_login_identity
+        """SELECT external_user_id,verified_at FROM kb_login_identity
            WHERE user_id=%s AND provider='DINGTALK' AND corp_id=%s AND revoked_at IS NULL""", (user, corp),
     ).fetchone()
     return {"externalUserId": row[0], "verifiedAt": row[1].isoformat()} if row else None
@@ -84,13 +84,13 @@ def change_binding(connection: Connection, user: UUID, issuer: UUID, corp: str, 
         revoke_sessions_and_codes(connection, user)
     if current:
         connection.execute(
-            """UPDATE public.kb_login_identity SET revoked_at=clock_timestamp()
+            """UPDATE kb_login_identity SET revoked_at=clock_timestamp()
                WHERE user_id=%s AND provider='DINGTALK' AND corp_id=%s AND revoked_at IS NULL""", (user, corp),
         )
     if external is not None:
         try:
             connection.execute(
-                """INSERT INTO public.kb_login_identity (user_id,provider,corp_id,external_user_id,verified_by)
+                """INSERT INTO kb_login_identity (user_id,provider,corp_id,external_user_id,verified_by)
                    VALUES (%s,'DINGTALK',%s,%s,%s)""", (user, corp, external, issuer),
             )
         except UniqueViolation as error:
@@ -99,7 +99,7 @@ def change_binding(connection: Connection, user: UUID, issuer: UUID, corp: str, 
             raise account_conflict(trace, "DINGTALK_LOGIN_ALREADY_BOUND", "该钉钉员工 ID 已绑定其他账号。") from None
 
     status = "PENDING" if current and account["login_method"] == "DINGTALK" and account["status"] == "ACTIVE" else account["status"]
-    connection.execute("UPDATE public.kb_user SET status=%s,revision=revision+1,updated_at=clock_timestamp() WHERE id=%s",
+    connection.execute("UPDATE kb_user SET status=%s,revision=revision+1,updated_at=clock_timestamp() WHERE id=%s",
                        (status, user))
     return {**user_data(get_user(connection, user, trace)), "dingTalkLogin": binding(connection, user, corp)}
 
@@ -108,21 +108,21 @@ def complete_scan(connection: Connection, request: Request, identity: DingTalkId
     # Match the same user lock order as employee binding, disable and Agent token issuance.
     predicate = "provider='DINGTALK' AND corp_id=%s AND external_user_id=%s AND revoked_at IS NULL"
     key = (identity.corp_id, identity.employee_id)
-    match = connection.execute(f"SELECT user_id FROM public.kb_login_identity WHERE {predicate}", key).fetchone()
+    match = connection.execute(f"SELECT user_id FROM kb_login_identity WHERE {predicate}", key).fetchone()
     denied = AuthError(403, "ACTION_FORBIDDEN", "DINGTALK_LOGIN_ACCOUNT_NOT_ENABLED", trace,
                        public_message="该钉钉员工账号尚未开通或已停用，请联系知识库管理员。")
     if match is None:
         raise denied
     user, = match
-    account = connection.execute("SELECT status,login_method FROM public.kb_user WHERE id=%s FOR UPDATE", (user,)).fetchone()
+    account = connection.execute("SELECT status,login_method FROM kb_user WHERE id=%s FOR UPDATE", (user,)).fetchone()
     if (account is None or account[0] not in {"ACTIVE", "PENDING"}
-            or connection.execute(f"SELECT user_id FROM public.kb_login_identity WHERE {predicate}", key).fetchone() != match):
+            or connection.execute(f"SELECT user_id FROM kb_login_identity WHERE {predicate}", key).fetchone() != match):
         raise denied
     if account != ("ACTIVE", "DINGTALK"):
         revoke_sessions_and_codes(connection, user)
         revoke_enrollment(connection, user)
         connection.execute(
-            """UPDATE public.kb_user SET login_method='DINGTALK',status='ACTIVE',password_hash=NULL,
+            """UPDATE kb_user SET login_method='DINGTALK',status='ACTIVE',password_hash=NULL,
                       revision=revision+1,updated_at=clock_timestamp() WHERE id=%s""", (user,),
         )
     return issue_local_web_session(connection, request, user, "DINGTALK", trace)[0]
@@ -169,8 +169,8 @@ def register_dingtalk_login(app: FastAPI, database_url: str, client: DingTalkCli
         with auth_connection(database_url, trace, failure_reason="DINGTALK_START_DATABASE_ERROR") as connection:
             limit_attempts(connection, request, trace, purpose="dingtalk")
             connection.execute(
-                """DELETE FROM public.auth_request WHERE id IN (
-                       SELECT id FROM public.auth_request WHERE kind='DINGTALK_STATE' AND identity_source='LOCAL'
+                """DELETE FROM auth_request WHERE id IN (
+                       SELECT id FROM auth_request WHERE kind='DINGTALK_STATE' AND identity_source='LOCAL'
                        AND expires_at < clock_timestamp() - interval '1 day'
                        ORDER BY expires_at LIMIT 32 FOR UPDATE SKIP LOCKED)""",
             )

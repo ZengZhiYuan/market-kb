@@ -72,12 +72,12 @@ def candidate_versions(access: ItemAccess, spaces: list[UUID], kinds: list[str],
         cursor.execute(
             """
             WITH matched AS (
-                SELECT id FROM public.kb_version WHERE search_title_terms @@ to_tsquery('simple', %(query)s)
+                SELECT id FROM kb_version WHERE search_title_terms @@ to_tsquery('simple', %(query)s)
                 UNION
-                SELECT version_id FROM public.kb_search_chunk WHERE %(preview_enabled)s AND terms @@ to_tsquery('simple', %(query)s)
+                SELECT version_id FROM kb_search_chunk WHERE %(preview_enabled)s AND terms @@ to_tsquery('simple', %(query)s)
             )
-            SELECT DISTINCT i.id FROM matched JOIN public.kb_version v ON matched.id=v.id
-            JOIN public.kb_item i ON i.id=v.item_id
+            SELECT DISTINCT i.id FROM matched JOIN kb_version v ON matched.id=v.id
+            JOIN kb_item i ON i.id=v.item_id
             WHERE i.state='ACTIVE' AND i.kind <> 'FOLDER' AND i.space_id=ANY(%(spaces)s::uuid[])
               AND v.released_at <= %(now)s
               AND (cardinality(%(kinds)s::text[]) = 0 OR i.kind=ANY(%(kinds)s::text[]))
@@ -110,11 +110,11 @@ def rank_versions(access: ItemAccess, versions, include_body, query: str, spec: 
                    i.source_object_id, i.message_source_object_id, i.meeting_id,
                    (1000000 * (2 * ts_rank_cd(v.search_title_terms, query.value) + coalesce(chunk.score, 0)))::bigint AS rank,
                    chunk.ordinal, chunk.text, chunk.page_no, chunk.start_ms, chunk.end_ms
-            FROM permitted JOIN public.kb_version v ON permitted.id=v.id JOIN public.kb_item i ON v.item_id=i.id
+            FROM permitted JOIN kb_version v ON permitted.id=v.id JOIN kb_item i ON v.item_id=i.id
             CROSS JOIN query
             LEFT JOIN LATERAL (
                 SELECT c.ordinal, c.text, c.page_no, c.start_ms, c.end_ms, ts_rank_cd(c.terms, query.value) AS score
-                FROM public.kb_search_chunk c
+                FROM kb_search_chunk c
                 WHERE permitted.preview AND c.version_id=v.id AND c.terms @@ query.value
                 ORDER BY score DESC, c.ordinal ASC LIMIT 1
             ) chunk ON true
@@ -138,11 +138,11 @@ def source_location(access: ItemAccess, version: UUID, source: UUID | None, mess
         return None, None
     row = access.connection.execute(
         """
-        SELECT c.provider, m.source_object_id FROM public.kb_version v
-        LEFT JOIN public.source_object s ON s.id=coalesce(%(source)s::uuid,%(message)s::uuid)
-        LEFT JOIN public.kb_message m ON m.source_object_id=coalesce(%(message)s::uuid,%(source)s::uuid)
-        LEFT JOIN public.kb_meeting k ON k.id=%(meeting)s::uuid
-        LEFT JOIN public.source_connection c ON c.id=coalesce(s.connection_id,k.connection_id)
+        SELECT c.provider, m.source_object_id FROM kb_version v
+        LEFT JOIN source_object s ON s.id=coalesce(%(source)s::uuid,%(message)s::uuid)
+        LEFT JOIN kb_message m ON m.source_object_id=coalesce(%(message)s::uuid,%(source)s::uuid)
+        LEFT JOIN kb_meeting k ON k.id=%(meeting)s::uuid
+        LEFT JOIN source_connection c ON c.id=coalesce(s.connection_id,k.connection_id)
         WHERE v.id=%(version)s
         """, {"source": source, "message": message, "meeting": meeting, "version": version},
     ).fetchone()
@@ -153,12 +153,12 @@ def lineage_source(access: ItemAccess, derived: UUID):
     return access.connection.execute(
         """
         WITH RECURSIVE lineage AS (
-            SELECT v.id,v.item_id,v.derived_from_version_id,0 AS depth FROM public.kb_version v WHERE v.id=%s
+            SELECT v.id,v.item_id,v.derived_from_version_id,0 AS depth FROM kb_version v WHERE v.id=%s
             UNION ALL
-            SELECT v.id,v.item_id,v.derived_from_version_id,l.depth+1 FROM public.kb_version v
+            SELECT v.id,v.item_id,v.derived_from_version_id,l.depth+1 FROM kb_version v
             JOIN lineage l ON v.id=l.derived_from_version_id WHERE l.depth < 64
         )
-        SELECT l.id,i.source_object_id,i.message_source_object_id,i.meeting_id FROM lineage l JOIN public.kb_item i ON l.item_id=i.id
+        SELECT l.id,i.source_object_id,i.message_source_object_id,i.meeting_id FROM lineage l JOIN kb_item i ON l.item_id=i.id
         WHERE i.source_object_id IS NOT NULL OR i.message_source_object_id IS NOT NULL OR i.meeting_id IS NOT NULL
         ORDER BY depth LIMIT 1
         """, (derived,),
@@ -226,7 +226,7 @@ def search(access: ItemAccess, spec: SearchRequest, signing_secret: str, *, agen
 
 def excerpt(access: ItemAccess, item: UUID, version: UUID, ordinal: int, *, agent: bool = False) -> dict:
     access.read(item, "AGENT_READ" if agent else "PREVIEW", version)
-    row = access.connection.execute("""SELECT text,page_no,start_ms,end_ms FROM public.kb_search_chunk
+    row = access.connection.execute("""SELECT text,page_no,start_ms,end_ms FROM kb_search_chunk
                                       WHERE version_id=%s AND ordinal=%s""", (version, ordinal)).fetchone()
     if row is None:
         raise access.denied("SEARCH_EXCERPT_UNAVAILABLE")

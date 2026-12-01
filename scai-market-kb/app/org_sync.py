@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 import psycopg
 from psycopg.types.json import Jsonb
 
+from app.database import connect_database
 from app.audit import append_audit
 from app.config import ORG_SNAPSHOT_MAX_SECONDS, require_database_url
 from app.dingtalk import DingTalkClient, DingTalkConfig, DingTalkProviderError
@@ -94,7 +95,7 @@ def snapshot_digest(snapshot: DirectorySnapshot) -> str:
 
 def reconcile_units(connection, snapshot: DirectorySnapshot) -> tuple[dict[tuple[str, str], UUID], int]:
     rows = connection.execute(
-        "SELECT kind, ding_unit_id, id, name, parent_id, active FROM public.org_unit WHERE corp_id = %s",
+        "SELECT kind, ding_unit_id, id, name, parent_id, active FROM org_unit WHERE corp_id = %s",
         (snapshot.corp_id,),
     )
     existing = {(kind, key): (uid, name, parent_id, active) for kind, key, uid, name, parent_id, active in rows}
@@ -117,7 +118,7 @@ def reconcile_units(connection, snapshot: DirectorySnapshot) -> tuple[dict[tuple
     with connection.cursor() as cursor:
         cursor.executemany(
             """
-            INSERT INTO public.org_unit (id, corp_id, kind, ding_unit_id, parent_id, name)
+            INSERT INTO org_unit (id, corp_id, kind, ding_unit_id, parent_id, name)
             VALUES (%s, %s, %s, %s, %s, %s)
             ON CONFLICT (corp_id, kind, ding_unit_id)
             DO UPDATE SET name = EXCLUDED.name, parent_id = EXCLUDED.parent_id, active = true,
@@ -126,7 +127,7 @@ def reconcile_units(connection, snapshot: DirectorySnapshot) -> tuple[dict[tuple
             updates,
         )
     connection.execute(
-        "UPDATE public.org_unit SET active = false, updated_at = clock_timestamp() WHERE id = ANY(%s::uuid[])",
+        "UPDATE org_unit SET active = false, updated_at = clock_timestamp() WHERE id = ANY(%s::uuid[])",
         (inactive,),
     )
     return unit_ids, len(updates) + len(inactive)
@@ -134,7 +135,7 @@ def reconcile_units(connection, snapshot: DirectorySnapshot) -> tuple[dict[tuple
 
 def reconcile_employees(connection, snapshot: DirectorySnapshot) -> tuple[dict[str, UUID], int, int]:
     rows = connection.execute(
-        "SELECT ding_user_id, id, display_name, status FROM public.org_user WHERE corp_id = %s", (snapshot.corp_id,)
+        "SELECT ding_user_id, id, display_name, status FROM org_user WHERE corp_id = %s", (snapshot.corp_id,)
     )
     existing = {key: (uid, name, status) for key, uid, name, status in rows}
     user_ids = {}
@@ -156,7 +157,7 @@ def reconcile_employees(connection, snapshot: DirectorySnapshot) -> tuple[dict[s
     with connection.cursor() as cursor:
         cursor.executemany(
             """
-            INSERT INTO public.org_user (id, corp_id, ding_user_id, display_name, status)
+            INSERT INTO org_user (id, corp_id, ding_user_id, display_name, status)
             VALUES (%s, %s, %s, %s, %s)
             ON CONFLICT (corp_id, ding_user_id)
             DO UPDATE SET display_name = EXCLUDED.display_name, status = EXCLUDED.status,
@@ -165,12 +166,12 @@ def reconcile_employees(connection, snapshot: DirectorySnapshot) -> tuple[dict[s
             updates,
         )
     connection.execute(
-        "UPDATE public.org_user SET status = 'DISABLED', updated_at = clock_timestamp() WHERE id = ANY(%s::uuid[])",
+        "UPDATE org_user SET status = 'DISABLED', updated_at = clock_timestamp() WHERE id = ANY(%s::uuid[])",
         (absent,),
     )
     revoked = connection.execute(
         """
-        UPDATE public.auth_session SET revoked_at = clock_timestamp()
+        UPDATE auth_session SET revoked_at = clock_timestamp()
         WHERE user_id = ANY(%s::uuid[]) AND revoked_at IS NULL
         """,
         (list(inactive.union(absent)),),
@@ -190,7 +191,7 @@ def reconcile_memberships(connection, snapshot: DirectorySnapshot, units, employ
             desired[(units[("ROLE", role.role_id)], user_id)] = role.department_ids
 
     rows = connection.execute(
-        "SELECT unit_id, user_id, role_scope_department_ids FROM public.org_membership WHERE corp_id = %s",
+        "SELECT unit_id, user_id, role_scope_department_ids FROM org_membership WHERE corp_id = %s",
         (snapshot.corp_id,),
     )
     current = {(unit_id, user_id): tuple(scope) for unit_id, user_id, scope in rows}
@@ -202,12 +203,12 @@ def reconcile_memberships(connection, snapshot: DirectorySnapshot, units, employ
     ]
     with connection.cursor() as cursor:
         cursor.executemany(
-            "DELETE FROM public.org_membership WHERE corp_id = %s AND unit_id = %s AND user_id = %s",
+            "DELETE FROM org_membership WHERE corp_id = %s AND unit_id = %s AND user_id = %s",
             [(snapshot.corp_id, *key) for key in removed],
         )
         cursor.executemany(
             """
-            INSERT INTO public.org_membership (corp_id, unit_id, user_id, role_scope_department_ids)
+            INSERT INTO org_membership (corp_id, unit_id, user_id, role_scope_department_ids)
             VALUES (%s, %s, %s, %s)
             ON CONFLICT (unit_id, user_id)
             DO UPDATE SET role_scope_department_ids = EXCLUDED.role_scope_department_ids,
@@ -230,7 +231,7 @@ def publish_snapshot(connection, snapshot, fingerprint, previous, mode, observed
 
         published = connection.execute(
             """
-            UPDATE public.org_sync_state
+            UPDATE org_sync_state
             SET revision = revision + 1, status = 'READY', error_code = NULL, cursor = %s,
                 last_success_at = %s, last_full_at = CASE WHEN %s THEN %s ELSE last_full_at END
             WHERE corp_id = %s AND %s > clock_timestamp() - make_interval(secs => %s)
@@ -255,7 +256,7 @@ def record_sync_failure(connection, corp_id: str, mode: str, trace_id: str, erro
     with connection.transaction():
         stale, last_success = connection.execute(
             """
-            UPDATE public.org_sync_state SET status = 'ERROR', error_code = %s WHERE corp_id = %s
+            UPDATE org_sync_state SET status = 'ERROR', error_code = %s WHERE corp_id = %s
             RETURNING last_success_at IS NULL
                 OR last_success_at <= clock_timestamp() - make_interval(secs => %s), last_success_at
             """,
@@ -281,7 +282,7 @@ def synchronize(
     trace_id = uuid4().hex
     started = time.monotonic()
     try:
-        with psycopg.connect(database_url, autocommit=True, connect_timeout=5) as connection:
+        with connect_database(database_url, autocommit=True, connect_timeout=5) as connection:
             locked = connection.execute(
                 "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (f"scai-market-kb:org-sync:{corp_id}",)
             ).fetchone()[0]
@@ -289,14 +290,14 @@ def synchronize(
                 LOGGER.info("org_sync_busy trace_id=%s corp_id=%r", trace_id, corp_id)
                 return None
             connection.execute(
-                "INSERT INTO public.org_sync_state (corp_id) VALUES (%s) ON CONFLICT (corp_id) DO NOTHING",
+                "INSERT INTO org_sync_state (corp_id) VALUES (%s) ON CONFLICT (corp_id) DO NOTHING",
                 (corp_id,),
             )
             checkpoint, full_due, observed_at = connection.execute(
                 """
                 SELECT cursor, last_full_at IS NULL OR last_full_at <= clock_timestamp() - interval '24 hours',
                        clock_timestamp()
-                FROM public.org_sync_state WHERE corp_id = %s
+                FROM org_sync_state WHERE corp_id = %s
                 """,
                 (corp_id,),
             ).fetchone()
@@ -350,7 +351,7 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     database_url = require_database_url()
-    with psycopg.connect(database_url, connect_timeout=5) as connection:
+    with connect_database(database_url, connect_timeout=5) as connection:
         verify_schema(connection, load_migrations())
     directory = DingTalkDirectory(DingTalkClient(config))
     try:

@@ -36,7 +36,7 @@ def load_version(connection: Connection, task: OutboxTask):
     version = UUID(task.payload["versionId"])
     row = connection.execute(
         """SELECT i.title, i.space_id, i.state, v.body_text
-           FROM public.kb_version v JOIN public.kb_item i ON i.id=v.item_id
+           FROM kb_version v JOIN kb_item i ON i.id=v.item_id
            WHERE v.id=%s AND i.id=%s""", (version, task.aggregate_id),
     ).fetchone()
     if row is None:
@@ -60,14 +60,14 @@ def index_title(connection: Connection, task: OutboxTask) -> None:
 
 def update_title_terms(connection: Connection, item: UUID, title: str) -> None:
     connection.execute(
-        """UPDATE public.kb_version SET search_title_terms=to_tsvector('simple',%(terms)s) WHERE item_id=%(item)s
+        """UPDATE kb_version SET search_title_terms=to_tsvector('simple',%(terms)s) WHERE item_id=%(item)s
            AND search_title_terms IS DISTINCT FROM to_tsvector('simple',%(terms)s)""",
         {"terms": " ".join(terms(title)), "item": item},
     )
 
 
 def lock_for_index(connection: Connection, item: UUID) -> bool:
-    row = connection.execute("SELECT state FROM public.kb_item WHERE id=%s FOR NO KEY UPDATE", (item,)).fetchone()
+    row = connection.execute("SELECT state FROM kb_item WHERE id=%s FOR NO KEY UPDATE", (item,)).fetchone()
     return row is not None and row[0] not in {"PURGING", "PURGED"}
 
 
@@ -134,7 +134,7 @@ def chunks(sections: Iterator[Section]) -> Iterator[tuple[str, str, int | None, 
 
 
 def sections_for_version(connection: Connection, version: UUID, body: str | None, storage: ObjectStore | None) -> Iterator[Section]:
-    transcript = connection.execute("""SELECT body_text, start_ms, end_ms FROM public.kb_transcript_segment
+    transcript = connection.execute("""SELECT body_text, start_ms, end_ms FROM kb_transcript_segment
                                       WHERE version_id=%s ORDER BY segment_no""", (version,)).fetchall()
     if transcript:
         for text, start, end in transcript:
@@ -162,9 +162,9 @@ def index_content(connection: Connection, task: OutboxTask, storage: ObjectStore
         raise PermanentTaskError("SEARCH_TEXT_INVALID_ENCODING") from None
     if not lock_for_index(connection, task.aggregate_id):
         return
-    connection.execute("DELETE FROM public.kb_search_chunk WHERE version_id=%s", (version,))
+    connection.execute("DELETE FROM kb_search_chunk WHERE version_id=%s", (version,))
     with connection.cursor() as cursor:
-        cursor.executemany("""INSERT INTO public.kb_search_chunk (version_id,ordinal,text,terms,page_no,start_ms,end_ms)
+        cursor.executemany("""INSERT INTO kb_search_chunk (version_id,ordinal,text,terms,page_no,start_ms,end_ms)
                               VALUES (%s,%s,%s,to_tsvector('simple',%s),%s,%s,%s)""",
                            [(version, index, *entry) for index, entry in enumerate(entries)])
     append_audit(connection, actor_kind="SYSTEM", action="SEARCH_CONTENT_INDEX", result="SUCCESS", space_id=space,

@@ -6,9 +6,9 @@ from pathlib import Path
 from time import sleep
 from uuid import UUID, uuid4
 
-import psycopg
 from psycopg import Connection
 
+from app.database import connect_database
 from app.audit import append_audit
 from app.config import require_database_url
 from app.ingest import FAILED_INCREMENTAL_CHECKPOINTS
@@ -21,15 +21,15 @@ LOGGER = logging.getLogger(__name__)
 ALERTS_QUERY = f"""
     WITH monitored AS (
         SELECT s.id, s.authorization_expires_at
-        FROM public.source_scope s JOIN public.source_connection c ON c.id=s.connection_id
-        JOIN public.kb_space p ON p.id=s.space_id
+        FROM source_scope s JOIN source_connection c ON c.id=s.connection_id
+        JOIN kb_space p ON p.id=s.space_id
         WHERE s.id=ANY(%s::uuid[]) AND s.state='ACTIVE' AND c.state='ACTIVE' AND p.active
     ), active AS (
         SELECT id FROM monitored WHERE authorization_expires_at IS NULL OR authorization_expires_at>statement_timestamp()
     ), failed_incremental AS (
         {FAILED_INCREMENTAL_CHECKPOINTS}
     ), tracked AS (
-        SELECT r.* FROM public.ingest_run r JOIN monitored s ON r.scope_id=s.id
+        SELECT r.* FROM ingest_run r JOIN monitored s ON r.scope_id=s.id
         WHERE r.state IN ('QUEUED','RUNNING','FAILED','NEEDS_ATTENTION')
     )
     SELECT id,id,'SOURCE_AUTHORIZATION_EXPIRED',NULL::text FROM monitored
@@ -38,10 +38,10 @@ ALERTS_QUERY = f"""
     SELECT r.scope_id,r.id,'INGEST_RUN_BACKLOG',r.trace_id FROM tracked r JOIN active s ON s.id=r.scope_id
     LEFT JOIN LATERAL (
         SELECT min(due) AS oldest_due FROM (
-            SELECT greatest(e.created_at,e.next_run_at) AS due FROM public.outbox_event e
+            SELECT greatest(e.created_at,e.next_run_at) AS due FROM outbox_event e
             WHERE e.event_type='INGEST_DISCOVER' AND e.aggregate_id=r.id AND e.state IN ('QUEUED','RUNNING')
             UNION ALL
-            SELECT greatest(e.created_at,e.next_run_at) FROM public.ingest_item a JOIN public.outbox_event e ON e.aggregate_id=a.id
+            SELECT greatest(e.created_at,e.next_run_at) FROM ingest_item a JOIN outbox_event e ON e.aggregate_id=a.id
             WHERE a.run_id=r.id AND e.event_type='INGEST_ARCHIVE' AND e.state IN ('QUEUED','RUNNING')
         ) work
     ) q ON true
@@ -53,13 +53,13 @@ ALERTS_QUERY = f"""
     SELECT scope_id,id,error_code,trace_id FROM tracked WHERE kind<>'INCREMENTAL' AND state='FAILED' AND error_code IS NOT NULL
     UNION ALL
     SELECT r.scope_id,a.id,coalesce(a.error_code,'INGEST_ARTIFACT_FAILED'),coalesce(u.trace_id,e.trace_id,r.trace_id)
-    FROM tracked r JOIN public.ingest_item a ON a.run_id=r.id
+    FROM tracked r JOIN ingest_item a ON a.run_id=r.id
     LEFT JOIN LATERAL (
-        SELECT trace_id FROM public.outbox_event WHERE event_type='INGEST_ARCHIVE' AND aggregate_id=a.id
+        SELECT trace_id FROM outbox_event WHERE event_type='INGEST_ARCHIVE' AND aggregate_id=a.id
         ORDER BY created_at DESC,id DESC LIMIT 1
     ) e ON a.acquisition_mode='API'
     LEFT JOIN LATERAL (
-        SELECT v.trace_id FROM public.upload_session x JOIN public.audit_event v ON v.resource_id=x.id
+        SELECT v.trace_id FROM upload_session x JOIN audit_event v ON v.resource_id=x.id
         WHERE x.import_item_id=a.id AND v.action='UPLOAD_VERIFY' AND v.result='FAILED' AND v.reason_code=a.error_code
         ORDER BY v.created_at DESC,v.id DESC LIMIT 1
     ) u ON a.acquisition_mode='AUTHORIZED_EXPORT' AND a.phase='UPLOAD_VERIFY'
@@ -86,7 +86,7 @@ def update_alerts(connection: Connection, scopes: list[UUID], backlog_seconds: i
         pending = []
         for scope, subject, code, trace in observed:
             row = connection.execute(
-                """INSERT INTO public.ingest_alert(scope_id,subject_id,code,trace_id)
+                """INSERT INTO ingest_alert(scope_id,subject_id,code,trace_id)
                    VALUES (%s,%s,%s,coalesce(%s,replace(gen_random_uuid()::text,'-','')))
                    ON CONFLICT (scope_id,subject_id,code) WHERE resolved_at IS NULL DO UPDATE
                    SET last_seen_at=clock_timestamp(),trace_id=coalesce(%s,ingest_alert.trace_id)
@@ -97,7 +97,7 @@ def update_alerts(connection: Connection, scopes: list[UUID], backlog_seconds: i
             if row[-1] is None:
                 pending.append(Alert(*row[:-1]))
         connection.execute(
-            """UPDATE public.ingest_alert SET resolved_at=clock_timestamp()
+            """UPDATE ingest_alert SET resolved_at=clock_timestamp()
                WHERE resolved_at IS NULL AND scope_id=ANY(%s::uuid[]) AND NOT (id=ANY(%s::uuid[]))""",
             (scopes, seen),
         )
@@ -110,7 +110,7 @@ def acknowledge(connection: Connection, alert_id: UUID, reference: str, trace: s
     with connection.transaction():
         row = connection.execute(
             """SELECT a.resolved_at,a.acknowledged_at,a.trace_id,s.space_id
-               FROM public.ingest_alert a JOIN public.source_scope s ON s.id=a.scope_id
+               FROM ingest_alert a JOIN source_scope s ON s.id=a.scope_id
                WHERE a.id=%s FOR UPDATE OF a""", (alert_id,),
         ).fetchone()
         if row is None:
@@ -120,7 +120,7 @@ def acknowledge(connection: Connection, alert_id: UUID, reference: str, trace: s
             return False
         if resolved is not None:
             raise ValueError("INGEST_ALERT_ALREADY_RESOLVED")
-        connection.execute("UPDATE public.ingest_alert SET acknowledged_at=clock_timestamp() WHERE id=%s", (alert_id,))
+        connection.execute("UPDATE ingest_alert SET acknowledged_at=clock_timestamp() WHERE id=%s", (alert_id,))
         append_audit(connection, actor_kind="SYSTEM", space_id=space, resource_id=alert_id,
                      action="INGEST_ALERT_ACKNOWLEDGE", result="SUCCESS", trace_id=trace,
                      details={"reference": reference, "sourceTraceId": source_trace})
@@ -158,7 +158,7 @@ def main() -> None:
             if not 10 <= args.interval_seconds <= 3600 or not args.interval_seconds <= args.backlog_seconds <= 604800:
                 raise ValueError("INGEST_MAINTENANCE_INTERVAL_INVALID")
             settings = load_manifest(args.manifest)
-        with psycopg.connect(require_database_url(), autocommit=True, connect_timeout=5) as connection:
+        with connect_database(require_database_url(), autocommit=True, connect_timeout=5) as connection:
             verify_schema(connection, load_migrations())
             if args.action == "ack":
                 trace = uuid4().hex

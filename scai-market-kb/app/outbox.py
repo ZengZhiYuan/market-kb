@@ -71,7 +71,7 @@ def enqueue(
 
     row = connection.execute(
         """
-        INSERT INTO public.outbox_event
+        INSERT INTO outbox_event
             (event_type, aggregate_id, dedupe_key, payload, trace_id, next_run_at)
         VALUES (%s, %s, %s, %s, %s, COALESCE(%s::timestamptz, clock_timestamp()))
         ON CONFLICT (dedupe_key) DO NOTHING
@@ -82,7 +82,7 @@ def enqueue(
     if row is None:
         row = connection.execute(
             """
-            SELECT id FROM public.outbox_event
+            SELECT id FROM outbox_event
             WHERE dedupe_key = %s AND event_type = %s AND aggregate_id = %s AND payload = %s
             """,
             (dedupe_key, event_type, aggregate_id, Jsonb(payload)),
@@ -140,7 +140,7 @@ def claim_next(
         candidate = connection.execute(
             """
             SELECT id, state, attempt_count, lease_until
-            FROM public.outbox_event
+            FROM outbox_event
             WHERE event_type = ANY(%s::text[])
               AND (
                   (state = 'QUEUED' AND next_run_at <= statement_timestamp()) OR
@@ -172,7 +172,7 @@ def claim_next(
 
         row = connection.execute(
             """
-            UPDATE public.outbox_event
+            UPDATE outbox_event
             SET state = %s,
                 attempt_count = attempt_count + %s,
                 lease_revision = lease_revision + 1,
@@ -213,12 +213,12 @@ def finish_task(
     # An UPDATE's predicate can be evaluated before it waits for a row lock.
     # Check the deadline in a separate statement while holding that lock.
     connection.execute(
-        "SELECT id FROM public.outbox_event WHERE id = %s AND lease_revision = %s FOR UPDATE",
+        "SELECT id FROM outbox_event WHERE id = %s AND lease_revision = %s FOR UPDATE",
         (task.id, task.lease_revision),
     )
     row = connection.execute(
         """
-        UPDATE public.outbox_event
+        UPDATE outbox_event
         SET state = %s,
             error_code = %s,
             lease_until = NULL,

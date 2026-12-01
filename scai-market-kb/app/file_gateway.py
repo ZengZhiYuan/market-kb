@@ -51,15 +51,15 @@ def byte_interval(header: str, size: int) -> tuple[int, int] | None:
 
 def original(connection, version: UUID) -> Blob | None:
     row = connection.execute(
-        """SELECT b.bucket,b.object_key,b.size_bytes,b.content_type,b.sha256 FROM public.kb_version v
-           JOIN public.kb_blob b ON b.id=v.blob_id WHERE v.id=%s""", (version,),
+        """SELECT b.bucket,b.object_key,b.size_bytes,b.content_type,b.sha256 FROM kb_version v
+           JOIN kb_blob b ON b.id=v.blob_id WHERE v.id=%s""", (version,),
     ).fetchone()
     return Blob(*row) if row else None
 
 
 def text_export(connection, version: UUID) -> tuple[bytes, str] | None:
     body, payload = connection.execute(
-        "SELECT body_text,source_payload::text FROM public.kb_version WHERE id=%s", (version,),
+        "SELECT body_text,source_payload::text FROM kb_version WHERE id=%s", (version,),
     ).fetchone()
     if body is not None:
         return body.encode(), "text/plain; charset=utf-8"
@@ -67,7 +67,7 @@ def text_export(connection, version: UUID) -> tuple[bytes, str] | None:
         return payload.encode(), "application/json"
     transcript, = connection.execute(
         """SELECT jsonb_agg(jsonb_build_object('startMs',start_ms,'endMs',end_ms,'text',body_text)
-           ORDER BY segment_no)::text FROM public.kb_transcript_segment WHERE version_id=%s""", (version,),
+           ORDER BY segment_no)::text FROM kb_transcript_segment WHERE version_id=%s""", (version,),
     ).fetchone()
     return (transcript.encode(), "application/json") if transcript is not None else None
 
@@ -146,7 +146,7 @@ def register_file_gateway(app: FastAPI, database_url: str, oauth: DingTalkClient
             export = None if blob else text_export(access.connection, version_id)
             if blob is None and export is None:
                 raise access.denied("FILE_CONTENT_MISSING")
-            title, = access.connection.execute("SELECT title FROM public.kb_item WHERE id=%s", (item_id,)).fetchone()
+            title, = access.connection.execute("SELECT title FROM kb_item WHERE id=%s", (item_id,)).fetchone()
         return file_response(request, trace, title, blob=blob, export=export, storage=storage)
 
     @router.get(base + "/preview")
@@ -164,16 +164,16 @@ def register_file_gateway(app: FastAPI, database_url: str, oauth: DingTalkClient
                 preview_id, state, code, mime = version_id, "READY", None, blob.mime
             elif blob.mime in CONVERSIONS:
                 mime = CONVERSIONS[blob.mime]
-                connection.execute("INSERT INTO public.kb_preview (version_id,format,part_no) VALUES (%s,%s,0) ON CONFLICT DO NOTHING",
+                connection.execute("INSERT INTO kb_preview (version_id,format,part_no) VALUES (%s,%s,0) ON CONFLICT DO NOTHING",
                                    (version_id, mime))
                 preview_id, state, code = connection.execute(
-                    "SELECT id,state,error_code FROM public.kb_preview WHERE version_id=%s AND format=%s AND part_no=0",
+                    "SELECT id,state,error_code FROM kb_preview WHERE version_id=%s AND format=%s AND part_no=0",
                     (version_id, mime),
                 ).fetchone()
                 if state == "PENDING":
                     event = enqueue(connection, event_type=PREVIEW_CONVERT, aggregate_id=preview_id,
                                     dedupe_key=f"preview:{preview_id}", trace_id=trace, payload={"versionId": str(version_id)})
-                    failure = connection.execute("SELECT error_code FROM public.outbox_event WHERE id=%s AND state='FAILED'", (event,)).fetchone()
+                    failure = connection.execute("SELECT error_code FROM outbox_event WHERE id=%s AND state='FAILED'", (event,)).fetchone()
                     if failure is not None:
                         state, code = "FAILED", failure[0]
             else:
@@ -197,8 +197,8 @@ def register_file_gateway(app: FastAPI, database_url: str, oauth: DingTalkClient
                     raise access.denied("PREVIEW_ASSET_NOT_FOUND")
             else:
                 row = connection.execute(
-                    """SELECT b.bucket,b.object_key,b.size_bytes,b.content_type,b.sha256 FROM public.kb_preview p
-                       JOIN public.kb_blob b ON b.id=p.blob_id WHERE p.id=%s AND p.version_id=%s AND p.state='READY'""",
+                    """SELECT b.bucket,b.object_key,b.size_bytes,b.content_type,b.sha256 FROM kb_preview p
+                       JOIN kb_blob b ON b.id=p.blob_id WHERE p.id=%s AND p.version_id=%s AND p.state='READY'""",
                     (preview_id, version_id),
                 ).fetchone()
                 blob = Blob(*row) if row else None

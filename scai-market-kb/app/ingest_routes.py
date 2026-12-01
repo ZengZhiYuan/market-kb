@@ -43,8 +43,8 @@ def authorize_run_read(connection, actor, corp, identity, trace):
     run = run_record(connection, identity)
     if run is None:
         raise source_missing(trace, "INGEST_RUN_NOT_FOUND")
-    space, = connection.execute("SELECT space_id FROM public.source_scope WHERE id=%s", (run.scope_id,)).fetchone()
-    query = "SELECT 1 FROM public.kb_system_admin WHERE user_id=%s"
+    space, = connection.execute("SELECT space_id FROM source_scope WHERE id=%s", (run.scope_id,)).fetchone()
+    query = "SELECT 1 FROM kb_system_admin WHERE user_id=%s"
     if corp is None:
         query += " AND revoked_at IS NULL"
     system = connection.execute(query, (actor,)).fetchone() is not None
@@ -72,15 +72,15 @@ def register_ingest(app: FastAPI, app_url: str, oauth: DingTalkClient | None) ->
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             actor = read_run_actor(connection, oauth, request, trace)
             system = actor.system_admin if oauth is None else connection.execute(
-                "SELECT 1 FROM public.kb_system_admin WHERE user_id=%s", (actor.user_id,),
+                "SELECT 1 FROM kb_system_admin WHERE user_id=%s", (actor.user_id,),
             ).fetchone() is not None
             spaces = [UUID(row["id"]) for row in list_accessible_spaces(connection, corp_id, actor.user_id) if row["role"] == "SPACE_ADMIN"]
             if not system and (not spaces or space is not None and space not in spaces):
                 raise AuthError(403, "ACTION_FORBIDDEN", "INGEST_ADMIN_REQUIRED", trace)
             rows = connection.execute(
                 """SELECT r.id,s.space_id,c.provider,r.kind,r.state,r.window_start,r.window_end,r.trace_id,r.error_code
-                   FROM public.ingest_run r JOIN public.source_scope s ON s.id=r.scope_id
-                   JOIN public.source_connection c ON c.id=s.connection_id
+                   FROM ingest_run r JOIN source_scope s ON s.id=r.scope_id
+                   JOIN source_connection c ON c.id=s.connection_id
                    WHERE (%s OR s.space_id=ANY(%s::uuid[])) AND (%s::uuid IS NULL OR s.space_id=%s)
                      AND (%s::uuid IS NULL OR r.id>%s) ORDER BY r.id LIMIT %s""",
                 (system, spaces, space, space, cursor, cursor, limit + 1),
@@ -150,9 +150,9 @@ def register_ingest(app: FastAPI, app_url: str, oauth: DingTalkClient | None) ->
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             actor = read_run_actor(connection, oauth, request, trace)
             run, space, system = authorize_run_read(connection, actor.user_id, corp_id, identity, trace)
-            row = connection.execute("SELECT started_at,finished_at,error_code FROM public.ingest_run WHERE id=%s", (identity,)).fetchone()
-            counts = dict(connection.execute("SELECT state,count(*) FROM public.ingest_item WHERE run_id=%s GROUP BY state", (identity,)).fetchall())
-            worker = connection.execute("""SELECT event_type,state,error_code,next_run_at FROM public.outbox_event
+            row = connection.execute("SELECT started_at,finished_at,error_code FROM ingest_run WHERE id=%s", (identity,)).fetchone()
+            counts = dict(connection.execute("SELECT state,count(*) FROM ingest_item WHERE run_id=%s GROUP BY state", (identity,)).fetchall())
+            worker = connection.execute("""SELECT event_type,state,error_code,next_run_at FROM outbox_event
                                            WHERE aggregate_id=%s AND event_type='INGEST_DISCOVER'
                                            ORDER BY created_at DESC,id DESC LIMIT 1""", (identity,)).fetchone()
             payload = {"runId": str(identity), "scopeId": str(run.scope_id), "spaceId": str(space), "kind": run.kind,
@@ -183,20 +183,20 @@ def register_ingest(app: FastAPI, app_url: str, oauth: DingTalkClient | None) ->
                 """SELECT s.parent_id,coalesce(c.state='ACTIVE' AND s.state='ACTIVE' AND p.active
                           AND (s.authorization_expires_at IS NULL OR s.authorization_expires_at>clock_timestamp())
                           AND c.revision=%s AND s.revision=%s,false)
-                   FROM public.source_scope s JOIN public.source_connection c ON c.id=s.connection_id
-                   JOIN public.kb_space p ON p.id=s.space_id WHERE s.id=%s""",
+                   FROM source_scope s JOIN source_connection c ON c.id=s.connection_id
+                   JOIN kb_space p ON p.id=s.space_id WHERE s.id=%s""",
                 (run.connection_revision, run.scope_revision, run.scope_id),
             ).fetchone()
             rows = connection.execute(
                 """SELECT a.id,a.artifact_kind,a.state,a.acquisition_mode,a.error_code,a.phase,a.attempt_count,a.next_retry_at,a.updated_at,
                           a.item_id,a.version_id,d.revision,e.state,e.error_code,e.next_run_at,coalesce(u.trace_id,e.trace_id),o.source_state,
                           jsonb_typeof(a.source_locator->'export'->'file')='object'
-                   FROM public.ingest_item a LEFT JOIN public.kb_item d ON d.id=a.item_id
-                   LEFT JOIN public.source_object o ON o.id=a.source_object_id
-                   LEFT JOIN LATERAL (SELECT state,error_code,next_run_at,trace_id FROM public.outbox_event e
+                   FROM ingest_item a LEFT JOIN kb_item d ON d.id=a.item_id
+                   LEFT JOIN source_object o ON o.id=a.source_object_id
+                   LEFT JOIN LATERAL (SELECT state,error_code,next_run_at,trace_id FROM outbox_event e
                                       WHERE e.aggregate_id=a.id AND e.event_type='INGEST_ARCHIVE' ORDER BY created_at DESC,id DESC LIMIT 1) e ON true
                    LEFT JOIN LATERAL (
-                       SELECT v.trace_id FROM public.upload_session x JOIN public.audit_event v ON v.resource_id=x.id
+                       SELECT v.trace_id FROM upload_session x JOIN audit_event v ON v.resource_id=x.id
                        WHERE x.import_item_id=a.id AND v.action='UPLOAD_VERIFY'
                          AND ((a.state='STORED' AND v.result='SUCCESS' AND v.version_id=a.version_id)
                            OR (v.result='FAILED' AND v.reason_code=a.error_code))

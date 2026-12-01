@@ -104,7 +104,7 @@ def excerpt_tool(access: ItemAccess, arguments: ExcerptInput, config: WorkBuddyC
     if ordinal is None:
         page, timestamp = (locator.page, locator.start_ms) if locator else (None, None)
         row = access.connection.execute(
-            """SELECT ordinal FROM public.kb_search_chunk WHERE version_id=%s
+            """SELECT ordinal FROM kb_search_chunk WHERE version_id=%s
                AND (%s::integer IS NULL OR page_no=%s) AND (%s::bigint IS NULL OR (start_ms<=%s AND end_ms>=%s))
                ORDER BY ordinal LIMIT 1""", (decision.version_id, page, page, timestamp, timestamp, timestamp),
         ).fetchone()

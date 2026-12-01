@@ -82,7 +82,7 @@ def cursor_position(
         raise invalid_request("CATALOG_CURSOR_INVALID", access.trace_id)
     anchor = UUID(hex=match[1])
     position = access.connection.execute(
-        "SELECT name_key, id FROM public.kb_item WHERE id = %s AND space_id = %s AND parent_id IS NOT DISTINCT FROM %s",
+        "SELECT name_key, id FROM kb_item WHERE id = %s AND space_id = %s AND parent_id IS NOT DISTINCT FROM %s",
         (anchor, space_id, parent_id),
     ).fetchone()
     if position is None:
@@ -108,10 +108,10 @@ def item_metadata(access: ItemAccess, decisions: list[ItemRead]) -> list[dict]:
         return []
     metadata = {key: (title, platform) for key, title, platform in access.connection.execute(
         """
-        SELECT i.id, i.title, c.provider FROM public.kb_item i
-        LEFT JOIN public.source_object s ON s.id = coalesce(i.source_object_id, i.message_source_object_id)
-        LEFT JOIN public.kb_meeting m ON m.id = i.meeting_id
-        LEFT JOIN public.source_connection c ON c.id = coalesce(s.connection_id, m.connection_id)
+        SELECT i.id, i.title, c.provider FROM kb_item i
+        LEFT JOIN source_object s ON s.id = coalesce(i.source_object_id, i.message_source_object_id)
+        LEFT JOIN kb_meeting m ON m.id = i.meeting_id
+        LEFT JOIN source_connection c ON c.id = coalesce(s.connection_id, m.connection_id)
         WHERE i.id = ANY(%s)
         """,
         ([decision.item_id for decision in decisions],),
@@ -159,7 +159,7 @@ def version_metadata(access: ItemAccess, decisions: tuple[ItemRead, ...]) -> lis
                CASE WHEN b.id IS NOT NULL THEN b.size_bytes
                     WHEN v.body_text IS NOT NULL THEN octet_length(convert_to(v.body_text, 'UTF8'))
                     WHEN v.source_payload IS NOT NULL THEN octet_length(convert_to(v.source_payload::text, 'UTF8')) END
-        FROM public.kb_version v LEFT JOIN public.kb_blob b ON b.id = v.blob_id
+        FROM kb_version v LEFT JOIN kb_blob b ON b.id = v.blob_id
         WHERE v.id = ANY(%s)
         """,
         ([decision.version_id for decision in decisions],),
@@ -203,7 +203,7 @@ def list_directory(
     with access.connection.cursor(name="catalog_candidates") as candidates:
         candidates.itersize = 128
         candidates.execute(
-            f"SELECT name_key, id FROM public.kb_item WHERE {' AND '.join(filters)} ORDER BY name_key, id",
+            f"SELECT name_key, id FROM kb_item WHERE {' AND '.join(filters)} ORDER BY name_key, id",
             parameters,
         )
         for name_key, item_id in candidates:
@@ -233,14 +233,14 @@ def require_folder_creation(access: ItemAccess, space_id: UUID, parent_id: UUID 
 
 def lock_folder_destination(access: ItemAccess, space_id: UUID, parent_id: UUID | None) -> None:
     space = access.connection.execute(
-        "SELECT id FROM public.kb_space WHERE id = %s AND active FOR NO KEY UPDATE", (space_id,),
+        "SELECT id FROM kb_space WHERE id = %s AND active FOR NO KEY UPDATE", (space_id,),
     ).fetchone()
     if space is None:
         raise access.denied("CATALOG_SPACE_NOT_FOUND")
     if parent_id is not None:
         parent = access.connection.execute(
             """
-            SELECT id FROM public.kb_item WHERE id = %s AND space_id = %s AND kind = 'FOLDER' FOR NO KEY UPDATE
+            SELECT id FROM kb_item WHERE id = %s AND space_id = %s AND kind = 'FOLDER' FOR NO KEY UPDATE
             """,
             (parent_id, space_id),
         ).fetchone()
@@ -253,7 +253,7 @@ def store_folder(
 ) -> tuple[UUID, dict[str, object]]:
     row = access.connection.execute(
         """
-        INSERT INTO public.kb_item (space_id, parent_id, title, name_key, kind, state, allow_manual_write, created_by)
+        INSERT INTO kb_item (space_id, parent_id, title, name_key, kind, state, allow_manual_write, created_by)
         VALUES (%s, %s, %s, %s, 'FOLDER', 'ACTIVE', true, %s)
         ON CONFLICT (space_id, parent_id, name_key) WHERE kind = 'FOLDER' AND state IN ('PENDING', 'ACTIVE') DO NOTHING
         RETURNING id, revision
@@ -269,7 +269,7 @@ def store_folder(
 def replay_folder(access: ItemAccess, space_id: UUID, original_trace: str) -> dict:
     row = access.connection.execute(
         """
-        SELECT resource_id, details -> 'response' FROM public.audit_event WHERE trace_id = %s
+        SELECT resource_id, details -> 'response' FROM audit_event WHERE trace_id = %s
         AND actor_user_id = %s AND space_id = %s AND action = 'FOLDER_CREATE' AND result = 'SUCCESS'
         """,
         (original_trace, access.user_id, space_id),

@@ -2,6 +2,8 @@ x-runtime: &runtime
   image: ${KB_IMAGE:?Set an approved knowledge-base image}
   init: true
   read_only: true
+  environment:
+    KB_DATABASE_SCHEMA: ${KB_DATABASE_SCHEMA:-public}
   tmpfs:
     - /tmp:rw,nosuid,nodev,noexec,mode=1777
   cap_drop:

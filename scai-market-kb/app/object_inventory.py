@@ -6,6 +6,7 @@ from uuid import uuid4
 import psycopg
 from psycopg import Connection
 
+from app.database import connect_database
 from app.config import require_database_url
 from app.migrate import load_migrations, verify_schema
 from app.object_storage import OSSStorage, StorageError
@@ -27,7 +28,7 @@ def scan_final_objects(connection: Connection, storage: OSSStorage, trace: str, 
         with connection.transaction():
             connection.execute("SET TRANSACTION READ ONLY")
             in_catalog = {key for (key,) in connection.execute(
-                "SELECT object_key FROM public.kb_blob WHERE bucket=%s AND object_key=ANY(%s)", (storage.bucket, old),
+                "SELECT object_key FROM kb_blob WHERE bucket=%s AND object_key=ANY(%s)", (storage.bucket, old),
             )} if old else set()
         scanned += len(objects)
         registered += len(in_catalog)
@@ -54,7 +55,7 @@ def main() -> None:
         storage = OSSStorage.from_env()
         if storage is None:
             raise StorageError("OBJECT_INVENTORY_OSS_NOT_CONFIGURED")
-        with psycopg.connect(require_database_url(), autocommit=True, connect_timeout=5) as connection:
+        with connect_database(require_database_url(), autocommit=True, connect_timeout=5) as connection:
             verify_schema(connection, load_migrations())
             now, = connection.execute("SELECT clock_timestamp()").fetchone()
             scanned, registered, missing, recent = scan_final_objects(

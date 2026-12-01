@@ -86,7 +86,7 @@ def validate_evidence(reference: str | None, trace_id: str) -> None:
 def replay_response(connection: Connection, slot: RequestSlot, stored_trace: str, trace_id: str) -> dict[str, object]:
     row = connection.execute(
         """
-        SELECT details -> 'response' FROM public.audit_event
+        SELECT details -> 'response' FROM audit_event
         WHERE trace_id = %s AND actor_user_id = %s AND action = %s AND result = 'SUCCESS'
         """,
         (stored_trace, slot[0], slot[1]),
@@ -127,11 +127,11 @@ def validated_grant_rows(
         if grant.subject_type == "USER":
             if access.corp_id is None:
                 result = access.connection.execute(
-                    "SELECT id FROM public.kb_user WHERE id=%s AND status='ACTIVE'", (grant.subject_id,),
+                    "SELECT id FROM kb_user WHERE id=%s AND status='ACTIVE'", (grant.subject_id,),
                 ).fetchone()
             else:
                 result = access.connection.execute(
-                    "SELECT id FROM public.org_user WHERE id = %s AND corp_id = %s AND status = 'ACTIVE'",
+                    "SELECT id FROM org_user WHERE id = %s AND corp_id = %s AND status = 'ACTIVE'",
                     (grant.subject_id, access.corp_id),
                 ).fetchone()
             user_id, unit_id = grant.subject_id, None
@@ -139,7 +139,7 @@ def validated_grant_rows(
             if access.corp_id is None:
                 raise invalid_request("ITEM_POLICY_LOCAL_USER_REQUIRED", trace_id)
             result = access.connection.execute(
-                "SELECT id FROM public.org_unit WHERE id = %s AND corp_id = %s AND kind = %s AND active",
+                "SELECT id FROM org_unit WHERE id = %s AND corp_id = %s AND kind = %s AND active",
                 (grant.subject_id, access.corp_id, grant.subject_type),
             ).fetchone()
             user_id, unit_id = None, grant.subject_id
@@ -160,7 +160,7 @@ def narrows_local_publication(access: ItemAccess, item: Item, policy: PolicyUpda
     if policy.authorization_ref != item.evidence_ref:
         return False
     existing = access.connection.execute(
-        "SELECT user_id,action,version_id FROM public.kb_item_grant WHERE item_id=%s AND user_id IS NOT NULL",
+        "SELECT user_id,action,version_id FROM kb_item_grant WHERE item_id=%s AND user_id IS NOT NULL",
         (item.id,),
     ).fetchall()
     return {(grant.subject_id, grant.action, grant.version_id) for grant in policy.grants} <= set(existing)
@@ -196,18 +196,18 @@ def set_item_policy(access: ItemAccess, item: Item, policy: PolicyUpdate, trace_
             raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_POLICY_CONTENT_AUTHORIZATION_REQUIRED", trace_id) from None
 
     connection = access.connection
-    connection.execute("DELETE FROM public.kb_item_grant WHERE item_id = %s", (item.id,))
+    connection.execute("DELETE FROM kb_item_grant WHERE item_id = %s", (item.id,))
     if rows:
         with connection.cursor() as cursor:
             cursor.executemany(
                 """
-                INSERT INTO public.kb_item_grant (item_id, user_id, unit_id, include_descendants, action, version_id)
+                INSERT INTO kb_item_grant (item_id, user_id, unit_id, include_descendants, action, version_id)
                 VALUES (%s, %s, %s, %s, %s, %s)
                 """, rows,
             )
     return connection.execute(
         """
-        UPDATE public.kb_item SET access_mode = %s, policy_evidence_ref = %s, agent_allowed = %s,
+        UPDATE kb_item SET access_mode = %s, policy_evidence_ref = %s, agent_allowed = %s,
                                   policy_checked_at = NULL, policy_valid_until = NULL,
                                   revision = revision + 1, updated_at = clock_timestamp()
         WHERE id = %s RETURNING revision
@@ -225,7 +225,7 @@ def update_identity(
     validate_evidence(update.verification_ref, trace_id)
     existing = connection.execute(
         """
-        SELECT id, user_id, state FROM public.source_user_link
+        SELECT id, user_id, state FROM source_user_link
         WHERE connection_id = %s AND external_user_key = %s FOR UPDATE
         """,
         (connection_id, update.external_key),
@@ -239,12 +239,12 @@ def update_identity(
         link_id, user_id, _ = existing
         if update.user_id is not None and update.user_id != user_id:
             raise invalid_request("SOURCE_LINK_SUBJECT_MISMATCH", trace_id)
-        connection.execute("UPDATE public.source_user_link SET state = 'REVOKED' WHERE id = %s", (link_id,))
+        connection.execute("UPDATE source_user_link SET state = 'REVOKED' WHERE id = %s", (link_id,))
     else:
         if connection_state != "ACTIVE" or update.user_id is None or update.verification_ref is None:
             raise AuthError(422, "SOURCE_AUTHORIZATION_REQUIRED", "SOURCE_LINK_VERIFICATION_REQUIRED", trace_id)
         target = connection.execute(
-            "SELECT id FROM public.org_user WHERE id = %s AND corp_id = %s AND status = 'ACTIVE'",
+            "SELECT id FROM org_user WHERE id = %s AND corp_id = %s AND status = 'ACTIVE'",
             (update.user_id, corp_id),
         ).fetchone()
         if target is None:
@@ -252,11 +252,11 @@ def update_identity(
         if existing is not None and existing[2] == "VERIFIED" and existing[1] != update.user_id:
             raise AuthError(409, "SOURCE_LINK_CONFLICT", "SOURCE_LINK_REVOKE_REQUIRED", trace_id)
         if existing is not None and existing[2] == "REVOKED":
-            connection.execute("DELETE FROM public.kb_item_grant WHERE source_user_link_id = %s", (existing[0],))
+            connection.execute("DELETE FROM kb_item_grant WHERE source_user_link_id = %s", (existing[0],))
         user_id = update.user_id
         (link_id,) = connection.execute(
             """
-            INSERT INTO public.source_user_link
+            INSERT INTO source_user_link
                 (connection_id, external_user_key, user_id, state, verification_ref, verified_by, verified_at)
             VALUES (%s, %s, %s, 'VERIFIED', %s, %s, clock_timestamp())
             ON CONFLICT (connection_id, external_user_key) DO UPDATE SET
@@ -300,10 +300,10 @@ def register_policy_routes(app: FastAPI, database_url: str, oauth: DingTalkClien
             initial = ItemAccess(connection, corp_id, actor.user_id, trace_id).item_for_management(item_id)
             # Serialize writes to policy and catalogue state for this space and item.
             space = connection.execute(
-                "SELECT id FROM public.kb_space WHERE id = %s AND active FOR NO KEY UPDATE", (initial.space_id,),
+                "SELECT id FROM kb_space WHERE id = %s AND active FOR NO KEY UPDATE", (initial.space_id,),
             ).fetchone()
             target = connection.execute(
-                "SELECT id FROM public.kb_item WHERE id = %s AND space_id = %s FOR NO KEY UPDATE",
+                "SELECT id FROM kb_item WHERE id = %s AND space_id = %s FOR NO KEY UPDATE",
                 (item_id, initial.space_id),
             ).fetchone()
             if space is None or target is None:
@@ -347,12 +347,12 @@ def register_policy_routes(app: FastAPI, database_url: str, oauth: DingTalkClien
         ):
             actor = lock_web_actor(connection, config, request, trace_id)
             manager = connection.execute(
-                "SELECT user_id FROM public.kb_system_admin WHERE user_id = %s FOR SHARE", (actor.user_id,),
+                "SELECT user_id FROM kb_system_admin WHERE user_id = %s FOR SHARE", (actor.user_id,),
             ).fetchone()
             if manager is None:
                 raise AuthError(403, "ACTION_FORBIDDEN", "SYSTEM_ADMIN_REQUIRED", trace_id)
             row = connection.execute(
-                "SELECT state FROM public.source_connection WHERE id = %s FOR NO KEY UPDATE", (connection_id,),
+                "SELECT state FROM source_connection WHERE id = %s FOR NO KEY UPDATE", (connection_id,),
             ).fetchone()
             if row is None:
                 raise AuthError(404, "RESOURCE_NOT_FOUND", "SOURCE_CONNECTION_NOT_FOUND", trace_id)

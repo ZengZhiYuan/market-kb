@@ -9,7 +9,9 @@ from app.catalog import register_catalog
 from app.catalog_mutations import register_catalog_mutations
 from app.config import require_database_url
 from app.dingtalk import DingTalkClient
-from app.dingtalk_login import configured_scan_client, register_dingtalk_login, scan_admin_ready
+from app.dingtalk.employee.auth import register_employee_auth
+from app.dingtalk.employee.routes import register_employee_content
+from app.dingtalk.login import configured_scan_client, register_dingtalk_login, scan_admin_ready
 from app.file_gateway import register_file_gateway
 from app.ingest_routes import register_ingest
 from app.item_lifecycle import register_item_lifecycle
@@ -53,6 +55,8 @@ def create_app(
     if dingtalk is None:
         register_local_auth(app, database_url)
         register_local_accounts(app, database_url)
+        register_employee_auth(app, database_url)
+        register_employee_content(app, database_url)
         scan_client = dingtalk_login if dingtalk_login is not None else configured_scan_client()
         register_dingtalk_login(app, database_url, scan_client)
         register_local_source_links(app, database_url)

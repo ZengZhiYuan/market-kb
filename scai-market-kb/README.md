@@ -47,6 +47,19 @@ uv run --locked --env-file .env python -m app.local_accounts --login-name operat
 | [知识库工作台](http://127.0.0.1:8000/kb/workspace) | 浏览空间、管理资料和搜索 |
 | [采集工作台](http://127.0.0.1:8000/kb/workspace?view=jobs) | 查看来源任务，按权限配置采集、授权导入或重试 |
 
+### 钉钉员工工作台
+
+在本地 `.env` 设置 `DWS_EXECUTABLE` 为已安装的 DWS 可执行文件绝对路径，将 `DWS_EMPLOYEE_STATE_DIR` 指向运行账号私有、可写、重启后保留的目录。Web 和来源 worker 需要使用同一系统账号、相同绝对路径和凭据存储。Windows 上凭据受当前用户 DPAPI 保护。容器试点需要在获准镜像中提供对应平台的 DWS，并在 Web 和来源服务的环境文件中指定其路径。
+
+1. 员工登录知识库后进入[钉钉工作台](http://127.0.0.1:8000/kb/dingtalk)。未绑定的密码账号在「我的授权」阅读代办说明，点「绑定并授权钉钉」和「前往钉钉确认」，使用本人的企业钉钉账号确认一次。核验成功后，系统同时保存身份绑定和工作台授权。已有绑定的员工使用原绑定账号确认即可。
+2. 员工在「群聊」「单聊」「会议听记」中查看本人可访问的内容。管理员从看板选择一名已授权员工后代办。直接浏览和下载原件可独立使用。
+3. 勾选要保存的消息、附件、AI 纪要或逐字稿，核对操作人、授权员工和目标空间。默认保存到所属员工的个人空间，保存到共享空间需要写权限，归档后的共享资料沿用来源审核。
+4. 在项目目录另开终端运行下列 worker 消费归档请求。本地保存二进制附件另需配置私有 OSS；任务状态可在工作台查看。停止 worker 使用 Ctrl+C。已有试点来源 worker 已注册此处理器。
+
+```powershell
+uv run --locked --env-file .env python -m app.worker --lease-seconds 1200 --handler DWS_EMPLOYEE_ARCHIVE=app.dingtalk.employee.archive:handle_selection
+```
+
 ## 部署与后台任务
 
 | 文件 | 用途 |
@@ -63,6 +76,8 @@ uv run --locked --env-file .env python -m app.local_accounts --login-name operat
 ## 目录结构
 
 - [`app/`](./app/) 包含 FastAPI 服务、Web 工作台、权限与采集适配。
+- [`app/dingtalk/`](./app/dingtalk/) 集中维护钉钉客户端和扫码登录。[`capture/`](./app/dingtalk/capture/) 负责企业来源采集，[`employee/`](./app/dingtalk/employee/) 负责员工授权、管理员代办、聊天、听记与归档。
+- [`app/web/dingtalk/`](./app/web/dingtalk/) 保存钉钉员工工作台的页面、脚本和样式。
 - [`db/migrations/`](./db/migrations/) 保存 PostgreSQL 迁移，由 `python -m app.migrate` 顺序执行。
 - [`deploy/`](./deploy/) 保存试点部署和来源运维配置。
 - [`integrations/`](./integrations/) 保存 WorkBuddy 与 Codex 的接入模板。

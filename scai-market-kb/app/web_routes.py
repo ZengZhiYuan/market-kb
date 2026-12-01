@@ -14,6 +14,10 @@ WEB_ASSETS = {
     "kb.js": "text/javascript",
     "kb-ui.js": "text/javascript",
     "kb-ingest.js": "text/javascript",
+    "dingtalk/workspace.js": "text/javascript",
+    "dingtalk/document-share.js": "text/javascript",
+    "dingtalk/range-filter.js": "text/javascript",
+    "dingtalk/workspace.css": "text/css",
     "identity.js": "text/javascript",
     "identity.css": "text/css",
     "kb-icons.svg": "image/svg+xml",
@@ -22,15 +26,28 @@ WEB_ASSETS = {
     "vendor/js-sha256-1.0.0/core.mjs": "text/javascript",
     "vendor/js-sha256-1.0.0/shared.mjs": "text/javascript",
 }
-WEB_HEADERS = {
-    **PRIVATE_HEADERS,
-    "Content-Security-Policy": (
-        "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; connect-src 'self' https:; "
-        "font-src 'self'; img-src 'self'; media-src 'self'; frame-src 'self'; "
-        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-    ),
-    "X-Content-Type-Options": "nosniff",
+# 已打开的旧版工作台仍可能请求原资源地址。
+WEB_ASSET_ALIASES = {
+    "dws-workspace.js": "dingtalk/workspace.js",
+    "dws-workspace.css": "dingtalk/workspace.css",
 }
+
+
+def _web_headers(image_sources: str) -> dict[str, str]:
+    return {
+        **PRIVATE_HEADERS,
+        "Content-Security-Policy": (
+            "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; connect-src 'self' https:; "
+            f"font-src 'self'; img-src {image_sources}; media-src 'self'; frame-src 'self'; "
+            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        ),
+        "X-Content-Type-Options": "nosniff",
+    }
+
+
+WEB_HEADERS = _web_headers("'self'")
+# 工作台将已通过员工权限校验的图片原件转为浏览器本地预览地址。
+DINGTALK_WEB_HEADERS = _web_headers("'self' blob:")
 
 
 def register_web(app: FastAPI, *, local_identity: bool = False) -> None:
@@ -58,6 +75,11 @@ def register_web(app: FastAPI, *, local_identity: bool = False) -> None:
         return FileResponse(WEB_DIRECTORY / page, media_type="text/html", headers=WEB_HEADERS)
 
     if local_identity:
+        @app.get(f"{KB_WEB_PATH}/dingtalk")
+        def employee_dingtalk_workspace() -> FileResponse:
+            # 页面资源可先加载，员工和代办操作的实际权限由各业务接口逐次校验。
+            return FileResponse(WEB_DIRECTORY / "dingtalk/workspace.html", media_type="text/html", headers=DINGTALK_WEB_HEADERS)
+
         @app.get(f"{KB_WEB_PATH}/workspace")
         def workspace() -> FileResponse:
             return FileResponse(WEB_DIRECTORY / "index.html", media_type="text/html", headers=WEB_HEADERS)
@@ -68,6 +90,7 @@ def register_web(app: FastAPI, *, local_identity: bool = False) -> None:
 
     @app.get(f"{KB_WEB_PATH}/assets/{{asset:path}}")
     def static_asset(asset: str) -> FileResponse:
+        asset = WEB_ASSET_ALIASES.get(asset, asset)
         media_type = WEB_ASSETS.get(asset)
         if media_type is None:
             raise HTTPException(status_code=404)

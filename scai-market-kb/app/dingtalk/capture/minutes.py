@@ -5,7 +5,8 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from app.dws_capture import MAX_JSON, DwsRunner, after_scope, checkpoint_for, digest, field, file_metadata, file_path, read_file_chunks, read_json, source_time
+from app.dingtalk.capture.runtime import MAX_JSON, DwsRunner, after_scope, checkpoint_for
+from app.dingtalk.payload import digest, field, file_metadata, file_path, read_file_chunks, read_json, source_time
 from app.outbox import PermanentTaskError
 from app.source_contract import Artifact, CapturePage, CaptureScope, MeetingInfo, TimedSegment, linked_meeting
 

@@ -146,6 +146,9 @@ def load_handlers(specifications: list[str]) -> dict[str, TaskHandler]:
             raise ValueError("Use --handler EVENT_TYPE=module:function")
         if event_type in handlers:
             raise ValueError(f"Duplicate outbox handler for {event_type!r}")
+        # 已安装的员工归档服务可能仍使用旧工作台文档中的启动命令。
+        if event_type == "DWS_EMPLOYEE_ARCHIVE" and path == "app.dws_employee_archive:handle_selection":
+            module = "app.dingtalk.employee.archive"
         handler = getattr(import_module(module), name)
         if not callable(handler):
             raise ValueError(f"Outbox handler for {event_type!r} must be callable")

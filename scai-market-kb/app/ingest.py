@@ -98,6 +98,9 @@ def lock_scope_for_run(connection: Connection, identity: UUID, trace: str) -> Ca
 
 def begin_run(connection: Connection, scope: CaptureScope, spec: RunRequest, user: UUID | None, trace: str,
               *, allow_checkpoint_replay: bool = True) -> UUID:
+    if scope.credential_ref.startswith("employee:"):
+        raise AuthError(403, "ACTION_FORBIDDEN", "DWS_EMPLOYEE_SELECTION_REQUIRED", trace,
+                        public_message="员工授权仅可在钉钉工作台按选中内容归档。")
     validate_window(scope, spec, trace)
     reconcile_scope(connection, scope.id)
     if connection.execute("SELECT 1 FROM public.ingest_run WHERE scope_id=%s AND state IN ('QUEUED','RUNNING') LIMIT 1", (scope.id,)).fetchone():

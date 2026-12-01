@@ -54,14 +54,14 @@ def scan_admin_ready(connection: Connection, corp: str) -> bool:
         """SELECT EXISTS (SELECT FROM public.kb_system_admin a JOIN public.kb_user u ON u.id=a.user_id
            JOIN public.kb_login_identity i ON i.user_id=u.id AND i.provider='DINGTALK'
            WHERE a.revoked_at IS NULL AND u.status='ACTIVE' AND u.login_method='DINGTALK'
-             AND i.corp_id=%s AND i.revoked_at IS NULL)""", (corp,),
+             AND i.corp_id=%s AND i.revoked_at IS NULL AND i.scan_login_enabled)""", (corp,),
     ).fetchone()[0]
 
 
 def binding(connection: Connection, user: UUID, corp: str) -> dict | None:
     row = connection.execute(
         """SELECT external_user_id,verified_at FROM public.kb_login_identity
-           WHERE user_id=%s AND provider='DINGTALK' AND corp_id=%s AND revoked_at IS NULL""", (user, corp),
+           WHERE user_id=%s AND provider='DINGTALK' AND corp_id=%s AND revoked_at IS NULL AND scan_login_enabled""", (user, corp),
     ).fetchone()
     return {"externalUserId": row[0], "verifiedAt": row[1].isoformat()} if row else None
 
@@ -89,10 +89,18 @@ def change_binding(connection: Connection, user: UUID, issuer: UUID, corp: str, 
         )
     if external is not None:
         try:
-            connection.execute(
-                """INSERT INTO public.kb_login_identity (user_id,provider,corp_id,external_user_id,verified_by)
-                   VALUES (%s,'DINGTALK',%s,%s,%s)""", (user, corp, external, issuer),
-            )
+            # 管理员显式开通扫码登录时，可以复用同一员工的 DWS 身份，保留已经生效的资料授权。
+            linked = connection.execute(
+                """INSERT INTO public.kb_login_identity AS i (user_id,provider,corp_id,external_user_id,verified_by)
+                   VALUES (%s,'DINGTALK',%s,%s,%s)
+                   ON CONFLICT (user_id,provider,corp_id) WHERE revoked_at IS NULL DO UPDATE
+                   SET scan_login_enabled=true,verified_by=excluded.verified_by,verified_at=clock_timestamp()
+                   WHERE NOT i.scan_login_enabled AND i.external_user_id=excluded.external_user_id
+                   RETURNING id""", (user, corp, external, issuer),
+            ).fetchone()
+            if linked is None:
+                raise account_conflict(trace, "DINGTALK_LOGIN_IDENTITY_MISMATCH",
+                                       "该员工已绑定其他钉钉身份，请在钉钉工作台核对后再开通扫码登录。")
         except UniqueViolation as error:
             if error.diag.constraint_name != "kb_login_identity_external_active":
                 raise
@@ -106,7 +114,8 @@ def change_binding(connection: Connection, user: UUID, issuer: UUID, corp: str, 
 
 def complete_scan(connection: Connection, request: Request, identity: DingTalkIdentity, trace: str) -> str:
     # Match the same user lock order as employee binding, disable and Agent token issuance.
-    predicate = "provider='DINGTALK' AND corp_id=%s AND external_user_id=%s AND revoked_at IS NULL"
+    # 员工同意读取钉钉资料只产生 DWS 授权，只有已开通登录的身份才能换取知识库会话。
+    predicate = "provider='DINGTALK' AND corp_id=%s AND external_user_id=%s AND revoked_at IS NULL AND scan_login_enabled"
     key = (identity.corp_id, identity.employee_id)
     match = connection.execute(f"SELECT user_id FROM public.kb_login_identity WHERE {predicate}", key).fetchone()
     denied = AuthError(403, "ACTION_FORBIDDEN", "DINGTALK_LOGIN_ACCOUNT_NOT_ENABLED", trace,

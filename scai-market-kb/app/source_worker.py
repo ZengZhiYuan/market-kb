@@ -3,9 +3,10 @@ from pathlib import Path
 
 from psycopg import Connection
 
-from app.dws_capture import DwsChat, DwsRunner
-from app.dws_drive import DwsDrive
-from app.dws_minutes import DwsMinutes
+from app.dingtalk.capture.chat import DwsChat
+from app.dingtalk.capture.drive import DwsDrive
+from app.dingtalk.capture.minutes import DwsMinutes
+from app.dingtalk.capture.runtime import DwsRunner
 from app.feishu_capture import FeishuAPI, FeishuChat
 from app.feishu_drive import FeishuDrive
 from app.feishu_minutes import FeishuMinutes

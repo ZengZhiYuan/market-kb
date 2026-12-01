@@ -151,7 +151,7 @@ def create_connection(connection: Connection, _: UUID | None, spec: ConnectionCr
         raise source_invalid(trace, "SOURCE_TENANT_INVALID")
     record = connection.execute(
         """INSERT INTO public.source_connection (provider,provider_tenant_key,credential_ref,state) VALUES (%s,%s,%s,%s)
-           ON CONFLICT (provider,provider_tenant_key) DO NOTHING RETURNING id,revision""",
+           ON CONFLICT DO NOTHING RETURNING id,revision""",
         (spec.provider, spec.tenant, spec.credential_ref, spec.state),
     ).fetchone()
     if record is None:
@@ -167,7 +167,7 @@ def check_config_revision(current: int, expected: int | None, trace: str) -> Non
 
 
 def update_connection(connection: Connection, identity: UUID, spec: ConnectionChange, trace: str, *, expected: int | None = None):
-    record = connection.execute("SELECT provider,state,credential_ref,revision FROM public.source_connection WHERE id=%s FOR NO KEY UPDATE",
+    record = connection.execute("SELECT provider,state,credential_ref,revision FROM public.source_connection WHERE id=%s AND credential_ref NOT LIKE 'employee:%%' FOR NO KEY UPDATE",
                                 (identity,)).fetchone()
     if record is None:
         raise source_missing(trace, "SOURCE_CONNECTION_NOT_FOUND")
@@ -193,7 +193,7 @@ def update_connection(connection: Connection, identity: UUID, spec: ConnectionCh
 
 def create_scope(connection: Connection, identity: UUID, spec: ScopeCreate, trace: str):
     validate_scope(spec, trace)
-    record = connection.execute("SELECT provider FROM public.source_connection WHERE id=%s FOR NO KEY UPDATE", (identity,)).fetchone()
+    record = connection.execute("SELECT provider FROM public.source_connection WHERE id=%s AND credential_ref NOT LIKE 'employee:%%' FOR NO KEY UPDATE", (identity,)).fetchone()
     if record is None:
         raise source_missing(trace, "SOURCE_CONNECTION_NOT_FOUND")
     if spec.selector.kind not in SELECTOR_KINDS[record[0]]:
@@ -231,7 +231,9 @@ def create_scope(connection: Connection, identity: UUID, spec: ScopeCreate, trac
 def update_scope(connection: Connection, identity: UUID, spec: ScopeChange, trace: str, *, expected: int | None = None):
     validate_scope(spec, trace)
     row = connection.execute(
-        "SELECT space_id,state,authorization_ref,authorization_expires_at,acl_max_age_seconds,revision FROM public.source_scope WHERE id=%s FOR NO KEY UPDATE",
+        """SELECT space_id,state,authorization_ref,authorization_expires_at,acl_max_age_seconds,revision
+           FROM public.source_scope WHERE id=%s AND connection_id IN
+           (SELECT id FROM public.source_connection WHERE credential_ref NOT LIKE 'employee:%%') FOR NO KEY UPDATE""",
         (identity,),
     ).fetchone()
     if row is None:

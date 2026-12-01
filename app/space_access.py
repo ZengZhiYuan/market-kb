@@ -43,26 +43,26 @@ class SpaceBinding(BaseModel):
 ORGANIZATION_MEMBERSHIP_CTES = """
         memberships AS (
             SELECT u.id, u.kind, u.parent_id, m.role_scope_department_ids
-            FROM public.org_membership m
-            JOIN public.org_unit u ON u.id = m.unit_id AND u.corp_id = m.corp_id
+            FROM org_membership m
+            JOIN org_unit u ON u.id = m.unit_id AND u.corp_id = m.corp_id
             WHERE m.corp_id = %(corp_id)s AND m.user_id = %(user_id)s AND u.active
         ), department_ancestors (id, parent_id) AS (
             SELECT id, parent_id FROM memberships WHERE kind = 'DEPARTMENT'
             UNION
             SELECT u.id, u.parent_id FROM department_ancestors a
-            JOIN public.org_unit u ON u.id = a.parent_id
+            JOIN org_unit u ON u.id = a.parent_id
             WHERE u.corp_id = %(corp_id)s AND u.kind = 'DEPARTMENT' AND u.active
         ), role_department_scope (role_id, department_id) AS (
-            SELECT m.id, u.id FROM memberships m JOIN public.org_unit u
+            SELECT m.id, u.id FROM memberships m JOIN org_unit u
               ON u.ding_unit_id = ANY(m.role_scope_department_ids)
             WHERE m.kind = 'ROLE' AND u.corp_id = %(corp_id)s AND u.kind = 'DEPARTMENT' AND u.active
             UNION
-            SELECT r.role_id, u.id FROM role_department_scope r JOIN public.org_unit u
+            SELECT r.role_id, u.id FROM role_department_scope r JOIN org_unit u
               ON u.parent_id = r.department_id
             WHERE u.corp_id = %(corp_id)s AND u.kind = 'DEPARTMENT' AND u.active
         ), mapped_departments AS (
             SELECT DISTINCT b.space_id, b.unit_id
-            FROM public.kb_space_role b JOIN public.org_unit u ON u.id = b.unit_id
+            FROM kb_space_role b JOIN org_unit u ON u.id = b.unit_id
             WHERE u.corp_id = %(corp_id)s AND u.kind = 'DEPARTMENT'
         )
 """
@@ -93,8 +93,8 @@ def list_accessible_spaces(
             {"id": str(identity), "code": code, "name": name, "kind": kind, "role": role}
             for identity, code, name, kind, role in connection.execute(
                 """
-                SELECT s.id,s.code,s.name,s.kind,r.role FROM public.kb_space_role r
-                JOIN public.kb_space s ON s.id=r.space_id JOIN public.kb_user u ON u.id=r.user_id
+                SELECT s.id,s.code,s.name,s.kind,r.role FROM kb_space_role r
+                JOIN kb_space s ON s.id=r.space_id JOIN kb_user u ON u.id=r.user_id
                 WHERE r.user_id=%s AND r.revoked_at IS NULL AND s.active AND u.status='ACTIVE' AND s.kind<>'PERSONAL'
                   AND (%s::uuid IS NULL OR s.id=%s) ORDER BY s.code
                 """, (user_id, space_id, space_id),
@@ -104,13 +104,13 @@ def list_accessible_spaces(
         f"""
         WITH RECURSIVE {ORGANIZATION_MEMBERSHIP_CTES}, effective_roles AS (
             SELECT b.space_id, max(CASE b.role WHEN 'VIEWER' THEN 1 WHEN 'EDITOR' THEN 2 WHEN 'SPACE_ADMIN' THEN 3 END) AS rank
-            FROM public.kb_space_role b
+            FROM kb_space_role b
             WHERE (%(space_id)s::uuid IS NULL OR b.space_id = %(space_id)s::uuid)
               AND (b.user_id = %(user_id)s OR {SPACE_UNIT_MATCH})
             GROUP BY b.space_id
         )
         SELECT s.id, s.code, s.name, s.kind, r.rank
-        FROM public.kb_space s JOIN effective_roles r ON r.space_id = s.id
+        FROM kb_space s JOIN effective_roles r ON r.space_id = s.id
         WHERE s.active AND s.kind<>'PERSONAL' ORDER BY s.code
         """,
         {"corp_id": corp_id, "user_id": user_id, "space_id": space_id},
@@ -124,7 +124,7 @@ def list_accessible_spaces(
 def personal_space(connection: Connection, user: UUID) -> dict[str, str] | None:
     row = connection.execute(
         """
-        SELECT s.id,s.code,s.name FROM public.kb_space s JOIN public.kb_user u ON u.id=s.personal_owner_id
+        SELECT s.id,s.code,s.name FROM kb_space s JOIN kb_user u ON u.id=s.personal_owner_id
         WHERE s.personal_owner_id=%s AND s.kind='PERSONAL' AND s.active AND u.status='ACTIVE'
         """, (user,),
     ).fetchone()
@@ -139,8 +139,8 @@ def local_role_assignments(connection: Connection, user: UUID) -> list[dict]:
         {"id": str(binding), "spaceId": str(space), "code": code, "name": name, "kind": kind, "active": active, "role": role}
         for binding, space, code, name, kind, active, role in connection.execute(
             """
-            SELECT r.id,s.id,s.code,s.name,s.kind,s.active,r.role FROM public.kb_space_role r
-            JOIN public.kb_space s ON s.id=r.space_id WHERE r.user_id=%s AND r.revoked_at IS NULL ORDER BY s.code
+            SELECT r.id,s.id,s.code,s.name,s.kind,s.active,r.role FROM kb_space_role r
+            JOIN kb_space s ON s.id=r.space_id WHERE r.user_id=%s AND r.revoked_at IS NULL ORDER BY s.code
             """, (user,),
         )
     ]
@@ -181,13 +181,13 @@ def upsert_binding(
     subject_id = binding.subject_id
     if binding.subject_type == "USER":
         subject = connection.execute(
-            "SELECT id FROM public.org_user WHERE id = %s AND corp_id = %s AND status = 'ACTIVE'",
+            "SELECT id FROM org_user WHERE id = %s AND corp_id = %s AND status = 'ACTIVE'",
             (subject_id, corp_id),
         ).fetchone()
         user_id, unit_id = subject_id, None
     else:
         subject = connection.execute(
-            "SELECT id FROM public.org_unit WHERE id = %s AND corp_id = %s AND kind = %s AND active",
+            "SELECT id FROM org_unit WHERE id = %s AND corp_id = %s AND kind = %s AND active",
             (subject_id, corp_id, binding.subject_type),
         ).fetchone()
         user_id, unit_id = None, subject_id
@@ -196,7 +196,7 @@ def upsert_binding(
 
     existing = connection.execute(
         """
-        SELECT id, include_descendants FROM public.kb_space_role
+        SELECT id, include_descendants FROM kb_space_role
         WHERE space_id = %s AND user_id IS NOT DISTINCT FROM %s AND unit_id IS NOT DISTINCT FROM %s AND role = %s
         """,
         (space_id, user_id, unit_id, binding.role),
@@ -210,7 +210,7 @@ def upsert_binding(
 
     (binding_id,) = connection.execute(
         """
-        INSERT INTO public.kb_space_role (space_id, user_id, unit_id, include_descendants, role, granted_by)
+        INSERT INTO kb_space_role (space_id, user_id, unit_id, include_descendants, role, granted_by)
         VALUES (%s, %s, %s, %s, %s, %s)
         ON CONFLICT ON CONSTRAINT kb_space_role_unique DO UPDATE
             SET include_descendants = EXCLUDED.include_descendants, granted_by = EXCLUDED.granted_by
@@ -231,12 +231,12 @@ def revoke_binding(
         WITH target AS (
             SELECT b.id, coalesce(u.kind, 'USER') AS subject_type, coalesce(b.user_id, b.unit_id) AS subject_id,
                    b.role, b.include_descendants
-            FROM public.kb_space_role b
-            LEFT JOIN public.org_unit u ON u.id = b.unit_id AND u.corp_id = %s
-            LEFT JOIN public.org_user e ON e.id = b.user_id AND e.corp_id = %s
+            FROM kb_space_role b
+            LEFT JOIN org_unit u ON u.id = b.unit_id AND u.corp_id = %s
+            LEFT JOIN org_user e ON e.id = b.user_id AND e.corp_id = %s
             WHERE b.space_id = %s AND b.id = %s AND (u.id IS NOT NULL OR e.id IS NOT NULL)
         )
-        DELETE FROM public.kb_space_role b USING target t WHERE b.id = t.id
+        DELETE FROM kb_space_role b USING target t WHERE b.id = t.id
         RETURNING t.subject_type, t.subject_id, t.role, t.include_descendants
         """,
         (corp_id, corp_id, space_id, binding_id),
@@ -255,12 +255,12 @@ def require_space_admin_configuration(
 
     lock_web_session(connection, current)
     admin = connection.execute(
-        "SELECT user_id FROM public.kb_system_admin WHERE user_id = %s FOR SHARE", (current.user_id,),
+        "SELECT user_id FROM kb_system_admin WHERE user_id = %s FOR SHARE", (current.user_id,),
     ).fetchone()
     if admin is None:
         raise AuthError(403, "ACTION_FORBIDDEN", "SYSTEM_ADMIN_REQUIRED", trace_id)
     space = connection.execute(
-        "SELECT id FROM public.kb_space WHERE id = %s AND active FOR NO KEY UPDATE", (space_id,),
+        "SELECT id FROM kb_space WHERE id = %s AND active FOR NO KEY UPDATE", (space_id,),
     ).fetchone()
     if space is None:
         raise AuthError(404, "RESOURCE_NOT_FOUND", "SPACE_NOT_FOUND", trace_id)
@@ -294,7 +294,7 @@ def register_space_access(app: FastAPI, database_url: str, oauth: DingTalkClient
                 current = read_web_session(connection, config, request.cookies.get(SESSION_COOKIE), trace_id)
                 spaces = list_accessible_spaces(connection, config.corp_id, current.user_id)
                 system_admin = connection.execute(
-                    "SELECT EXISTS (SELECT FROM public.kb_system_admin WHERE user_id = %s)", (current.user_id,),
+                    "SELECT EXISTS (SELECT FROM kb_system_admin WHERE user_id = %s)", (current.user_id,),
                 ).fetchone()[0]
         return JSONResponse(
             {"traceId": trace_id, "data": {
@@ -328,7 +328,7 @@ def register_space_access(app: FastAPI, database_url: str, oauth: DingTalkClient
             if replay_trace is not None:
                 result = connection.execute(
                     """
-                    SELECT resource_id, details -> 'after' FROM public.audit_event
+                    SELECT resource_id, details -> 'after' FROM audit_event
                     WHERE trace_id = %s AND actor_user_id = %s AND space_id = %s AND action = %s
                       AND result = 'SUCCESS' AND resource_id IS NOT NULL AND details ? 'after'
                     """,

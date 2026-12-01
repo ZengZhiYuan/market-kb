@@ -82,7 +82,7 @@ def render_preview(storage: ObjectStore, blob: Blob, mime: str, task: OutboxTask
 
 def produce_preview(connection: Connection, task: OutboxTask, storage: ObjectStore, converter: Converter = convert) -> None:
     preview = connection.execute(
-        "SELECT version_id,format,state FROM public.kb_preview WHERE id=%s", (task.aggregate_id,),
+        "SELECT version_id,format,state FROM kb_preview WHERE id=%s", (task.aggregate_id,),
     ).fetchone()
     if preview is None or preview[2] != "PENDING":
         return
@@ -101,21 +101,21 @@ def produce_preview(connection: Connection, task: OutboxTask, storage: ObjectSto
                 raise RetryableTaskError(error.code) from None
             state, code = "FAILED", error.code
 
-    item = connection.execute("""SELECT i.state FROM public.kb_item i JOIN public.kb_version v ON v.item_id=i.id
+    item = connection.execute("""SELECT i.state FROM kb_item i JOIN kb_version v ON v.item_id=i.id
                               WHERE v.id=%s FOR NO KEY UPDATE OF i""", (version_id,)).fetchone()
     if item is None or item[0] in {"PURGING", "PURGED"}:
         return
-    row = connection.execute("SELECT state FROM public.kb_preview WHERE id=%s FOR NO KEY UPDATE", (task.aggregate_id,)).fetchone()
+    row = connection.execute("SELECT state FROM kb_preview WHERE id=%s FOR NO KEY UPDATE", (task.aggregate_id,)).fetchone()
     if row is None or row[0] != "PENDING":
         return
     blob_id = None
     if result is not None:
         key, sha256, size = result
         blob_id, = connection.execute(
-            "INSERT INTO public.kb_blob (bucket,object_key,sha256,size_bytes,content_type) VALUES (%s,%s,%s,%s,%s) RETURNING id",
+            "INSERT INTO kb_blob (bucket,object_key,sha256,size_bytes,content_type) VALUES (%s,%s,%s,%s,%s) RETURNING id",
             (storage.bucket, key, sha256, size, mime),
         ).fetchone()
-    connection.execute("UPDATE public.kb_preview SET state=%s,error_code=%s,blob_id=%s,updated_at=clock_timestamp() WHERE id=%s",
+    connection.execute("UPDATE kb_preview SET state=%s,error_code=%s,blob_id=%s,updated_at=clock_timestamp() WHERE id=%s",
                        (state, code, blob_id, task.aggregate_id))
     append_audit(connection, actor_kind="SYSTEM", action="PREVIEW_CONVERT", result=state, reason_code=code,
                  resource_id=task.aggregate_id, version_id=version_id, trace_id=task.trace_id)

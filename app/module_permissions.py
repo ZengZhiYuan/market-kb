@@ -44,7 +44,7 @@ def invalid(trace, reason, message, status=400):
 
 def catalog(connection):
     return [{"code": code, "label": label, "defaultEnabled": default} for code, label, default in connection.execute(
-        "SELECT code,label,default_enabled FROM public.kb_permission_module ORDER BY display_order"
+        "SELECT code,label,default_enabled FROM kb_permission_module ORDER BY display_order"
     )]
 
 
@@ -60,16 +60,16 @@ def templates(connection, template_id=None):
             for key, name, built_in, revision, modules in connection.execute(
                 """
                 SELECT t.id,t.name,t.built_in,t.revision,
-                       ARRAY(SELECT tm.module_code FROM public.kb_permission_template_module tm
+                       ARRAY(SELECT tm.module_code FROM kb_permission_template_module tm
                              WHERE tm.template_id=t.id ORDER BY tm.module_code)
-                FROM public.kb_permission_template t WHERE (%s::uuid IS NULL OR t.id=%s)
+                FROM kb_permission_template t WHERE (%s::uuid IS NULL OR t.id=%s)
                 ORDER BY t.built_in DESC,t.name,t.id
                 """, (template_id, template_id))]
 
 
 def assignment(connection, user):
     row = connection.execute(
-        "SELECT revision,template_id,template_revision FROM public.kb_user_module_policy WHERE user_id=%s", (user,),
+        "SELECT revision,template_id,template_revision FROM kb_user_module_policy WHERE user_id=%s", (user,),
     ).fetchone()
     revision, template_id, template_revision = row if row is not None else (0, None, None)
     return {"userId": str(user), "revision": revision, "templateId": str(template_id) if template_id else None,
@@ -126,7 +126,7 @@ def register_module_permissions(app: FastAPI, url: str) -> None:
             if before["revision"] != revision:
                 raise invalid(trace, "MODULE_POLICY_REVISION_CHANGED", "模块权限已更新，请重新打开该账号。", 409)
             if body.template_id:
-                connection.execute("SELECT id FROM public.kb_permission_template WHERE id=%s FOR SHARE", (body.template_id,)).fetchone()
+                connection.execute("SELECT id FROM kb_permission_template WHERE id=%s FOR SHARE", (body.template_id,)).fetchone()
                 selected = templates(connection, body.template_id)
                 if not selected or selected[0]["revision"] != body.template_revision:
                     raise invalid(trace, "MODULE_TEMPLATE_REVISION_CHANGED", "模板已更新，请重新选择。", 409)
@@ -135,14 +135,14 @@ def register_module_permissions(app: FastAPI, url: str) -> None:
                 modules = validated_modules(connection, body.modules, trace)
             connection.execute(
                 """
-                INSERT INTO public.kb_user_module_policy (user_id,template_id,template_revision,revision,updated_by)
+                INSERT INTO kb_user_module_policy (user_id,template_id,template_revision,revision,updated_by)
                 VALUES (%s,%s,%s,1,%s) ON CONFLICT (user_id) DO UPDATE SET template_id=EXCLUDED.template_id,
                     template_revision=EXCLUDED.template_revision,revision=kb_user_module_policy.revision+1,
                     updated_at=clock_timestamp(),updated_by=EXCLUDED.updated_by
                 """, (user_id, body.template_id, body.template_revision, actor),
             )
-            connection.execute("DELETE FROM public.kb_user_module WHERE user_id=%s", (user_id,))
-            connection.execute("INSERT INTO public.kb_user_module SELECT %s,unnest(%s::text[])", (user_id, modules))
+            connection.execute("DELETE FROM kb_user_module WHERE user_id=%s", (user_id,))
+            connection.execute("INSERT INTO kb_user_module SELECT %s,unnest(%s::text[])", (user_id, modules))
             return before, assignment(connection, user_id)
         return mutate(request, body, "MODULE_POLICY_SET", user_id, 200, change, user_target=user_id)
 
@@ -154,7 +154,7 @@ def register_module_permissions(app: FastAPI, url: str) -> None:
                 raise invalid(trace, "MODULE_TEMPLATE_NAME_INVALID", "请填写有效的模板名称及变更原因。")
             previous = None
             if template_id:
-                row = connection.execute("SELECT revision,built_in FROM public.kb_permission_template WHERE id=%s FOR UPDATE", (template_id,)).fetchone()
+                row = connection.execute("SELECT revision,built_in FROM kb_permission_template WHERE id=%s FOR UPDATE", (template_id,)).fetchone()
                 if row is None or row[0] != revision:
                     raise invalid(trace, "MODULE_TEMPLATE_REVISION_CHANGED", "模板已更新，请刷新后重试。", 409)
                 if row[1]:
@@ -162,7 +162,7 @@ def register_module_permissions(app: FastAPI, url: str) -> None:
                 previous = templates(connection, template_id)[0]
                 try:
                     connection.execute(
-                        "UPDATE public.kb_permission_template SET name=%s,revision=revision+1,updated_at=clock_timestamp() WHERE id=%s",
+                        "UPDATE kb_permission_template SET name=%s,revision=revision+1,updated_at=clock_timestamp() WHERE id=%s",
                         (name, template_id),
                     )
                 except UniqueViolation as error:
@@ -170,13 +170,13 @@ def register_module_permissions(app: FastAPI, url: str) -> None:
                 saved = template_id
             else:
                 row = connection.execute(
-                    "INSERT INTO public.kb_permission_template (name) VALUES (%s) ON CONFLICT DO NOTHING RETURNING id", (name,),
+                    "INSERT INTO kb_permission_template (name) VALUES (%s) ON CONFLICT DO NOTHING RETURNING id", (name,),
                 ).fetchone()
                 if row is None:
                     raise invalid(trace, "MODULE_TEMPLATE_NAME_CONFLICT", "已存在同名模板。", 409)
                 saved, = row
-            connection.execute("DELETE FROM public.kb_permission_template_module WHERE template_id=%s", (saved,))
-            connection.execute("INSERT INTO public.kb_permission_template_module SELECT %s,unnest(%s::text[])", (saved, modules))
+            connection.execute("DELETE FROM kb_permission_template_module WHERE template_id=%s", (saved,))
+            connection.execute("INSERT INTO kb_permission_template_module SELECT %s,unnest(%s::text[])", (saved, modules))
             return previous, templates(connection, saved)[0]
         return mutate(request, body, "MODULE_TEMPLATE_UPDATE" if template_id else "MODULE_TEMPLATE_CREATE",
                       template_id, 200 if template_id else 201, change)

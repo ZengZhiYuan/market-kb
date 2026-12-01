@@ -3,8 +3,8 @@ import hashlib
 import logging
 from uuid import uuid4
 
-import psycopg
 
+from app.database import connect_database
 from app.config import require_database_url
 from app.migrate import load_migrations, verify_schema
 from app.object_storage import OSSStorage, StorageError
@@ -18,9 +18,9 @@ def verify_objects(connection, storage, trace: str, *, limit: int | None = None)
     with connection.transaction():
         connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         verify_schema(connection, load_migrations())
-        total, = connection.execute("SELECT count(*) FROM public.kb_blob").fetchone()
+        total, = connection.execute("SELECT count(*) FROM kb_blob").fetchone()
         with connection.cursor(name="pilot_restore_objects") as refs:
-            refs.execute("SELECT id,bucket,object_key,size_bytes,sha256 FROM public.kb_blob ORDER BY id LIMIT %s", (limit,))
+            refs.execute("SELECT id,bucket,object_key,size_bytes,sha256 FROM kb_blob ORDER BY id LIMIT %s", (limit,))
             for identity, bucket, key, expected_size, expected_digest in refs:
                 try:
                     if storage is None:
@@ -50,7 +50,7 @@ def main():
         parser.error("--limit must be positive")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     trace = uuid4().hex
-    with psycopg.connect(require_database_url(), autocommit=True, connect_timeout=5) as connection:
+    with connect_database(require_database_url(), autocommit=True, connect_timeout=5) as connection:
         total, verified, failed = verify_objects(connection, OSSStorage.from_env(), trace, limit=args.limit)
     LOGGER.info("pilot_restore trace_id=%s total_objects=%d verified=%d failed=%d unchecked=%d",
                 trace, total, verified, failed, total - verified - failed)

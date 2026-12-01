@@ -149,8 +149,8 @@ def read_local_session(connection: Connection, token: str | None, trace: str) ->
     session = connection.execute(
         """
         SELECT s.id, u.id, u.display_name, s.expires_at,
-               EXISTS (SELECT FROM public.kb_system_admin a WHERE a.user_id = u.id AND a.revoked_at IS NULL)
-        FROM public.auth_session s JOIN public.kb_user u ON s.user_id = u.id
+               EXISTS (SELECT FROM kb_system_admin a WHERE a.user_id = u.id AND a.revoked_at IS NULL)
+        FROM auth_session s JOIN kb_user u ON s.user_id = u.id
         WHERE s.client_kind = 'WEB' AND s.identity_source = 'LOCAL' AND s.client_id = %s
           AND s.credential_digest = %s AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp()
           AND u.status = 'ACTIVE' AND (NOT %s OR (u.login_method='DINGTALK' AND s.web_auth_method='DINGTALK'))
@@ -173,22 +173,22 @@ def lock_local_web_actor(connection: Connection, request: Request, trace: str) -
 
 def lock_local_session(connection: Connection, session: LocalSession) -> None:
     # Account and role mutations lock the user first. Logout locks the session.
-    connection.execute("SELECT id FROM public.kb_user WHERE id=%s FOR SHARE", (session.user_id,)).fetchone()
-    connection.execute("SELECT id FROM public.auth_session WHERE id=%s FOR SHARE", (session.id,)).fetchone()
+    connection.execute("SELECT id FROM kb_user WHERE id=%s FOR SHARE", (session.user_id,)).fetchone()
+    connection.execute("SELECT id FROM auth_session WHERE id=%s FOR SHARE", (session.id,)).fetchone()
 
 
 def issue_local_web_session(connection: Connection, request: Request, user: UUID, method: str, trace: str) -> tuple[str, LocalSession]:
     previous = request.cookies.get(SESSION_COOKIE)
     if token_matches_format(previous):
         connection.execute(
-            """UPDATE public.auth_session SET revoked_at=clock_timestamp()
+            """UPDATE auth_session SET revoked_at=clock_timestamp()
                WHERE client_kind='WEB' AND identity_source='LOCAL' AND client_id=%s
                  AND credential_digest=%s AND revoked_at IS NULL""",
             (LOCAL_WEB_CLIENT, digest_token(previous)),
         )
     token = secrets.token_urlsafe(32)
     session = connection.execute(
-        """INSERT INTO public.auth_session (user_id,client_id,client_kind,identity_source,credential_digest,expires_at,web_auth_method)
+        """INSERT INTO auth_session (user_id,client_id,client_kind,identity_source,credential_digest,expires_at,web_auth_method)
            VALUES (%s,%s,'WEB','LOCAL',%s,clock_timestamp()+make_interval(secs=>%s),%s) RETURNING id""",
         (user, LOCAL_WEB_CLIENT, digest_token(token), SESSION_TTL_SECONDS, method),
     ).fetchone()[0]
@@ -201,7 +201,7 @@ def issue_local_web_session(connection: Connection, request: Request, user: UUID
 def consume_attempt(connection: Connection, key: str, limit: int) -> bool:
     attempts, = connection.execute(
         """
-        INSERT INTO public.auth_attempt_bucket AS bucket (key_digest, attempts, expires_at)
+        INSERT INTO auth_attempt_bucket AS bucket (key_digest, attempts, expires_at)
         VALUES (%s, 1, clock_timestamp() + make_interval(secs => %s))
         ON CONFLICT (key_digest) DO UPDATE
         SET attempts = CASE WHEN bucket.expires_at <= clock_timestamp() THEN 1 ELSE least(bucket.attempts + 1, %s) END,
@@ -223,8 +223,8 @@ def limit_attempts(connection: Connection, request: Request, trace: str, *, user
             allowed = consume_attempt(connection, f"login:account:{username}", LOGIN_ACCOUNT_LIMIT)
     connection.execute(
         """
-        DELETE FROM public.auth_attempt_bucket WHERE key_digest IN (
-            SELECT key_digest FROM public.auth_attempt_bucket WHERE expires_at <= statement_timestamp()
+        DELETE FROM auth_attempt_bucket WHERE key_digest IN (
+            SELECT key_digest FROM auth_attempt_bucket WHERE expires_at <= statement_timestamp()
             ORDER BY expires_at LIMIT 32 FOR UPDATE SKIP LOCKED
         )
         """,
@@ -261,7 +261,7 @@ def complete_enrollment(connection: Connection, body: EnrollmentInput, trace: st
         raise enrollment_error(trace)
     target = connection.execute(
         """
-        SELECT e.id, e.user_id, e.kind FROM public.auth_enrollment e JOIN public.kb_user u ON u.id = e.user_id
+        SELECT e.id, e.user_id, e.kind FROM auth_enrollment e JOIN kb_user u ON u.id = e.user_id
         WHERE e.token_digest = %s AND e.consumed_at IS NULL AND e.revoked_at IS NULL
           AND e.expires_at > clock_timestamp() AND u.status = 'PENDING' AND u.login_method='PASSWORD'
         """, (digest_token(token),),
@@ -276,12 +276,12 @@ def complete_enrollment(connection: Connection, body: EnrollmentInput, trace: st
         raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", "LOCAL_PASSWORD_HASH_FAILED", trace) from None
     credential, user, kind = target
     with connection.transaction():
-        eligibility = connection.execute("SELECT status,login_method FROM public.kb_user WHERE id=%s FOR UPDATE", (user,)).fetchone()
+        eligibility = connection.execute("SELECT status,login_method FROM kb_user WHERE id=%s FOR UPDATE", (user,)).fetchone()
         if eligibility != ("PENDING", "PASSWORD"):
             raise enrollment_error(trace)
         consumed = connection.execute(
             """
-            UPDATE public.auth_enrollment SET consumed_at = clock_timestamp()
+            UPDATE auth_enrollment SET consumed_at = clock_timestamp()
             WHERE id = %s AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > clock_timestamp()
             RETURNING id
             """, (credential,),
@@ -289,7 +289,7 @@ def complete_enrollment(connection: Connection, body: EnrollmentInput, trace: st
         if consumed is None:
             raise enrollment_error(trace)
         connection.execute(
-            "UPDATE public.kb_user SET status='ACTIVE', password_hash=%s, revision=revision+1, updated_at=clock_timestamp() WHERE id=%s",
+            "UPDATE kb_user SET status='ACTIVE', password_hash=%s, revision=revision+1, updated_at=clock_timestamp() WHERE id=%s",
             (password_hash, user),
         )
         append_audit(connection, actor_kind="USER", actor_user_id=user, action="ACCOUNT_ENROLLMENT_COMPLETED",
@@ -310,7 +310,7 @@ def register_local_auth(app: FastAPI, database_url: str) -> None:
         with auth_connection(database_url, trace, failure_reason="LOCAL_LOGIN_DATABASE_ERROR") as connection:
             limit_attempts(connection, request, trace, username=key)
             candidate = connection.execute(
-                "SELECT id, password_hash FROM public.kb_user WHERE login_name_key=%s AND status='ACTIVE' AND login_method='PASSWORD'", (key,),
+                "SELECT id, password_hash FROM kb_user WHERE login_name_key=%s AND status='ACTIVE' AND login_method='PASSWORD'", (key,),
             ).fetchone()
             valid = check_password(password_bytes(body.password, trace), candidate[1] if candidate else dummy_hash, trace)
             invalid = AuthError(401, "INVALID_CREDENTIALS", "LOCAL_LOGIN_REJECTED", trace, public_message="账号或密码错误。")
@@ -319,7 +319,7 @@ def register_local_auth(app: FastAPI, database_url: str) -> None:
             user, expected_hash = candidate
             with connection.transaction():
                 current = connection.execute(
-                    "SELECT password_hash FROM public.kb_user WHERE id=%s AND status='ACTIVE' AND login_method='PASSWORD' FOR UPDATE", (user,),
+                    "SELECT password_hash FROM kb_user WHERE id=%s AND status='ACTIVE' AND login_method='PASSWORD' FOR UPDATE", (user,),
                 ).fetchone()
                 if current is None or not hmac.compare_digest(current[0], expected_hash):
                     raise invalid
@@ -354,7 +354,7 @@ def register_local_auth(app: FastAPI, database_url: str) -> None:
             current = read_local_session(connection, token, trace)
             verify_web_csrf(request, token, trace)
             changed = connection.execute(
-                "UPDATE public.auth_session SET revoked_at=clock_timestamp() WHERE id=%s AND revoked_at IS NULL RETURNING id",
+                "UPDATE auth_session SET revoked_at=clock_timestamp() WHERE id=%s AND revoked_at IS NULL RETURNING id",
                 (current.id,),
             ).fetchone()
             if changed is None:

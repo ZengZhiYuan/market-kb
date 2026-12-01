@@ -8,6 +8,7 @@ from uuid import uuid4
 import psycopg
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 
+from app.database import connect_database
 from app.audit import append_audit
 from app.config import ORG_SNAPSHOT_MAX_SECONDS, require_database_url
 from app.migrate import MigrationError, load_migrations, verify_schema
@@ -54,7 +55,7 @@ class BootstrapError(RuntimeError):
 
 def pending_spaces(connection, spec: SpaceManifest):
     existing = {code: (name, kind, active) for code, name, kind, active in connection.execute(
-        "SELECT code,name,kind,active FROM public.kb_space WHERE code=ANY(%s)", ([space.code for space in spec.spaces],),
+        "SELECT code,name,kind,active FROM kb_space WHERE code=ANY(%s)", ([space.code for space in spec.spaces],),
     )}
     if any(space.code in existing and existing[space.code] != (space.name, space.kind, True) for space in spec.spaces):
         raise BootstrapError("PILOT_SPACE_CONFIGURATION_CONFLICT")
@@ -63,7 +64,7 @@ def pending_spaces(connection, spec: SpaceManifest):
 
 def create_spaces(connection, spaces, change_ref: str, trace: str):
     for space in spaces:
-        identity, = connection.execute("INSERT INTO public.kb_space (code,name,kind) VALUES (%s,%s,%s) RETURNING id",
+        identity, = connection.execute("INSERT INTO kb_space (code,name,kind) VALUES (%s,%s,%s) RETURNING id",
                                        (space.code, space.name, space.kind)).fetchone()
         append_audit(connection, actor_kind="SYSTEM", space_id=identity, resource_id=identity, action="PILOT_BOOTSTRAP_SPACE", result="SUCCESS",
                      trace_id=trace, details={"changeRef": change_ref})
@@ -72,7 +73,7 @@ def create_spaces(connection, spaces, change_ref: str, trace: str):
 def bootstrap_local_spaces(connection, spec: SpaceManifest, trace: str, *, apply: bool) -> int:
     with connection.transaction():
         if apply:
-            connection.execute("LOCK TABLE public.kb_space IN SHARE ROW EXCLUSIVE MODE")
+            connection.execute("LOCK TABLE kb_space IN SHARE ROW EXCLUSIVE MODE")
         spaces = pending_spaces(connection, spec)
         if apply:
             create_spaces(connection, spaces, spec.change_ref, trace)
@@ -82,9 +83,9 @@ def bootstrap_local_spaces(connection, spec: SpaceManifest, trace: str, *, apply
 def bootstrap(connection, spec: PilotSpec, trace: str, *, apply: bool):
     with connection.transaction():
         if apply:
-            connection.execute("LOCK TABLE public.kb_system_admin, public.kb_space IN SHARE ROW EXCLUSIVE MODE")
+            connection.execute("LOCK TABLE kb_system_admin, kb_space IN SHARE ROW EXCLUSIVE MODE")
         row = connection.execute(
-            """SELECT u.id FROM public.org_user u JOIN public.org_sync_state o ON o.corp_id=u.corp_id
+            """SELECT u.id FROM org_user u JOIN org_sync_state o ON o.corp_id=u.corp_id
                WHERE u.corp_id=%s AND u.ding_user_id=%s AND u.status='ACTIVE'
                  AND o.last_success_at>clock_timestamp()-make_interval(secs => %s) FOR SHARE OF u,o""",
             (spec.corp_id, spec.system_admin_ding_user_id, ORG_SNAPSHOT_MAX_SECONDS),
@@ -92,14 +93,14 @@ def bootstrap(connection, spec: PilotSpec, trace: str, *, apply: bool):
         if row is None:
             raise BootstrapError("PILOT_ACTIVE_ADMIN_NOT_VERIFIED")
         user, = row
-        registered = connection.execute("SELECT user_id FROM public.kb_system_admin").fetchall()
+        registered = connection.execute("SELECT user_id FROM kb_system_admin").fetchall()
         if registered and (user,) not in registered:
             raise BootstrapError("PILOT_INITIAL_ADMIN_ALREADY_ASSIGNED")
         new_spaces = pending_spaces(connection, spec)
         if not apply:
             return len(new_spaces), not registered
         if not registered:
-            connection.execute("INSERT INTO public.kb_system_admin (user_id) VALUES (%s)", (user,))
+            connection.execute("INSERT INTO kb_system_admin (user_id) VALUES (%s)", (user,))
             append_audit(connection, actor_kind="SYSTEM", resource_id=user, action="PILOT_BOOTSTRAP_ADMIN", result="SUCCESS", trace_id=trace,
                          details={"changeRef": spec.change_ref})
         create_spaces(connection, new_spaces, spec.change_ref, trace)
@@ -122,7 +123,7 @@ def main():
         spec = SpaceManifest.model_validate_json(raw) if args.local_spaces else PilotSpec.model_validate_json(raw)
         if isinstance(spec, PilotSpec) and os.environ.get("DINGTALK_CORP_ID") != spec.corp_id:
             raise BootstrapError("PILOT_MANIFEST_TENANT_MISMATCH")
-        with psycopg.connect(require_database_url(), autocommit=True, connect_timeout=5) as connection:
+        with connect_database(require_database_url(), autocommit=True, connect_timeout=5) as connection:
             verify_schema(connection, load_migrations())
             if isinstance(spec, PilotSpec):
                 spaces, admin = bootstrap(connection, spec, trace, apply=args.apply)

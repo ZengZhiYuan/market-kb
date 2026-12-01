@@ -101,7 +101,7 @@ def register_imports(connection: Connection, scope: CaptureScope, spec: ImportRe
     start = min(entry.source_time for entry in spec.items)
     end = max(entry.source_time for entry in spec.items)
     run_id, = connection.execute(
-        """INSERT INTO public.ingest_run (scope_id,kind,state,window_start,window_end,requested_by,trace_id,scope_revision,
+        """INSERT INTO ingest_run (scope_id,kind,state,window_start,window_end,requested_by,trace_id,scope_revision,
                                          connection_revision,started_at,discovery_finished_at)
            VALUES (%s,'IMPORT','NEEDS_ATTENTION',%s,%s,%s,%s,%s,%s,clock_timestamp(),clock_timestamp()) RETURNING id""",
         (scope.id, start, end, user, trace, scope.revision, scope.connection_revision),
@@ -118,7 +118,7 @@ def register_imports(connection: Connection, scope: CaptureScope, spec: ImportRe
         state = "PENDING" if candidate.state == "AVAILABLE" else candidate.state
         reason = None if state == "PENDING" else f"INGEST_IMPORT_{state}"
         capture, = connection.execute(
-            """INSERT INTO public.ingest_item (run_id,source_object_id,discovered_key,artifact_kind,source_revision_key,acquisition_mode,
+            """INSERT INTO ingest_item (run_id,source_object_id,discovered_key,artifact_kind,source_revision_key,acquisition_mode,
                                                 state,source_locator,observed_at,phase,error_code)
                VALUES (%s,%s,%s,%s,%s,'AUTHORIZED_EXPORT',%s,%s,%s,'IMPORT',%s) RETURNING id""",
             (run_id, source, entry.key, entry.kind, entry.revision, state, Jsonb(locator), candidate.source_time, reason),
@@ -130,11 +130,11 @@ def register_imports(connection: Connection, scope: CaptureScope, spec: ImportRe
                 item, version = store_version(connection, scope, row, entry, None, trace)
             except PermanentTaskError as error:
                 raise source_invalid(trace, error.code) from None
-            connection.execute("UPDATE public.ingest_item SET state='STORED',item_id=%s,version_id=%s WHERE id=%s", (item, version, capture))
+            connection.execute("UPDATE ingest_item SET state='STORED',item_id=%s,version_id=%s WHERE id=%s", (item, version, capture))
             state = "STORED"
         result.append({"importItemId": str(capture), "kind": entry.kind, "state": state})
     advance_run_if_done(connection, run_id)
     # A manual upload still needs bytes. Keep its import run open for completion.
     if all(entry["state"] != "PENDING" for entry in result):
-        connection.execute("UPDATE public.ingest_run SET finished_at=coalesce(finished_at,clock_timestamp()) WHERE id=%s", (run_id,))
+        connection.execute("UPDATE ingest_run SET finished_at=coalesce(finished_at,clock_timestamp()) WHERE id=%s", (run_id,))
     return {"runId": str(run_id), "items": result}

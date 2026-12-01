@@ -14,6 +14,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from psycopg.types.json import Jsonb
 
+from app.database import connect_database
 from app.audit import append_audit
 from app.config import ORG_SNAPSHOT_MAX_SECONDS
 from app.dingtalk import CALLBACK_PATH, DingTalkClient, DingTalkConfig, DingTalkIdentity, DingTalkProviderError
@@ -108,7 +109,7 @@ def auth_connection(
     database_url: str, trace_id: str, *, failure_reason: str = "AUTH_DATABASE_ERROR"
 ) -> Iterator[psycopg.Connection]:
     try:
-        with psycopg.connect(
+        with connect_database(
             database_url, autocommit=True, connect_timeout=3, options="-c statement_timeout=3000"
         ) as connection:
             yield connection
@@ -161,7 +162,7 @@ def consume_state(
                 record = connection.execute(
                     """
                     SELECT id, context ->> 'browser_digest', context ->> 'return_to', consumed_at
-                    FROM public.auth_request
+                    FROM auth_request
                     WHERE kind = 'DINGTALK_STATE' AND digest = %s AND client_id = %s AND redirect_uri = %s
                     """ + (" AND identity_source='LOCAL'" if local_identity else "") + " FOR UPDATE",
                     (digest_token(state), config.client_id, config.redirect_uri),
@@ -179,7 +180,7 @@ def consume_state(
                 context = {"authorization_code_digest": digest_token(authorization_code)} if authorization_code else {}
                 consumed = connection.execute(
                     """
-                    UPDATE public.auth_request
+                    UPDATE auth_request
                     SET consumed_at = clock_timestamp(), context = context || %s
                     WHERE id = %s AND expires_at > clock_timestamp()
                     RETURNING id
@@ -209,8 +210,8 @@ def issue_session(
             """
             SELECT u.id, u.status, o.status <> 'INITIALIZING'
                 AND o.last_success_at > clock_timestamp() - make_interval(secs => %s)
-            FROM public.org_user u
-            JOIN public.org_sync_state o ON o.corp_id = u.corp_id
+            FROM org_user u
+            JOIN org_sync_state o ON o.corp_id = u.corp_id
             WHERE u.corp_id = %s AND u.ding_user_id = %s
             FOR SHARE OF u
             """,
@@ -226,14 +227,14 @@ def issue_session(
         if previous_token is not None and token_matches_format(previous_token):
             connection.execute(
                 """
-                UPDATE public.auth_session SET revoked_at = clock_timestamp()
+                UPDATE auth_session SET revoked_at = clock_timestamp()
                 WHERE client_id = %s AND client_kind = 'WEB' AND credential_digest = %s AND revoked_at IS NULL
                 """,
                 (config.client_id, digest_token(previous_token)),
             )
         session_id = connection.execute(
             """
-            INSERT INTO public.auth_session (user_id, client_id, client_kind, credential_digest, expires_at)
+            INSERT INTO auth_session (user_id, client_id, client_kind, credential_digest, expires_at)
             VALUES (%s, %s, 'WEB', %s, clock_timestamp() + make_interval(secs => %s))
             RETURNING id
             """,
@@ -260,8 +261,8 @@ class WebSession:
 
 def lock_web_session(connection: psycopg.Connection, session: WebSession) -> None:
     # Directory publication locks employees before revoking their sessions.
-    connection.execute("SELECT id FROM public.org_user WHERE id = %s FOR SHARE", (session.user_id,))
-    connection.execute("SELECT id FROM public.auth_session WHERE id = %s FOR SHARE", (session.id,))
+    connection.execute("SELECT id FROM org_user WHERE id = %s FOR SHARE", (session.user_id,))
+    connection.execute("SELECT id FROM auth_session WHERE id = %s FOR SHARE", (session.id,))
 
 
 def lock_web_actor(connection: psycopg.Connection, config: DingTalkConfig, request: Request, trace_id: str) -> WebSession:
@@ -289,9 +290,9 @@ def read_web_session(
                o.status <> 'INITIALIZING'
                    AND o.last_success_at > clock_timestamp() - make_interval(secs => %s),
                directory.departments, directory.roles, s.scopes
-        FROM public.auth_session s
-        JOIN public.org_user u ON u.id = s.user_id
-        JOIN public.org_sync_state o ON o.corp_id = u.corp_id
+        FROM auth_session s
+        JOIN org_user u ON u.id = s.user_id
+        JOIN org_sync_state o ON o.corp_id = u.corp_id
         CROSS JOIN LATERAL (
             SELECT COALESCE(
                        array_agg(ou.ding_unit_id ORDER BY ou.ding_unit_id) FILTER (WHERE ou.kind = 'DEPARTMENT'),
@@ -303,8 +304,8 @@ def read_web_session(
                        ) ORDER BY ou.ding_unit_id) FILTER (WHERE ou.kind = 'ROLE'),
                        '[]'::jsonb
                    ) AS roles
-            FROM public.org_membership m
-            JOIN public.org_unit ou ON ou.corp_id = m.corp_id AND ou.id = m.unit_id AND ou.active
+            FROM org_membership m
+            JOIN org_unit ou ON ou.corp_id = m.corp_id AND ou.id = m.unit_id AND ou.active
             WHERE m.corp_id = u.corp_id AND m.user_id = u.id
         ) directory
         WHERE s.client_kind = 'WEB' AND s.client_id = %s AND s.credential_digest = %s
@@ -359,7 +360,7 @@ def begin_dingtalk(request: Request, database_url: str, oauth: DingTalkClient | 
         identity_column, identity_value = (", identity_source", ", 'LOCAL'") if local_identity else ("", "")
         connection.execute(
             f"""
-            INSERT INTO public.auth_request (id, kind, digest, client_id, redirect_uri, context, expires_at{identity_column})
+            INSERT INTO auth_request (id, kind, digest, client_id, redirect_uri, context, expires_at{identity_column})
             VALUES (%s, 'DINGTALK_STATE', %s, %s, %s, %s, clock_timestamp() + make_interval(secs => %s){identity_value})
             """,
             (request_id, digest_token(state), config.client_id, config.redirect_uri, Jsonb(context), STATE_TTL_SECONDS),
@@ -447,7 +448,7 @@ def register_web_auth(app: FastAPI, database_url: str, oauth: DingTalkClient | N
             verify_web_csrf(request, token, trace_id)
             changed = connection.execute(
                 """
-                UPDATE public.auth_session SET revoked_at = clock_timestamp()
+                UPDATE auth_session SET revoked_at = clock_timestamp()
                 WHERE id = %s AND revoked_at IS NULL
                 RETURNING id
                 """,

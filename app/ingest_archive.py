@@ -60,13 +60,13 @@ def persist_blob(connection: Connection, blob: StagedBlob | None) -> UUID | None
     if blob is None:
         return None
     inserted = connection.execute(
-        """INSERT INTO public.kb_blob (bucket,object_key,sha256,size_bytes,content_type) VALUES (%s,%s,%s,%s,%s)
+        """INSERT INTO kb_blob (bucket,object_key,sha256,size_bytes,content_type) VALUES (%s,%s,%s,%s,%s)
            ON CONFLICT (bucket,object_key) DO NOTHING RETURNING id""", tuple(blob),
     ).fetchone()
     if inserted is not None:
         return inserted[0]
     ref, digest, length, mime = connection.execute(
-        """SELECT id,sha256,size_bytes,content_type FROM public.kb_blob WHERE bucket=%s AND object_key=%s FOR UPDATE""",
+        """SELECT id,sha256,size_bytes,content_type FROM kb_blob WHERE bucket=%s AND object_key=%s FOR UPDATE""",
         (blob.bucket, blob.key),
     ).fetchone()
     if (digest, length, mime) != (blob.sha256, blob.size, blob.mime):
@@ -83,16 +83,16 @@ def attach_metadata(connection: Connection, scope: CaptureScope, entry: Artifact
         ):
             raise PermanentTaskError("INGEST_MESSAGE_METADATA_INVALID")
         conversation, = connection.execute(
-            """INSERT INTO public.kb_conversation (connection_id,external_conversation_id,kind) VALUES (%s,%s,%s)
+            """INSERT INTO kb_conversation (connection_id,external_conversation_id,kind) VALUES (%s,%s,%s)
                ON CONFLICT (connection_id,external_conversation_id) DO UPDATE SET kind=excluded.kind RETURNING id""",
             (scope.connection_id, detail.conversation_key, detail.conversation_kind),
         ).fetchone()
-        linked = connection.execute("""INSERT INTO public.kb_message (source_object_id,conversation_id,external_message_id,sender_external_key,sent_at)
+        linked = connection.execute("""INSERT INTO kb_message (source_object_id,conversation_id,external_message_id,sender_external_key,sent_at)
                                       VALUES (%s,%s,%s,%s,%s) ON CONFLICT (source_object_id) DO NOTHING RETURNING source_object_id""",
                                     (source, conversation, detail.message_key, detail.sender_key, detail.sent_at)).fetchone()
         if linked is None:
             existing = connection.execute("""SELECT conversation_id,external_message_id,sender_external_key,sent_at
-                                              FROM public.kb_message WHERE source_object_id=%s""", (source,)).fetchone()
+                                              FROM kb_message WHERE source_object_id=%s""", (source,)).fetchone()
             if existing != (conversation, detail.message_key, detail.sender_key, detail.sent_at):
                 raise PermanentTaskError("INGEST_MESSAGE_IDENTITY_CONFLICT")
     elif entry.kind == "CHAT_MESSAGE":
@@ -101,7 +101,7 @@ def attach_metadata(connection: Connection, scope: CaptureScope, entry: Artifact
         if not entry.attachment_of:
             raise PermanentTaskError("INGEST_ATTACHMENT_PARENT_REQUIRED")
         row = connection.execute(
-            """SELECT o.id FROM public.source_object o JOIN public.kb_message m ON o.id=m.source_object_id
+            """SELECT o.id FROM source_object o JOIN kb_message m ON o.id=m.source_object_id
                WHERE o.connection_id=%s AND o.scope_id=%s AND o.kind='CHAT_MESSAGE' AND o.external_key=%s AND o.source_state='ACTIVE'""",
             (scope.connection_id, scope.id, entry.attachment_of),
         ).fetchone()
@@ -115,12 +115,12 @@ def attach_metadata(connection: Connection, scope: CaptureScope, entry: Artifact
         if detail.ended_at is not None and (detail.ended_at.utcoffset() is None or detail.ended_at < detail.started_at):
             raise PermanentTaskError("INGEST_MEETING_WINDOW_INVALID")
         meeting, = connection.execute(
-            """INSERT INTO public.kb_meeting (connection_id,external_meeting_key,subject,organizer_external_key,started_at,ended_at)
+            """INSERT INTO kb_meeting (connection_id,external_meeting_key,subject,organizer_external_key,started_at,ended_at)
                VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (connection_id,external_meeting_key) DO UPDATE
                SET ended_at=coalesce(excluded.ended_at,kb_meeting.ended_at) RETURNING id""",
             (scope.connection_id, detail.key, detail.subject, detail.organizer_key, detail.started_at, detail.ended_at),
         ).fetchone()
-        actual, = connection.execute("SELECT started_at FROM public.kb_meeting WHERE id=%s", (meeting,)).fetchone()
+        actual, = connection.execute("SELECT started_at FROM kb_meeting WHERE id=%s", (meeting,)).fetchone()
         if actual != detail.started_at:
             raise PermanentTaskError("INGEST_MEETING_INSTANCE_CONFLICT")
     return meeting, parent_message
@@ -128,11 +128,11 @@ def attach_metadata(connection: Connection, scope: CaptureScope, entry: Artifact
 
 def version_matches(connection: Connection, item: UUID, version: UUID, body: str | None, blob: StagedBlob | None, entry: Artifact) -> bool:
     saved = connection.execute(
-        """SELECT v.body_text,b.bucket,b.object_key,b.sha256,b.size_bytes,b.content_type FROM public.kb_version v
-           LEFT JOIN public.kb_blob b ON v.blob_id=b.id WHERE v.item_id=%s AND v.id=%s""", (item, version),
+        """SELECT v.body_text,b.bucket,b.object_key,b.sha256,b.size_bytes,b.content_type FROM kb_version v
+           LEFT JOIN kb_blob b ON v.blob_id=b.id WHERE v.item_id=%s AND v.id=%s""", (item, version),
     ).fetchone()
     segments = connection.execute(
-        "SELECT start_ms,end_ms,body_text,speaker_external_key FROM public.kb_transcript_segment WHERE version_id=%s ORDER BY segment_no",
+        "SELECT start_ms,end_ms,body_text,speaker_external_key FROM kb_transcript_segment WHERE version_id=%s ORDER BY segment_no",
         (version,),
     ).fetchall()
     return saved == (body, *(blob or (None,) * 5)) and segments == [tuple(segment) for segment in normalized_segments(entry)]
@@ -146,31 +146,31 @@ def store_version(connection: Connection, scope: CaptureScope, capture: CaptureI
     meeting, parent_message = attach_metadata(connection, scope, entry, capture.source_id)
     normalized = normalize("NFC", entry.title.strip())
     item_row = connection.execute(
-        """INSERT INTO public.kb_item (space_id,parent_id,title,name_key,kind,access_mode,source_object_id,meeting_id,message_source_object_id)
+        """INSERT INTO kb_item (space_id,parent_id,title,name_key,kind,access_mode,source_object_id,meeting_id,message_source_object_id)
            VALUES (%s,%s,%s,%s,%s,'SOURCE',%s,%s,%s) ON CONFLICT (space_id,source_object_id) DO NOTHING RETURNING id,state""",
         (scope.space_id, scope.parent_id, normalized, normalized.casefold(), entry.kind, capture.source_id, meeting, parent_message),
     ).fetchone()
     if item_row is None:
-        item_row = connection.execute("SELECT id,state FROM public.kb_item WHERE space_id=%s AND source_object_id=%s FOR NO KEY UPDATE",
+        item_row = connection.execute("SELECT id,state FROM kb_item WHERE space_id=%s AND source_object_id=%s FOR NO KEY UPDATE",
                                       (scope.space_id, capture.source_id)).fetchone()
     item, state = item_row
     if state in {"TRASHED", "PURGING", "PURGED"}:
         raise PermanentTaskError("INGEST_ITEM_NOT_ARCHIVABLE")
-    previous = connection.execute("SELECT id FROM public.kb_version WHERE item_id=%s AND source_revision_key=%s", (item, capture.revision)).fetchone()
+    previous = connection.execute("SELECT id FROM kb_version WHERE item_id=%s AND source_revision_key=%s", (item, capture.revision)).fetchone()
     if previous is not None:
         if not version_matches(connection, item, previous[0], entry.body, blob, entry):
             raise PermanentTaskError("INGEST_SOURCE_REVISION_CONTENT_CHANGED")
         return item, previous[0]
     stored_blob = persist_blob(connection, blob)
     version, = connection.execute(
-        """INSERT INTO public.kb_version (item_id,version_no,blob_id,body_text,source_revision_key,content_at)
-           SELECT %s,coalesce(max(version_no),0)+1,%s,%s,%s,%s FROM public.kb_version WHERE item_id=%s RETURNING id""",
+        """INSERT INTO kb_version (item_id,version_no,blob_id,body_text,source_revision_key,content_at)
+           SELECT %s,coalesce(max(version_no),0)+1,%s,%s,%s,%s FROM kb_version WHERE item_id=%s RETURNING id""",
         (item, stored_blob, entry.body, capture.revision, entry.source_time, item),
     ).fetchone()
     if entry.transcript:
         with connection.cursor() as cursor:
             cursor.executemany(
-                """INSERT INTO public.kb_transcript_segment (version_id,segment_no,start_ms,end_ms,body_text,speaker_external_key)
+                """INSERT INTO kb_transcript_segment (version_id,segment_no,start_ms,end_ms,body_text,speaker_external_key)
                    VALUES (%s,%s,%s,%s,%s,%s)""", [(version, index, *fields) for index, fields in enumerate(normalized_segments(entry))],
             )
     enqueue(connection, event_type="ITEM_VERSION_STORED", aggregate_id=item, dedupe_key=f"version:{version}", trace_id=trace,
@@ -181,7 +181,7 @@ def store_version(connection: Connection, scope: CaptureScope, capture: CaptureI
 def finish_capture(connection: Connection, task: OutboxTask, run: Run, *, state: str, reason: str | None,
                    item: UUID | None = None, version: UUID | None = None, phase: str = "ARCHIVE") -> None:
     connection.execute(
-        """UPDATE public.ingest_item SET state=%s,error_code=%s,item_id=%s,version_id=%s,phase=%s,
+        """UPDATE ingest_item SET state=%s,error_code=%s,item_id=%s,version_id=%s,phase=%s,
                    attempt_count=greatest(attempt_count,%s),next_retry_at=NULL,updated_at=clock_timestamp()
            WHERE id=%s AND state='PENDING'""", (state, reason, item, version, phase, task.attempt_count, task.aggregate_id),
     )
@@ -211,7 +211,7 @@ def archive_item(connection: Connection, task: OutboxTask, adapters: Mapping[str
         raise PermanentTaskError("INGEST_RUN_NOT_FOUND")
     row = connection.execute(
         """SELECT id,source_object_id,discovered_key,source_revision_key,artifact_kind,source_locator,state
-           FROM public.ingest_item WHERE id=%s AND run_id=%s AND acquisition_mode='API'""", (task.aggregate_id, run.id),
+           FROM ingest_item WHERE id=%s AND run_id=%s AND acquisition_mode='API'""", (task.aggregate_id, run.id),
     ).fetchone()
     if row is None:
         raise PermanentTaskError("INGEST_ARTIFACT_NOT_FOUND")
@@ -248,7 +248,7 @@ def archive_item(connection: Connection, task: OutboxTask, adapters: Mapping[str
             with connection.transaction():
                 if capture.revision != original_revision:
                     duplicate = connection.execute(
-                        """SELECT item_id,version_id,state FROM public.ingest_item WHERE run_id=%s AND discovered_key=%s
+                        """SELECT item_id,version_id,state FROM ingest_item WHERE run_id=%s AND discovered_key=%s
                            AND artifact_kind=%s AND source_revision_key=%s AND id<>%s""",
                         (run.id, capture.key, capture.kind, capture.revision, capture.id),
                     ).fetchone()
@@ -257,7 +257,7 @@ def archive_item(connection: Connection, task: OutboxTask, adapters: Mapping[str
                             raise PermanentTaskError("INGEST_ARTIFACT_RETRY_ALREADY_EXISTS")
                         finish_capture(connection, task, run, state="STORED", reason=None, item=duplicate[0], version=duplicate[1], phase="RESOLVED_EXISTING")
                         return
-                    connection.execute("UPDATE public.ingest_item SET source_revision_key=%s WHERE id=%s", (capture.revision, capture.id))
+                    connection.execute("UPDATE ingest_item SET source_revision_key=%s WHERE id=%s", (capture.revision, capture.id))
                 item, version = store_version(connection, scope, capture, entry, blob, task.trace_id)
             finish_capture(connection, task, run, state="STORED", reason=None, item=item, version=version)
     except AuthError as error:

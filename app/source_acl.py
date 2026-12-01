@@ -67,7 +67,7 @@ def apply_snapshot(access: ItemAccess, item_id: UUID, revision: int, scope, body
     connection = access.connection
     row = connection.execute(
         """SELECT o.scope_id,o.source_state,s.acl_max_age_seconds,s.authorization_expires_at
-           FROM public.source_object o JOIN public.source_scope s ON o.scope_id=s.id WHERE o.id=%s FOR SHARE OF o""",
+           FROM source_object o JOIN source_scope s ON o.scope_id=s.id WHERE o.id=%s FOR SHARE OF o""",
         (item.source_object_id,),
     ).fetchone()
     if row is None or row[0] != scope.id or row[1] != "ACTIVE" or scope.space_id != item.space_id:
@@ -81,8 +81,8 @@ def apply_snapshot(access: ItemAccess, item_id: UUID, revision: int, scope, body
 
     versions = {spec.version for spec in body.versions}
     archive = connection.execute(
-        """SELECT v.id,v.version_no FROM public.kb_version v WHERE v.item_id=%s AND v.id=ANY(%s::uuid[])
-           AND EXISTS (SELECT FROM public.ingest_item a JOIN public.ingest_run r ON a.run_id=r.id
+        """SELECT v.id,v.version_no FROM kb_version v WHERE v.item_id=%s AND v.id=ANY(%s::uuid[])
+           AND EXISTS (SELECT FROM ingest_item a JOIN ingest_run r ON a.run_id=r.id
                        WHERE a.item_id=v.item_id AND a.version_id=v.id AND a.source_object_id=%s
                          AND r.scope_id=%s AND a.state='STORED') ORDER BY v.version_no DESC""",
         (item.id, list(versions), item.source_object_id, scope.id),
@@ -94,7 +94,7 @@ def apply_snapshot(access: ItemAccess, item_id: UUID, revision: int, scope, body
     if access.local_source_identity:
         verified_links = connection.execute(
             """
-            SELECT l.external_user_key,l.id,l.verified_at FROM public.source_user_link l JOIN public.kb_user u ON l.user_id=u.id
+            SELECT l.external_user_key,l.id,l.verified_at FROM source_user_link l JOIN kb_user u ON l.user_id=u.id
             WHERE l.connection_id=%s AND l.external_user_key=ANY(%s::text[]) AND l.state='VERIFIED' AND u.status='ACTIVE'
             FOR SHARE OF l
             """, (scope.connection_id, list(external)),
@@ -105,27 +105,27 @@ def apply_snapshot(access: ItemAccess, item_id: UUID, revision: int, scope, body
         mapping = {key: link for key, link, _ in verified_links}
     else:
         mapping = dict(connection.execute(
-            """SELECT l.external_user_key,l.id FROM public.source_user_link l JOIN public.org_user u ON l.user_id=u.id
+            """SELECT l.external_user_key,l.id FROM source_user_link l JOIN org_user u ON l.user_id=u.id
                WHERE l.connection_id=%s AND l.external_user_key=ANY(%s::text[]) AND l.state='VERIFIED' AND u.corp_id=%s AND u.status='ACTIVE'
                FOR SHARE OF l""", (scope.connection_id, list(external), access.corp_id),
         ).fetchall())
     if external != mapping.keys():
         raise AuthError(422, "SOURCE_AUTHORIZATION_REQUIRED", "SOURCE_ACL_USER_NOT_VERIFIED", trace)
 
-    connection.execute("DELETE FROM public.kb_item_grant WHERE item_id=%s", (item.id,))
+    connection.execute("DELETE FROM kb_item_grant WHERE item_id=%s", (item.id,))
     rows = [(item.id, mapping[grant.user], entry.version, action) for entry in body.versions
             for grant in entry.grants for action in sorted(grant.actions)]
     with connection.cursor() as cursor:
-        cursor.executemany("""INSERT INTO public.kb_item_grant (item_id,source_user_link_id,version_id,action)
+        cursor.executemany("""INSERT INTO kb_item_grant (item_id,source_user_link_id,version_id,action)
                               VALUES (%s,%s,%s,%s)""", rows)
     released = connection.execute(
-        """UPDATE public.kb_version SET released_at=clock_timestamp() WHERE id=ANY(%s::uuid[]) AND released_at IS NULL RETURNING id""",
+        """UPDATE kb_version SET released_at=clock_timestamp() WHERE id=ANY(%s::uuid[]) AND released_at IS NULL RETURNING id""",
         (list(versions),),
     ).fetchall()
     published = archive[0][0] if archive else None
     state = "ACTIVE" if published else "PENDING"
     updated, = connection.execute(
-        """UPDATE public.kb_item SET state=%s,current_version_id=%s,agent_allowed=%s,policy_evidence_ref=%s,policy_checked_at=%s,
+        """UPDATE kb_item SET state=%s,current_version_id=%s,agent_allowed=%s,policy_evidence_ref=%s,policy_checked_at=%s,
                   policy_valid_until=%s,revision=revision+1,updated_at=clock_timestamp() WHERE id=%s RETURNING revision""",
         (state, published, body.agent_allowed and bool(published), body.proof, body.checked_at, body.valid_until, item.id),
     ).fetchone()
@@ -154,12 +154,12 @@ def register_source_acl(app: FastAPI, app_url: str, oauth: DingTalkClient | None
         with auth_connection(app_url, trace, failure_reason="SOURCE_ACL_DATABASE_ERROR") as connection, connection.transaction():
             actor = lock_item_web_actor(connection, oauth, request, trace, module="source_acl")
             old = ItemAccess(connection, corp_id, actor.user_id, trace).item_for_management(identity)
-            scope_row = connection.execute("SELECT scope_id FROM public.source_object WHERE id=%s", (old.source_object_id,)).fetchone()
+            scope_row = connection.execute("SELECT scope_id FROM source_object WHERE id=%s", (old.source_object_id,)).fetchone()
             if scope_row is None:
                 raise source_missing(trace, "SOURCE_ACL_OBJECT_NOT_FOUND")
             scope = lock_scope_for_run(connection, scope_row[0], trace)
-            connection.execute("SELECT id FROM public.kb_space WHERE id=%s FOR NO KEY UPDATE", (old.space_id,)).fetchone()
-            connection.execute("SELECT id FROM public.kb_item WHERE id=%s FOR NO KEY UPDATE", (identity,)).fetchone()
+            connection.execute("SELECT id FROM kb_space WHERE id=%s FOR NO KEY UPDATE", (old.space_id,)).fetchone()
+            connection.execute("SELECT id FROM kb_item WHERE id=%s FOR NO KEY UPDATE", (identity,)).fetchone()
             read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
             access = ItemAccess(connection, corp_id, actor.user_id, trace)
             access.item_for_management(identity)

@@ -80,12 +80,20 @@ def apply_snapshot(access: ItemAccess, item_id: UUID, revision: int, scope, body
         raise AuthError(409, "REVISION_CONFLICT", "SOURCE_ACL_OBSERVATION_SUPERSEDED", trace)
 
     versions = {spec.version for spec in body.versions}
+    employee_archive = ""
+    arguments = [item.id, list(versions), item.source_object_id, scope.id]
+    if access.local_source_identity:
+        employee_archive = """OR EXISTS (SELECT FROM dws_archive_output d
+                              WHERE d.scope_id=%s AND d.item_id=v.item_id AND d.version_id=v.id)"""
+        arguments.append(scope.id)
     archive = connection.execute(
-        """SELECT v.id,v.version_no FROM kb_version v WHERE v.item_id=%s AND v.id=ANY(%s::uuid[])
-           AND EXISTS (SELECT FROM ingest_item a JOIN ingest_run r ON a.run_id=r.id
+        f"""SELECT v.id,v.version_no FROM kb_version v WHERE v.item_id=%s AND v.id=ANY(%s::uuid[])
+           AND (EXISTS (SELECT FROM ingest_item a JOIN ingest_run r ON a.run_id=r.id
                        WHERE a.item_id=v.item_id AND a.version_id=v.id AND a.source_object_id=%s
-                         AND r.scope_id=%s AND a.state='STORED') ORDER BY v.version_no DESC""",
-        (item.id, list(versions), item.source_object_id, scope.id),
+                         AND r.scope_id=%s AND a.state='STORED')
+                {employee_archive})
+           ORDER BY v.version_no DESC""",
+        arguments,
     ).fetchall()
     if len(archive) != len(versions):
         raise AuthError(422, "SOURCE_AUTHORIZATION_REQUIRED", "SOURCE_ACL_VERSION_NOT_ARCHIVED", trace)

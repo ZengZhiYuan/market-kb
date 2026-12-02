@@ -91,6 +91,8 @@ def validate_meeting_export(scope: CaptureScope, entry: ImportEntry, trace: str)
 
 
 def register_imports(connection: Connection, scope: CaptureScope, spec: ImportRequest, user: UUID, trace: str) -> dict:
+    if scope.credential_ref.startswith("employee:"):
+        raise AuthError(403, "ACTION_FORBIDDEN", "DWS_EMPLOYEE_SELECTION_REQUIRED", trace)
     for candidate in spec.items:
         validate_evidence(candidate.proof, trace)
         if not scope.allows(candidate.selector, candidate.kind, candidate.source_time) or not all(

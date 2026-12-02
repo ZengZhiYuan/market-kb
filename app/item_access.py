@@ -72,6 +72,7 @@ class Source:
     scope_state: str
     expires_at: datetime | None
     acl_max_age: int | None
+    personal_owner: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -220,13 +221,15 @@ class ItemAccess:
 
     def _source(self, source_id: UUID) -> Source:
         if source_id not in self._sources:
+            owner_sql = ("CASE WHEN c.employee_owner_id=p.personal_owner_id AND c.employee_space_id=s.space_id "
+                         "THEN p.personal_owner_id END") if self.local_source_identity else "NULL::uuid"
             row = self.connection.execute(
-                """
+                f"""
                 SELECT o.connection_id, s.space_id, o.source_state, c.state, s.state,
-                       s.authorization_expires_at, s.acl_max_age_seconds
+                       s.authorization_expires_at, s.acl_max_age_seconds, {owner_sql}
                 FROM source_object o JOIN source_connection c ON c.id = o.connection_id
                 JOIN source_scope s ON s.id = o.scope_id AND s.connection_id = o.connection_id
-                WHERE o.id = %s
+                JOIN kb_space p ON p.id=s.space_id WHERE o.id = %s
                 """,
                 (source_id,),
             ).fetchone()
@@ -245,6 +248,9 @@ class ItemAccess:
 
         for source_id in item.source_ids:
             source = self._source(source_id)
+            # 员工私有副本按已核实的空间所有者授权，其他来源沿用快照时效。
+            private_copy = (item.evidence_ref == "dws:personal-owner" and source.personal_owner == self.user_id
+                            and item.valid_until is None and item.checked_at is not None)
             if item.mode == "SOURCE" and (
                 source.space_id != item.space_id
                 or source.connection_id != self._source(item.source_object_id).connection_id
@@ -258,7 +264,7 @@ class ItemAccess:
                 return "SOURCE_SCOPE_PAUSED"
             if source.expires_at is not None and source.expires_at <= self.now:
                 return "SOURCE_SCOPE_AUTHORIZATION_EXPIRED"
-            if item.mode == "SOURCE" and (
+            if item.mode == "SOURCE" and not private_copy and (
                 item.checked_at is None or item.valid_until is None or not item.checked_at <= self.now < item.valid_until
                 or (source.acl_max_age is not None and item.checked_at <= self.now - timedelta(seconds=source.acl_max_age))
             ):

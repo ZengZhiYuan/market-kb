@@ -2,7 +2,7 @@ x-runtime: &runtime
   image: ${KB_IMAGE:?Set an approved knowledge-base image}
   init: true
   read_only: true
-  environment:
+  environment: &database-environment
     KB_DATABASE_SCHEMA: ${KB_DATABASE_SCHEMA:-public}
   tmpfs:
     - /tmp:rw,nosuid,nodev,noexec,mode=1777
@@ -22,6 +22,11 @@ services:
     restart: unless-stopped
     env_file:
       - ${KB_WEB_ENV_FILE:?Set the Web service environment file}
+    environment:
+      <<: *database-environment
+      DWS_EMPLOYEE_STATE_DIR: /var/lib/kb-employee-dws
+    volumes:
+      - employee_dws:/var/lib/kb-employee-dws
     ports:
       - 127.0.0.1:${KB_HTTP_PORT:-8000}:8000
     healthcheck:
@@ -65,7 +70,11 @@ services:
     restart: unless-stopped
     env_file:
       - ${KB_SOURCE_ENV_FILE:?Set the source worker environment file}
+    environment:
+      <<: *database-environment
+      DWS_EMPLOYEE_STATE_DIR: /var/lib/kb-employee-dws
     volumes:
+      - employee_dws:/var/lib/kb-employee-dws
       - type: bind
         source: ${KB_SOURCE_ASSETS_DIR:?Set the read-only source assets directory}
         target: /run/kb-sources
@@ -88,6 +97,8 @@ services:
       - --handler
       - INGEST_ARCHIVE=app.source_worker:handle_archive
       - --handler
+      - DWS_EMPLOYEE_ARCHIVE=app.dingtalk.employee.archive:handle_selection
+      - --handler
       - SOURCE_CONNECTION_CHANGED=app.source_worker:handle_configuration
       - --handler
       - SOURCE_SCOPE_CHANGED=app.source_worker:handle_configuration
@@ -99,3 +110,6 @@ services:
     env_file:
       - ${KB_OPS_ENV_FILE:?Set the operations environment file}
     command: [python, -m, app.migrate]
+
+volumes:
+  employee_dws:

@@ -1,0 +1,286 @@
+/* 工作台使用知识库的导航和字体，资料浏览区独立控制列宽、选择态和阅读行距。 */
+:root {
+  --dws-canvas: #f4f7fa;
+  --dws-surface-soft: #f8fafc;
+  --dws-line: #dbe4ec;
+  --dws-ink: #162d42;
+  --dws-muted: #526879;
+  --dws-accent: #245c82;
+  --dws-tint: #e8f2fa;
+}
+body { color: var(--dws-ink); background: var(--dws-canvas); }
+.dws-header {
+  display: flex;
+  justify-content: space-between;
+  min-height: 64px;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--dws-line);
+  background: white;
+}
+.dws-archive-head h2 .icon, #auth-title .icon, #staff-title .icon {
+  color: var(--dws-accent);
+}
+#actor { max-width: 48%; color: var(--dws-accent); overflow-wrap: anywhere; }
+.workspace { min-height: calc(100vh - 64px); }
+.sidebar { background: white; border-right: 1px solid var(--dws-line); }
+.sidebar-nav { gap: 5px; }
+.sidebar-nav :is(button,a) { gap: 10px; color: var(--dws-muted); }
+.sidebar-nav [aria-current=true] { background: var(--dws-tint); color: var(--dws-accent); }
+.content { padding: clamp(20px, 2.4vw, 40px); }
+.dws-page-heading { margin-bottom: 18px; gap: 8px 20px; }
+.dws-page-heading h1 { font-size: clamp(23px, 2vw, 30px); line-height: 1.3; letter-spacing: -.03em; }
+.dws-context { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; }
+.content:has(#content[hidden]) .dws-context { display: none; }
+#current-owner { color: var(--dws-accent); font-weight: 600; }
+#end-delegation { background: white; border: 1px solid var(--dws-line); min-height: 32px; }
+#error { margin: 0 0 14px; padding: 12px 16px; color: #942c23; background: #fff1ed; border: 1px solid #f5c9bd; }
+#auth, #staff, .dws-browser, .dws-archive {
+  min-width: 0;
+  background: white;
+  border: 1px solid var(--dws-line);
+  border-radius: 14px;
+}
+#auth, #staff { padding: clamp(16px, 2vw, 28px); }
+#auth { max-width: 740px; }
+#auth-title, #staff-title, .dws-archive-head h2 { display: flex; align-items: center; gap: 8px; }
+#auth p, #auth .actions, #auth .transfer { margin-top: 14px; }
+#auth p { line-height: 1.75; }
+#auth-info:empty, #bind-error:empty { display: none; }
+#device { padding: 12px 16px; background: var(--dws-surface-soft); border: 1px solid var(--dws-line); border-radius: 10px; }
+#device p:first-child { margin-top: 0; }
+#device-code { letter-spacing: .12em; }
+#device-link { margin-top: 12px; }
+.dws-browser { box-shadow: 0 3px 12px rgb(24 61 87 / 4%); }
+#categories {
+  display: flex;
+  gap: 4px;
+  padding: 8px 14px 0;
+  border-bottom: 1px solid var(--dws-line);
+}
+#categories button {
+  gap: 6px;
+  padding: 8px 16px 10px;
+  border-bottom: 3px solid transparent;
+  border-radius: 6px 6px 0 0;
+  color: var(--dws-muted);
+}
+#categories button[aria-pressed=true] { color: var(--dws-accent); background: var(--dws-tint); border-color: var(--dws-accent); }
+#categories button:hover { background: var(--dws-surface-soft); }
+.dws-grid {
+  display: grid;
+  grid-template-columns: clamp(220px, 28%, 340px) minmax(0, 1fr);
+  height: clamp(380px, 63vh, 780px);
+  min-width: 0;
+}
+.dws-index {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--dws-line);
+  background: var(--dws-surface-soft);
+  border-radius: 0 0 0 14px;
+}
+.dws-index h2 { padding: 16px 18px 8px; font-size: 14px; line-height: 22px; }
+.dws-source-filter { display: flex; align-items: center; gap: 4px; margin: 0 12px 6px; padding-inline: 7px; border: 1px solid var(--dws-line); border-radius: 7px; background: white; color: var(--dws-muted); }
+.dws-source-filter:focus-within { outline: 2px solid var(--dws-accent); outline-offset: 1px; }
+#source-filter { flex: 1; min-width: 0; min-height: 36px; padding: 3px 0; border: 0; background: transparent; outline: none; }
+#source-match { margin: 0 16px 4px; color: var(--dws-muted); font-size: 12px; }
+.dws-list-scroll { overflow-y: auto; scrollbar-width: thin; padding: 4px 10px 14px; }
+.dws-list { display: grid; gap: 3px; }
+.dws-source {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  align-items: center;
+  justify-content: start;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: start;
+}
+.dws-source:hover { background: white; border-color: var(--dws-line); }
+.dws-source[aria-current=true] { background: var(--dws-tint); border-color: #bad4e6; color: var(--dws-accent); }
+.dws-source-icon, .dws-empty-icon {
+  display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px;
+  border-radius: 9px; color: #276685; background: #e3eef5;
+}
+#content[data-kind=DIRECT] .dws-source-icon { color: #32695c; background: #e0eee8; }
+#content[data-kind=MEETING] .dws-source-icon { color: #695390; background: #eee9f8; }
+.dws-source-copy { min-width: 0; display: grid; gap: 2px; }
+.dws-source-title { font-weight: 550; overflow-wrap: anywhere; }
+.dws-source-meta, .dws-timestamp { font-size: 12px; color: var(--dws-muted); }
+.dws-detail { min-width: 0; min-height: 0; overflow-y: auto; scrollbar-width: thin; padding: clamp(16px, 2vw, 30px); }
+.dws-detail-heading { display: flex; align-items: center; gap: 10px; }
+#detail-title { overflow-wrap: anywhere; font-size: 18px; line-height: 1.5; }
+.dws-empty-icon { display: none; }
+/* 无选中项时保留同一阅读区域，避免选择会话前后页面大幅跳动。 */
+#content:not([data-has-source=true]) .dws-detail {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+}
+#content:not([data-has-source=true]) .dws-detail-heading { flex-direction: column; gap: 12px; text-align: center; }
+#content:not([data-has-source=true]) .dws-empty-icon {
+  display: grid; width: 56px; height: 56px; border-radius: 16px;
+}
+.dws-empty-icon svg { width: 26px; height: 26px; }
+.dws-empty-icon > span { display: grid; place-items: center; }
+.dws-empty-icon .dws-empty-meeting, #content[data-kind=MEETING] .dws-empty-chat { display: none; }
+#content[data-kind=MEETING] .dws-empty-meeting { display: grid; }
+#content:not([data-has-source=true]) #detail-title { color: var(--dws-muted); font-size: 15px; font-weight: 500; }
+.dws-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 8px 12px; margin: 12px 0; }
+.dws-controls label { display: grid; gap: 4px; color: var(--dws-muted); font-size: 13px; min-width: 0; }
+.dws-controls input, .dws-controls select {
+  max-width: 100%; min-width: 0; min-height: 38px; padding: 6px 9px;
+  border: 1px solid var(--dws-line); border-radius: 7px; background: white;
+}
+#range {
+  margin: 12px 0 14px; padding: 9px 12px; border: 1px solid var(--dws-line);
+  border-radius: 9px; background: var(--dws-surface-soft);
+}
+.dws-range-toolbar, .dws-range-title, .dws-range-options { display: flex; align-items: center; flex-wrap: wrap; }
+.dws-range-toolbar { gap: 5px 14px; }
+.dws-range-title { gap: 4px; color: var(--dws-muted); font-size: 13px; font-weight: 550; }
+.dws-range-title .icon { width: 18px; }
+.dws-range-title svg { width: 15px; height: 15px; }
+.dws-range-options { gap: 3px; }
+.dws-range-options button, #range-clear {
+  min-height: 32px; padding: 4px 10px; border-radius: 6px; font-size: 13px; background: transparent;
+}
+.dws-range-options button[aria-pressed=true] { color: var(--dws-accent); background: #dfedf7; font-weight: 650; }
+.dws-range-options .icon, .dws-range-options svg { width: 14px; height: 14px; }
+.dws-range-options [aria-expanded=true] svg { transform: rotate(180deg); }
+#range-clear { margin-inline-start: auto; color: var(--dws-accent); }
+#range-clear:hover { text-decoration: underline; }
+.dws-range-summary { margin-top: 5px; color: var(--dws-accent); font-size: 13px; overflow-wrap: anywhere; }
+.dws-range-summary:empty { display: none; }
+#range-editor { padding-top: 10px; margin: 8px 0 2px; border-top: 1px solid var(--dws-line); }
+#range-editor button { min-height: 38px; }
+#meeting-parts { padding-block: 12px; }
+#meeting-parts [aria-pressed=true] { color: var(--dws-accent); background: var(--dws-tint); }
+#list-info:not(:empty), #detail-info:not(:empty), #staff-info:not(:empty), #archive-info:not(:empty) {
+  padding-block: 9px; overflow-wrap: anywhere;
+}
+#list-info { padding-inline: 8px; }
+.dws-message { padding: 14px 0; border-bottom: 1px solid var(--dws-line); overflow-wrap: anywhere; }
+.dws-message:first-child { padding-top: 4px; }
+.dws-message-head, .dws-segment-head { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 9px; }
+.dws-sender { font-weight: 650; color: var(--dws-ink); }
+.dws-text, .dws-segment p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; line-height: 1.85; }
+.dws-choice { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; overflow-wrap: anywhere; cursor: pointer; }
+.dws-choice input { flex: none; accent-color: var(--dws-accent); }
+.dws-attachment {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 7px 10px; margin-top: 7px;
+  background: var(--dws-surface-soft); border: 1px solid var(--dws-line); border-radius: 8px;
+}
+.dws-attachment .icon { color: var(--dws-accent); }
+.dws-attachment .dws-choice { min-width: 0; flex: 1 1 140px; }
+.dws-attachment-caption { display: flex; align-items: center; min-width: 0; gap: 7px; }
+.dws-attachment-copy { display: grid; min-width: 0; gap: 2px; }
+.dws-attachment-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-weight: 550; }
+/* 选中或用键盘聚焦附件时展开完整名称，移动端也能核对即将保存的原件。 */
+.dws-attachment:focus-within .dws-attachment-name, .dws-attachment:has(input:checked) .dws-attachment-name { display: block; }
+.dws-attachment button { min-height: 32px; margin-left: auto; color: var(--dws-accent); }
+.dws-image-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  gap: 8px;
+  margin-block: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--dws-line);
+  border-radius: 9px;
+  background: var(--dws-surface-soft);
+}
+.dws-image-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; white-space: normal; }
+.dws-image-actions .dws-choice { min-width: 0; max-width: 100%; font-weight: 550; }
+.dws-image-actions .icon { color: var(--dws-accent); }
+.dws-image-actions button { min-height: 34px; color: var(--dws-accent); }
+.dws-image-preview-button { background: var(--dws-tint); }
+/* 预览按原图比例缩放；长截图不会挤走一整屏的消息，小图也不会被强制放大。 */
+.dws-image-preview {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 60vh;
+  object-fit: contain;
+  border-radius: 5px;
+}
+.dws-image-status { margin: 0; color: var(--dws-muted); font-size: 13px; overflow-wrap: anywhere; }
+.dws-image-status:empty { display: none; }
+.dws-image-unavailable, .dws-image-reference {
+  display: inline-flex; align-items: center; gap: 3px;
+  margin-inline: 2px; padding: 1px 6px; border-radius: 4px; font-size: .94em; vertical-align: baseline;
+}
+.dws-image-unavailable { background: var(--dws-surface-soft); color: var(--dws-muted); }
+.dws-image-reference { min-height: 28px; color: var(--dws-accent); background: var(--dws-tint); }
+.dws-doc-share {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
+  width: min(100%, 40rem); margin-block: 7px; padding: 11px 12px;
+  border: 1px solid var(--dws-line); border-radius: 10px;
+  color: var(--dws-ink); background: var(--dws-surface-soft); white-space: normal; text-align: start;
+}
+.dws-doc-icon { display: grid; flex: none; place-items: center; width: 36px; height: 40px; border-radius: 7px; background: #e3f1ed; color: #286858; }
+.dws-doc-copy { display: grid; flex: 1 1 11rem; min-width: 0; gap: 2px; }
+.dws-doc-name { font-weight: 600; overflow-wrap: anywhere; }
+.dws-doc-size { font-size: 12px; color: var(--dws-muted); }
+.dws-doc-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.dws-doc-open, .dws-doc-download {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  min-height: 34px; padding: 5px 9px; border-radius: 6px; color: var(--dws-accent); font-size: 13px; text-decoration: none;
+}
+.dws-doc-open:hover { background: var(--dws-tint); }
+.dws-doc-download { background: white; border: 1px solid #c4d5e2; }
+.dws-doc-actions .icon, .dws-doc-actions svg { width: 16px; height: 16px; }
+.dws-doc-error { flex-basis: 100%; font-size: 13px; color: #942c23; overflow-wrap: anywhere; }
+.dws-summary { max-width: 76ch; overflow-wrap: anywhere; }
+.dws-summary h3 { margin: 16px 0 6px; font-size: 16px; }
+.dws-summary p { line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dws-transcript { margin-block: 12px; }
+.dws-segment { padding: 8px 14px; margin: 9px 0; border-left: 3px solid #c7dce9; }
+.dws-archive { padding: 12px 16px; margin-top: 14px; }
+.dws-archive-head { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; }
+.dws-archive-head h2 { font-size: 15px; line-height: 22px; }
+.dws-archive-hint { font-size: 13px; color: var(--dws-muted); }
+#archives { margin-inline-start: auto; min-height: 34px; color: var(--dws-accent); background: transparent; }
+#archives:hover { background: var(--dws-tint); }
+#content:not([data-has-selection=true]) .dws-archive :is(#picked,.dws-controls),
+#content[data-has-selection=true] .dws-archive-hint { display: none; }
+#picked { margin-top: 12px; }
+#picked summary { width: fit-content; cursor: pointer; color: var(--dws-accent); }
+#picked-list { overflow-wrap: anywhere; }
+#archive-status:not(:empty), #archive-list:not(:empty) { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--dws-line); }
+#staff td { min-width: 76px; }
+#staff td:last-child { min-width: 160px; }
+
+@media (max-width: 900px) {
+  .workspace { display: block; }
+  .sidebar { padding: 6px 14px; border-right: 0; border-bottom: 1px solid var(--dws-line); }
+  .sidebar-nav { display: flex; gap: 4px; overflow-x: auto; }
+  .sidebar-nav :is(button,a) { flex: none; min-height: 37px; padding: 6px 9px; }
+}
+@media (max-width: 700px) {
+  .dws-header { padding: 9px 14px; min-height: 52px; }
+  .content { padding: 16px 12px 32px; }
+  .dws-page-heading { align-items: start; margin-bottom: 12px; }
+  .dws-context { flex-wrap: wrap; }
+  #categories { padding: 4px 6px 0; }
+  #categories button { flex: 1; padding-inline: 6px; gap: 3px; }
+  .dws-grid { display: block; height: auto; }
+  .dws-index { border: 0; border-bottom: 1px solid var(--dws-line); border-radius: 0; }
+  .dws-index h2 { padding: 10px 14px 4px; }
+  .dws-list-scroll { max-height: 35vh; padding: 4px 8px 8px; }
+  .dws-detail { overflow: visible; padding: 15px; scroll-margin-top: 10px; }
+  #content:not([data-has-source=true]) .dws-detail { min-height: 156px; }
+  .dws-range-toolbar { gap: 4px 7px; }
+  .dws-range-options button { padding-inline: 8px; }
+  #range-editor label { flex: 1 1 156px; }
+  #range input, #destination { width: 100%; }
+  .dws-archive { padding: 10px 12px; }
+  .dws-archive-hint { display: none; }
+  .dws-archive .dws-controls label { flex: 1 1 100%; }
+}

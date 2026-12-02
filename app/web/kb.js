@@ -1159,6 +1159,7 @@ async function initialize() {
   $('global-jobs').hidden = !model.systemAdmin || !(allows('source_config') || allows('source_tasks') || allows('source_acl'));
   $('account-link').hidden = !localWorkspace;
   $('personal-files').hidden = !localWorkspace || !allows('personal');
+  $('dingtalk-workspace').hidden = !localWorkspace;
   $('user-admin-link').hidden = !localWorkspace || !model.systemAdmin;
   renderSpaces();
   const stored = sessionStorage.getItem(returnKey);
@@ -1166,6 +1167,11 @@ async function initialize() {
   const current = new URL(location.href);
   const target = stored && current.pathname === '/kb' ? new URL(stored, location.origin) : current;
   const sameOrigin = target.origin === location.origin;
+  // 钉钉页沿用登录流程已允许的工作台回跳地址。
+  if (localWorkspace && target.searchParams.get('view') === 'dingtalk') {
+    location.replace('/kb/dingtalk');
+    return;
+  }
   if (localWorkspace && target.searchParams.get('view') === 'personal') {
     if (!model.personalSpace) model.personalSpace = (await request('/api/v1/me/personal-space', { method: 'POST' })).data;
     await switchSpace(model.personalSpace);

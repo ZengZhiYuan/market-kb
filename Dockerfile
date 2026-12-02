@@ -4,7 +4,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates ffmpeg fonts-noto-cjk libreoffice-calc libreoffice-impress libreoffice-writer poppler-utils \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 kb \
-    && useradd --uid 10001 --gid 10001 --home-dir /tmp/kb-home --no-create-home kb
+    && useradd --uid 10001 --gid 10001 --home-dir /tmp/kb-home --no-create-home kb \
+    && install -d -m 0700 -o 10001 -g 10001 /var/lib/kb-employee-dws
 
 WORKDIR /srv/kb
 ENV UV_PYTHON_DOWNLOADS=never \

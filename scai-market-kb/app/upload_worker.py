@@ -8,7 +8,7 @@ from app.authorized_imports import reconstructed_export
 from app.ingest import advance_run_if_done, run_record
 from app.ingest_archive import CaptureItem, StagedBlob, store_version, validate_entry
 from app.item_access import ItemAccess
-from app.object_storage import OSSStorage, ObjectStore, StorageError
+from app.object_storage import OSSStorage, ObjectStore, StorageError, matches_upload_staging_key, object_key
 from app.outbox import OutboxTask, PermanentTaskError, RetryableTaskError, enqueue
 from app.source_scopes import load_scope
 from app.upload_validation import InvalidUpload, validate_bytes
@@ -40,6 +40,9 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
     if upload.bucket != store.bucket or upload.parts is None:
         record_failure(connection, upload, task, "UPLOAD_STORAGE_OR_MANIFEST_INVALID")
         return
+    if not matches_upload_staging_key(upload.key, upload.id):
+        record_failure(connection, upload, task, "UPLOAD_OSS_KEY_MISMATCH")
+        return
 
     if corp is not None and connection.execute("SELECT to_regclass('kb_user') IS NOT NULL").fetchone()[0]:
         record_failure(connection, upload, task, "UPLOAD_LEGACY_IDENTITY_REVOKED")
@@ -49,7 +52,8 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
         if imported is not None and imported.locator is not None and imported.kind.startswith("MEETING_"):
             scope = load_scope(connection, imported.scope_id, task.trace_id)
             reconstructed_export(imported.locator, scope, task.trace_id)
-        final_key = f"final/uploads/{upload.id}/{upload.sha256}" if imported is None or imported.locator is None else (
+        final_key = object_key(
+            f"final/uploads/{upload.id}/{upload.sha256}" if imported is None or imported.locator is None else
             f"final/ingest/{imported.connection_id}/{imported.source_id}/{upload.sha256}"
         )
         if upload.multipart_id:

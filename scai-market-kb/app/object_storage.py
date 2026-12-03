@@ -1,11 +1,31 @@
 import os
+import re
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import BinaryIO, ContextManager, Iterator, Protocol
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import alibabacloud_oss_v2 as oss
 from requests.exceptions import RequestException
+
+
+def object_key(relative_key: str) -> str:
+    prefix = os.environ.get("OSS_OBJECT_PREFIX", "")
+    if not prefix:
+        return relative_key
+    directory = prefix.removesuffix("/")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*", directory) or any(
+        part in {".", ".."} for part in directory.split("/")
+    ):
+        raise ValueError("OSS_OBJECT_PREFIX must be a relative object prefix, for example sc-market-kb/test/")
+    return f"{directory}/{relative_key}"
+
+
+def matches_upload_staging_key(key: str, upload_id: UUID) -> bool:
+    original = f"staging/uploads/{upload_id}"
+    # Existing sessions retain the exact key that was signed before enabling a prefix.
+    return key in (object_key(original), original)
 
 
 class StorageError(RuntimeError):
@@ -58,6 +78,7 @@ class OSSStorage:
 
     @classmethod
     def from_env(cls) -> "OSSStorage | None":
+        object_key("")  # Validate the namespace before accepting traffic, even if OSS is disabled.
         region, bucket, endpoint = (os.environ.get(key, "").strip() for key in ("OSS_REGION", "OSS_BUCKET", "OSS_ENDPOINT"))
         if not any((region, bucket, endpoint)):
             return None
@@ -74,6 +95,8 @@ class OSSStorage:
         return cls(oss.Client(config), bucket)
 
     def start_multipart(self, key: str, content_type: str) -> str:
+        if not key.startswith(object_key("staging/uploads/")):
+            raise StorageError("OSS_WRITE_OUTSIDE_PREFIX")
         with storage_operation():
             return self.client.initiate_multipart_upload(oss.InitiateMultipartUploadRequest(
                 bucket=self.bucket, key=key, content_type=content_type,
@@ -107,9 +130,10 @@ class OSSStorage:
             self.client.abort_multipart_upload(oss.AbortMultipartUploadRequest(bucket=bucket, key=key, upload_id=upload_id))
 
     def list_final_objects(self, cursor: str | None) -> tuple[list[tuple[str, datetime]], str | None]:
+        prefix = object_key("final/")
         with storage_operation():
             result = self.client.list_objects_v2(oss.ListObjectsV2Request(
-                bucket=self.bucket, prefix="final/", max_keys=500, continuation_token=cursor,
+                bucket=self.bucket, prefix=prefix, max_keys=500, continuation_token=cursor,
             ))
         after = result.next_continuation_token
         contents = result.contents
@@ -118,7 +142,7 @@ class OSSStorage:
             raise StorageError("OSS_LIST_PAGE_INVALID")
         objects = []
         for obj in contents or ():
-            if (not isinstance(obj.key, str) or not obj.key.startswith("final/") or not obj.key.isprintable()
+            if (not isinstance(obj.key, str) or not obj.key.startswith(prefix) or not obj.key.isprintable()
                     or not isinstance(obj.last_modified, datetime) or obj.last_modified.utcoffset() is None):
                 raise StorageError("OSS_LIST_OBJECT_INVALID")
             objects.append((obj.key, obj.last_modified))
@@ -143,6 +167,8 @@ class OSSStorage:
                 yield chunks()
 
     def put(self, key: str, body: BinaryIO, content_type: str, size: int) -> None:
+        if not key.startswith(object_key("final/")):
+            raise StorageError("OSS_WRITE_OUTSIDE_PREFIX")
         with storage_operation():
             self.client.put_object(oss.PutObjectRequest(
                 bucket=self.bucket, key=key, body=body, content_type=content_type, content_length=size,

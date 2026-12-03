@@ -7,6 +7,7 @@ from app.dingtalk.capture.chat import DwsChat
 from app.dingtalk.capture.drive import DwsDrive
 from app.dingtalk.capture.minutes import DwsMinutes
 from app.dingtalk.capture.runtime import DwsRunner
+from app.dingtalk.settings import setting
 from app.feishu_capture import FeishuAPI, FeishuChat
 from app.feishu_drive import FeishuDrive
 from app.feishu_minutes import FeishuMinutes
@@ -54,7 +55,7 @@ def configured_adapters() -> dict[str, SourceAdapter]:
         "TENCENT_MEETING": TencentMeeting(TencentAPI(), RemoteMedia(os.environ.get("TENCENT_MEETING_MEDIA_HOSTS", ""), "TENCENT_MEETING")),
         "WECOM": CollaborationAdapter(WeComChat(WeComSDK(), wecom), WeComDrive(wecom, RemoteMedia(os.environ.get("WECOM_MEDIA_HOSTS", ""), "WECOM"))),
     }
-    executable = os.environ.get("DWS_EXECUTABLE", "").strip()
+    executable = setting("DWS_EXECUTABLE").strip()
     if executable:
         runner = DwsRunner(Path(executable))
         adapters["DINGTALK"] = CollaborationAdapter(DwsChat(runner), DwsDrive(runner))

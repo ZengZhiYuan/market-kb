@@ -86,7 +86,7 @@ class DingTalkDirectory:
         self.client = client
 
     def directory_call(
-        self, step: str, path: str, token: str, body: dict[str, int | bool] | None = None
+        self, step: str, path: str, token: str, body: dict[str, int | bool | str] | None = None
     ) -> dict[str, Any]:
         url = f"{API_ROOT}{path}?{urlencode({'access_token': token})}"
         response = self.client.send(step, Request(url)) if body is None else self.client.post(step, url, body)

@@ -1,6 +1,5 @@
 import argparse
 import logging
-import os
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -11,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from app.database import connect_database
 from app.audit import append_audit
 from app.config import ORG_SNAPSHOT_MAX_SECONDS, require_database_url
+from app.dingtalk.settings import setting
 from app.migrate import MigrationError, load_migrations, verify_schema
 
 
@@ -121,7 +121,7 @@ def main():
         if len(raw) > 65536:
             raise BootstrapError("PILOT_MANIFEST_TOO_LARGE")
         spec = SpaceManifest.model_validate_json(raw) if args.local_spaces else PilotSpec.model_validate_json(raw)
-        if isinstance(spec, PilotSpec) and os.environ.get("DINGTALK_CORP_ID") != spec.corp_id:
+        if isinstance(spec, PilotSpec) and setting("DINGTALK_CORP_ID").strip() != spec.corp_id:
             raise BootstrapError("PILOT_MANIFEST_TENANT_MISMATCH")
         with connect_database(require_database_url(), autocommit=True, connect_timeout=5) as connection:
             verify_schema(connection, load_migrations())

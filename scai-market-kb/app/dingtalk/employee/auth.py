@@ -1,7 +1,6 @@
 """钉钉工作台的员工设备授权、管理员看板及代办身份校验。"""
 
 import logging
-import os
 import threading
 from dataclasses import dataclass
 from typing import Literal
@@ -16,9 +15,14 @@ from pydantic import Field
 
 from app.database import connect_database
 from app.audit import append_audit
+from app.dingtalk.employee.binding_state import (
+    cancel_first_binding_attempt, cleanup_revoked_dws, register_attempt_process, revoke_employee_grant,
+    shutdown_attempt_processes, unregister_attempt_process,
+)
 from app.dingtalk.employee.device import (
     DeviceConfigurationError, DeviceLoginError, employee_environment, employee_executable, login_device, logout_slot, safe_profile,
 )
+from app.dingtalk.settings import setting
 from app.local_accounts import require_admin
 from app.local_auth import AuthInput, LocalAuthRoute, auth_result, lock_local_web_actor, read_local_session
 from app.web_auth import SESSION_COOKIE, AuthError, auth_connection
@@ -93,7 +97,7 @@ def touch_grant(database_url: str, grant: EmployeeGrant) -> None:
 # 管理看板以知识库已开户员工为基数。设备提示只在本人详情投影中返回。
 DIRECTORY = """
  SELECT u.id AS owner_id,u.login_name,u.display_name,u.status AS account_status,u.login_method,
-        i.id AS binding_id,i.corp_id,i.external_user_id,g.version,g.verified_at,
+        i.id AS binding_id,i.corp_id,i.external_user_id,i.scan_login_enabled,g.version,g.verified_at,
         g.confirmed_at,g.consent_version,a.reason,a.verification_url,a.user_code,a.expires_at,
         CASE WHEN a.state='PENDING' AND a.identity_id IS NOT DISTINCT FROM i.id AND (a.expires_at IS NULL OR a.expires_at>clock_timestamp())
                   AND NOT pg_try_advisory_xact_lock(hashtextextended(a.id::text, 19701)) THEN 'PENDING'
@@ -101,7 +105,7 @@ DIRECTORY = """
              WHEN g.identity_id=i.id THEN g.state
              ELSE 'UNAUTHORIZED' END AS state
  FROM kb_user u
- LEFT JOIN LATERAL (SELECT id,corp_id,external_user_id FROM kb_login_identity WHERE user_id=u.id AND provider='DINGTALK'
+ LEFT JOIN LATERAL (SELECT id,corp_id,external_user_id,scan_login_enabled FROM kb_login_identity WHERE user_id=u.id AND provider='DINGTALK'
                     AND revoked_at IS NULL AND (%(corp)s::text IS NULL OR corp_id=%(corp)s)
                     ORDER BY verified_at DESC LIMIT 1) i ON true
  LEFT JOIN dws_employee_grant g ON g.owner_id=u.id
@@ -126,10 +130,13 @@ def _employee(row, *, own=False):
               "accountStatus": row["account_status"], "state": state, "version": row["version"] or 0,
               "loginMethod": row["login_method"], "bindingId": str(row["binding_id"]) if row["binding_id"] else None,
               "corpId": row["corp_id"], "externalUserId": row["external_user_id"],
+              "scanLoginEnabled": bool(row["scan_login_enabled"]) if row["binding_id"] else False,
               "canManageBinding": row["login_method"] == "PASSWORD" and row["account_status"] != "DISABLED",
               "consentVersion": row["consent_version"] or CONSENT_VERSION,
               "confirmedAt": row["confirmed_at"].isoformat() if row["confirmed_at"] else None,
               "verifiedAt": row["verified_at"].isoformat() if row["verified_at"] else None}
+    if own:
+        result["expectedCorpId"] = _corp()
     if own and row["reason"] in MESSAGES:
         result["message"] = MESSAGES[row["reason"]]
     if own and state == "PENDING":
@@ -139,7 +146,7 @@ def _employee(row, *, own=False):
 
 
 def _corp():
-    return os.environ.get("DINGTALK_CORP_ID") or None
+    return setting("DINGTALK_CORP_ID").strip() or None
 
 
 def _one(connection, owner, trace, *, own=False):
@@ -203,7 +210,7 @@ def _watch(connection, attempt, owner, identity, expected, trace, attached):
 
         returned = login_device(attempt, prompt, attached)
         with connection.transaction():
-            # 同管理员维护和停用账号一样先锁员工；先领取当前申请，再在同一事务绑定并激活授权。
+            # 与管理员绑号、停用账号共用员工行锁。只有成功领取原申请的回执才能创建绑定并激活授权。
             account = connection.execute("SELECT login_method FROM kb_user WHERE id=%s AND status='ACTIVE' FOR UPDATE",
                                          (owner,)).fetchone()
             if not account or not connection.execute(
@@ -250,23 +257,9 @@ def _owner_lock(connection, owner):
 
 def register_employee_auth(app: FastAPI, database_url: str) -> None:
     router = APIRouter(prefix="/api/v1/dws", route_class=LocalAuthRoute)
-    processes = {}
-    guard = threading.Lock()
 
-    def stop(attempt):
-        with guard:
-            process = processes.get(attempt)
-            if process and process.poll() is None:
-                process.terminate()
-
-    def shutdown():
-        # 服务正常退出时立即结束本进程持有的设备流；意外退出由数据库会话锁识别失联申请。
-        with guard:
-            for process in processes.values():
-                if process.poll() is None:
-                    process.terminate()
-
-    app.router.add_event_handler("shutdown", shutdown)
+    # 服务正常退出时立即结束本进程持有的设备流；意外退出由数据库会话锁识别失联申请。
+    app.router.add_event_handler("shutdown", shutdown_attempt_processes)
 
     @router.get("/me/authorization")
     def status(request: Request):
@@ -315,15 +308,13 @@ def register_employee_auth(app: FastAPI, database_url: str) -> None:
 
             def run(db):
                 def attached(process):
-                    with guard:
-                        processes[attempt] = process
+                    register_attempt_process(attempt, process)
                     if not db.execute("SELECT 1 FROM dws_employee_attempt WHERE id=%s AND state='PENDING'", (attempt,)).fetchone():
                         process.terminate()
                 try:
                     _watch(db, attempt, owner, identity, profile, trace, attached)
                 finally:
-                    with guard:
-                        processes.pop(attempt, None)
+                    unregister_attempt_process(attempt)
             threading.Thread(target=run, args=(lease,), daemon=True, name="dws-device").start()
             lease = None
             return auth_result(pending, trace, 202)
@@ -339,19 +330,12 @@ def register_employee_auth(app: FastAPI, database_url: str) -> None:
         with auth_connection(database_url, trace) as connection, connection.transaction():
             actor = lock_local_web_actor(connection, request, trace)
             _owner_lock(connection, actor.user_id)
-            attempt = connection.execute("DELETE FROM dws_employee_attempt WHERE owner_id=%s RETURNING id",
-                                         (actor.user_id,)).fetchone()
-            grant = connection.execute("""UPDATE dws_employee_grant SET state='REVOKED',
-                    version=version+CASE WHEN state='REVOKED' THEN 0 ELSE 1 END WHERE owner_id=%s RETURNING credential_ref,profile""",
-                                       (actor.user_id,)).fetchone()
+            attempt, grant = revoke_employee_grant(connection, actor.user_id)
             append_audit(connection, actor_kind="USER", actor_user_id=actor.user_id, resource_id=actor.user_id,
                          action="DWS_AUTH_REVOKED", result="SUCCESS", trace_id=trace)
             result = _one(connection, actor.user_id, trace, own=True)
-        if attempt:
-            stop(attempt[0])
-        if grant and not _logout(*grant):
+        if not cleanup_revoked_dws(attempt, grant, owner=actor.user_id, trace=trace, action_label="解除授权"):
             result["message"] = "知识库授权已解除，DWS 本机凭证退出尚未确认。"
-            LOGGER.warning("DWS 本机退出未确认，员工=%s，trace=%s", actor.user_id, trace)
         return auth_result(result, trace)
 
     @router.get("/admin/employees")
@@ -386,14 +370,14 @@ def register_employee_auth(app: FastAPI, database_url: str) -> None:
             if expect != actual or (new_binding is None and actual is None):
                 raise AuthError(409, "REVISION_CONFLICT", "DWS_BINDING_CHANGED", trace,
                                 public_message="员工的钉钉绑定已变化，请刷新后核实。")
-            pending = connection.execute("""SELECT id FROM dws_employee_attempt
-                    WHERE owner_id=%s AND identity_id IS NOT DISTINCT FROM %s::uuid""", (owner, actual)).fetchone()
             if actual:
-                # 先留取这一代的清理对象，数据库触发器随绑定撤销使所有旧任务立即失效。
-                previous = connection.execute("SELECT credential_ref,profile FROM dws_employee_grant WHERE owner_id=%s AND identity_id=%s",
-                                              (owner, actual)).fetchone()
+                # 撤销原身份及其 DWS 授权在同一事务生效，提交后再退出原凭据槽。
+                pending, previous = revoke_employee_grant(connection, owner, identity_id=actual)
                 connection.execute("UPDATE kb_login_identity SET revoked_at=clock_timestamp() WHERE id=%s", (actual,))
             if new_binding:
+                # 管理员绑定身份后，之前的首次设备授权回执不能接管该员工；绑定冲突时取消操作也随事务回滚。
+                first_attempt = cancel_first_binding_attempt(connection, owner)
+                pending = first_attempt or pending
                 try:
                     connection.execute("""INSERT INTO kb_login_identity(user_id,provider,corp_id,external_user_id,verified_by)
                         VALUES (%s,'DINGTALK',%s,%s,%s)""", (owner, *new_binding, actor.user_id))
@@ -404,11 +388,8 @@ def register_employee_auth(app: FastAPI, database_url: str) -> None:
             append_audit(connection, actor_kind="USER", actor_user_id=actor.user_id, resource_id=owner,
                          action="DWS_EMPLOYEE_IDENTITY_VERIFIED" if new_binding else "DWS_EMPLOYEE_IDENTITY_REMOVED",
                          result="SUCCESS", trace_id=trace, details={"previousBindingId":current["bindingId"],"bindingId":result["bindingId"]})
-        if pending:
-            stop(pending[0])
-        if previous and not _logout(*previous):
+        if not cleanup_revoked_dws(pending, previous, owner=owner, trace=trace, action_label="更换绑定"):
             result["message"] = "绑定已更新，原凭证在知识库已失效，DWS 本机退出尚未确认。"
-            LOGGER.warning("DWS 更换绑定后原槽位退出未确认，员工=%s，trace=%s", owner, trace)
         return auth_result(result, trace)
 
     @router.put("/admin/employees/{owner}/binding")

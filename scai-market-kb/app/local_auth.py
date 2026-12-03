@@ -1,5 +1,4 @@
 import hmac
-import os
 import secrets
 import unicodedata
 from datetime import datetime
@@ -18,6 +17,7 @@ from psycopg import Connection
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator
 
 from app.audit import append_audit
+from app.dingtalk.settings import setting
 from app.web_auth import (
     PRIVATE_HEADERS, SESSION_COOKIE, SESSION_PATH, SESSION_TTL_SECONDS, AuthError, auth_connection,
     auth_error_response, csrf_token, digest_token, token_matches_format, verify_web_csrf,
@@ -82,7 +82,7 @@ def auth_result(data: dict, trace: str, status: int = 200) -> JSONResponse:
 
 
 def public_origin() -> str | None:
-    value = os.environ.get("KB_PUBLIC_ORIGIN", "").strip()
+    value = setting("KB_PUBLIC_ORIGIN").strip()
     if not value:
         return None
     parsed = urlsplit(value)
@@ -106,7 +106,7 @@ def verify_local_origin(request: Request, trace: str) -> None:
 
 
 def scan_only() -> bool:
-    value = os.environ.get("KB_DINGTALK_SCAN_ONLY", "false").strip().lower()
+    value = setting("KB_DINGTALK_SCAN_ONLY", "false").strip().lower()
     if value not in {"true", "false"}:
         raise ValueError("KB_DINGTALK_SCAN_ONLY must be true or false")
     return value == "true"

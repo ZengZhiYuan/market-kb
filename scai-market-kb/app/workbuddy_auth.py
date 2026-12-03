@@ -19,6 +19,7 @@ from psycopg.types.json import Jsonb
 from app.audit import append_audit
 from app.config import ORG_SNAPSHOT_MAX_SECONDS
 from app.dingtalk import DingTalkClient
+from app.dingtalk.settings import setting
 from app.item_web_access import read_item_web_actor
 from app.module_access import require_module
 from app.local_auth import LocalSession, lock_local_session, scan_only, secure_cookie, verify_local_origin
@@ -87,10 +88,11 @@ class WorkBuddyConfig:
 
     @classmethod
     def from_env(cls):
-        names = ("WORKBUDDY_CLIENT_ID", "WORKBUDDY_CLIENT_SECRET", "WORKBUDDY_REDIRECT_URI", "KB_PUBLIC_ORIGIN")
+        names = ("WORKBUDDY_CLIENT_ID", "WORKBUDDY_CLIENT_SECRET", "WORKBUDDY_REDIRECT_URI")
         values = tuple(os.environ.get(name, "").strip() for name in names)
-        if not any(values[:3]):
+        if not any(values):
             return None
+        values += (setting("KB_PUBLIC_ORIGIN").strip(),)
         if not all(values):
             raise RuntimeError("Configure all WorkBuddy OAuth variables and the knowledge base public origin")
         pkce = os.environ.get("WORKBUDDY_REQUIRE_PKCE", "true").lower()
@@ -115,10 +117,11 @@ class CodexConfig(WorkBuddyConfig):
 
     @classmethod
     def from_env(cls):
-        names = ("CODEX_MCP_CLIENT_ID", "CODEX_MCP_CURSOR_SECRET", "CODEX_MCP_REDIRECT_URI", "KB_PUBLIC_ORIGIN")
+        names = ("CODEX_MCP_CLIENT_ID", "CODEX_MCP_CURSOR_SECRET", "CODEX_MCP_REDIRECT_URI")
         values = tuple(os.environ.get(name, "").strip() for name in names)
-        if not any(values[:3]):
+        if not any(values):
             return None
+        values += (setting("KB_PUBLIC_ORIGIN").strip(),)
         if not all(values):
             raise RuntimeError("Configure all Codex MCP variables and the knowledge base public origin")
         return cls(*values)

@@ -16,6 +16,7 @@ from pydantic import Field, StringConstraints, ValidationError, field_validator,
 from app.audit import append_audit
 from app.module_access import effective_modules, require_module
 from app.config import require_database_url
+from app.dingtalk.employee.binding_state import cleanup_revoked_dws, revoke_employee_grant
 from app.idempotency import complete_request, request_key_digest, reserve_request
 from app.local_auth import (
     ENROLLMENT_SECONDS, AuthInput, LocalAuthRoute, LocalSession, NamedLoginInput, auth_result, login_key, read_local_session,
@@ -125,12 +126,14 @@ def require_revision(connection: Connection, target: UUID, revision: int, trace:
     return row
 
 
-def create_account(connection: Connection, body: UserCreate, trace: str) -> UUID:
+def create_account(connection: Connection, body: UserCreate, trace: str, *, new_user_id: UUID | None = None) -> UUID:
     values = (body.login_name, login_key(body.login_name), body.display_name)
     try:
         if body.existing_user_id is None:
             user, = connection.execute(
-                "INSERT INTO kb_user (login_name,login_name_key,display_name) VALUES (%s,%s,%s) RETURNING id", values,
+                """INSERT INTO kb_user (id,login_name,login_name_key,display_name)
+                   VALUES (coalesce(%s::uuid,gen_random_uuid()),%s,%s,%s) RETURNING id""",
+                (new_user_id, *values),
             ).fetchone()
             return user
         adopted = connection.execute(
@@ -176,12 +179,16 @@ def require_alternate_admin(connection: Connection, user: UUID, trace: str) -> N
         raise account_conflict(trace, "LOCAL_LAST_ADMIN", "请先保留另一名有效的系统管理员。")
 
 
-def update_account(connection: Connection, user: UUID, row: dict, body: UserUpdate, trace: str) -> dict:
+def update_account(connection: Connection, user: UUID, row: dict, body: UserUpdate, trace: str,
+                   *, cleanup: list[tuple[UUID | None, tuple[UUID, str] | None]] | None = None) -> dict:
     status = row["status"]
     if body.status == "DISABLED" and status != "DISABLED":
         require_alternate_admin(connection, user, trace)
         revoke_sessions_and_codes(connection, user)
         revoke_enrollment(connection, user)
+        revoked = revoke_employee_grant(connection, user)
+        if cleanup is not None:
+            cleanup.append(revoked)
         status = "DISABLED"
     if body.status == "ACTIVE" and status == "DISABLED":
         if row["login_name"] is None:
@@ -307,11 +314,16 @@ def register_local_accounts(app: FastAPI, database_url: str) -> None:
     @router.patch("/{user_id}")
     def update(user_id: UUID, body: UserUpdate, request: Request) -> JSONResponse:
         revision = revision_header(request, request.state.trace_id)
+        cleanup: list[tuple[UUID | None, tuple[UUID, str] | None]] = []
 
         def change(connection: Connection, _actor: UUID, trace: str) -> tuple[dict, dict]:
             row = require_revision(connection, user_id, revision, trace)
-            return update_account(connection, user_id, row, body, trace), {}
-        return admin_write(request, database_url, "ACCOUNT_UPDATED", body, change, target=user_id, revision=revision)
+            return update_account(connection, user_id, row, body, trace, cleanup=cleanup), {}
+
+        response = admin_write(request, database_url, "ACCOUNT_UPDATED", body, change, target=user_id, revision=revision)
+        for attempt, grant in cleanup:
+            cleanup_revoked_dws(attempt, grant, owner=user_id, trace=request.state.trace_id, action_label="停用账号")
+        return response
 
     @router.post("/{user_id}/enrollment", status_code=201)
     def issue(user_id: UUID, body: EnrollmentIssue, request: Request) -> JSONResponse:

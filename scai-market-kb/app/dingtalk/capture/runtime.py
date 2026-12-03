@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
 from app.dingtalk.payload import read_json
+from app.dingtalk.settings import setting
 from app.outbox import PermanentTaskError, RetryableTaskError
 from app.source_contract import CaptureScope
 
@@ -28,8 +29,19 @@ class DwsRunner:
         corp, separator, user = identity.partition(":")
         if not separator or corp != scope.tenant or not PROFILE_PART.fullmatch(corp) or not PROFILE_PART.fullmatch(user):
             raise PermanentTaskError("DINGTALK_CAPTURE_PROFILE_NOT_CONFIGURED")
-        keys = ("PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "DWS_CONFIG_DIR")
-        environment = {key: os.environ[key] for key in keys if key in os.environ}
+        allowed = {
+            "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR",
+            "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+            "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+            "DWS_PROXY", "DWS_NO_PROXY", "DWS_CHANNEL", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        }
+        environment = {key: value for key, value in os.environ.items() if key.upper() in allowed}
+        if config_dir := setting("DWS_CONFIG_DIR"):
+            environment["DWS_CONFIG_DIR"] = config_dir
+        client_id = setting("DWS_CLIENT_ID")
+        client_secret = setting("DWS_CLIENT_SECRET")
+        if client_id and client_secret:
+            environment.update({"DWS_CLIENT_ID": client_id, "DWS_CLIENT_SECRET": client_secret})
         environment["DWS_NO_SKILLS"] = "1"
         if workspace is None:
             with TemporaryDirectory(prefix="kb-dws-") as temporary:
@@ -41,28 +53,47 @@ class DwsRunner:
             try:
                 call = subprocess.run([str(self.executable), "--profile", profile, *arguments, "--format", "json"],
                                       input=b"", stdout=output, stderr=errors, cwd=workspace, env=environment,
-                                      check=False, timeout=240)
+                                      check=False, timeout=240,
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except subprocess.TimeoutExpired:
                 raise RetryableTaskError("DINGTALK_CLI_TIMEOUT") from None
             except OSError:
                 raise PermanentTaskError("DINGTALK_CLI_NOT_EXECUTABLE") from None
-            if call.returncode:
+            output.seek(0)
+            raw_output = output.read(MAX_JSON + 1)
+            if len(raw_output) > MAX_JSON:
+                raise PermanentTaskError("DINGTALK_CLI_RESPONSE_TOO_LARGE")
+            parsed_output = None
+            if raw_output:
+                try:
+                    parsed_output = read_json(raw_output)
+                except PermanentTaskError:
+                    parsed_output = None
+            if (call.returncode or not isinstance(parsed_output, dict) or parsed_output.get("ok") is False
+                    or parsed_output.get("success") is False or isinstance(parsed_output.get("error"), dict)):
                 errors.seek(0)
                 raw = errors.read(200_000)
+                error = None
                 try:
                     error = read_json(raw).get("error")
                 except PermanentTaskError:
+                    if isinstance(parsed_output, dict):
+                        error = parsed_output.get("error")
+                if not isinstance(error, dict):
                     raise PermanentTaskError("DINGTALK_CLI_UNCLASSIFIED_FAILURE") from None
-                if isinstance(error, dict) and error.get("retryable") is True:
+                category = error.get("category") or error.get("type")
+                if error.get("retryable") is True:
                     raise RetryableTaskError("DINGTALK_CLI_RETRYABLE")
-                if isinstance(error, dict) and error.get("category") in {"auth", "permission", "authorization"}:
+                if category in {"auth", "permission", "authorization"}:
                     raise PermanentTaskError("DINGTALK_CLI_SCOPE_UNAUTHORIZED")
                 raise PermanentTaskError("DINGTALK_CLI_REJECTED")
-            output.seek(0)
-            raw = output.read(MAX_JSON + 1)
-            if len(raw) > MAX_JSON:
-                raise PermanentTaskError("DINGTALK_CLI_RESPONSE_TOO_LARGE")
-            return read_json(raw)
+            if isinstance(parsed_output.get("data"), dict):
+                data = parsed_output["data"]
+                pagination = (parsed_output.get("meta") or {}).get("pagination") or {}
+                if pagination.get("next_token") is not None:
+                    data = {**data, "nextToken": pagination["next_token"]}
+                return data
+            return parsed_output
 
 
 def checkpoint_for(scope: CaptureScope, start: datetime, end: datetime, checkpoint: dict | None) -> tuple[int, str | None]:

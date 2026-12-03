@@ -13,6 +13,7 @@ from app.dingtalk import DingTalkClient
 from app.dingtalk.employee.auth import register_employee_auth
 from app.dingtalk.employee.routes import register_employee_content
 from app.dingtalk.login import configured_scan_client, register_dingtalk_login, scan_admin_ready
+from app.dingtalk.settings import validate_settings
 from app.file_gateway import register_file_gateway
 from app.ingest_routes import register_ingest
 from app.item_lifecycle import register_item_lifecycle
@@ -47,6 +48,7 @@ def create_app(
     workbuddy: WorkBuddyConfig | None = None,
     codex: CodexConfig | None = None,
 ) -> FastAPI:
+    validate_settings()
     if database_url is None:
         database_url = require_database_url()
     migrations = load_migrations()

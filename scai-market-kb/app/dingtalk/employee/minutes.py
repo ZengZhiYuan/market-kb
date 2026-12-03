@@ -39,7 +39,7 @@ class EmployeeMinutes:
             cursor = None
             seen = set()
             while True:
-                args = ["minutes", "+list-" + scope]
+                args = ["minutes", "+list-" + scope, "--limit", "50"]
                 if cursor is not None:
                     args += ["--cursor", cursor]
                 data = self.call(args)

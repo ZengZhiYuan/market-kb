@@ -22,8 +22,8 @@ def conversation_row(row):
         raise DwsContentError("DWS_CONVERSATION_KIND_UNKNOWN")
     detail = {"id": identity, "title": row.get("title") or row.get("name") or row.get("conversationName") or identity,
               "kind": kind}
-    # 原子会话目录保留对方的精确身份。目录若只给显示名，使用 DWS 的唯一名称解析，再逐条核对会话 ID。
-    target = ("--conversation-id", identity)
+    # 原子会话目录保留对方的精确身份。群聊使用公开的 --group 参数；单聊若只给显示名则通过唯一名称解析并核对会话 ID。
+    target = ("--group", identity)
     if kind == "DIRECT":
         target = ("--user-query", detail["title"]) if detail["title"] != identity else None
         for key, flag in (("peerOpenDingTalkId", "--open-dingtalk-id"), ("targetOpenDingTalkId", "--open-dingtalk-id"),
@@ -116,9 +116,10 @@ class EmployeeChats:
         page = self.call(args)
         if type(page.get("complete")) is not bool or type(page.get("hasMore")) is not bool:
             raise DwsContentError("DWS_MESSAGE_PAGE_INVALID")
-        from_verified_target = target[0] != "--user-query"
+        page_cid = page.get("conversationId") or page.get("openConversationId")
+        from_verified_target = target[0] != "--user-query" or page_cid == detail["id"]
         rows = [message_row(row, detail, in_list=from_verified_target) for row in objects(page.get("messages"))]
-        if not rows and not from_verified_target:
+        if not rows and not from_verified_target and start is None and end is None and cursor is None:
             raise DwsContentError("DWS_DIRECT_PEER_UNVERIFIED", 422)
         following = page_cursor(page.get("nextPageToken"), {str(cursor)}) if page["hasMore"] else None
         return {"items": rows, "nextCursor": following, "complete": page["complete"] and not page.get("partial") and not page.get("failures")}

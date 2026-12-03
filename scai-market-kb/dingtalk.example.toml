@@ -1,0 +1,19 @@
+# 复制为同目录的 dingtalk.toml。环境变量优先；修改后重启使用配置的服务。
+[login]
+# 企业应用和回调地址配置完成后，将 enabled 改为 true。
+enabled = true
+scan_only = false
+# corp_id = "填写企业 CorpId"
+# client_id = "填写企业应用 Client ID"
+# client_secret = "填写企业应用 Client Secret"  # 也可仅在 .env 中设置 DINGTALK_CLIENT_SECRET
+# public_origin = "http://127.0.0.1:8000"
+# redirect_uri = "http://127.0.0.1:8000/auth/dingtalk/callback"
+
+[dws]
+# 使用服务账号能访问的绝对路径；Web 与员工归档 worker 共享同一个员工凭据目录。
+# executable = "C:/tools/dws.exe"
+# employee_state_dir = "C:/kb-private/employee-dws"
+# config_dir = "C:/kb-private/dws"
+# 仅当 DWS 使用自建应用时填写以下两个字段。
+# client_id = "填写 DWS 应用 Client ID"
+# client_secret = "填写 DWS 应用 Client Secret"

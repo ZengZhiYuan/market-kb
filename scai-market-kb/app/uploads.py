@@ -17,7 +17,7 @@ from app.idempotency import complete_request, request_key_digest, reserve_reques
 from app.item_access import ItemAccess
 from app.item_web_access import lock_item_web_actor, read_item_web_actor
 from app.module_access import require_module
-from app.object_storage import ObjectStore, StorageError
+from app.object_storage import ObjectStore, StorageError, matches_upload_staging_key, object_key
 from app.outbox import enqueue
 from app.source_contract import Provider
 from app.upload_validation import FORMATS
@@ -202,10 +202,16 @@ def upload_seconds(upload: Upload, now: datetime, trace_id: str) -> int:
     return min(seconds, 600)
 
 
-def initiation_response(store: ObjectStore, upload: Upload, now: datetime, trace_id: str) -> dict:
-    seconds = upload_seconds(upload, now, trace_id)
+def require_upload_location(store: ObjectStore, upload: Upload, trace_id: str) -> None:
     if upload.bucket != store.bucket:
         raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", "UPLOAD_OSS_BUCKET_MISMATCH", trace_id)
+    if not matches_upload_staging_key(upload.key, upload.id):
+        raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", "UPLOAD_OSS_KEY_MISMATCH", trace_id)
+
+
+def initiation_response(store: ObjectStore, upload: Upload, now: datetime, trace_id: str) -> dict:
+    seconds = upload_seconds(upload, now, trace_id)
+    require_upload_location(store, upload, trace_id)
     data = {"uploadId": str(upload.id), "mode": "MULTIPART" if upload.multipart_id else "SINGLE", "expiresAt": upload.expires.isoformat()}
     if upload.multipart_id:
         data.update(partSize=PART_SIZE, partCount=upload.part_count)
@@ -298,7 +304,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
             else:
                 authorize_target(access, spec)
                 upload_id = uuid4()
-                stage = f"staging/uploads/{upload_id}"
+                stage = object_key(f"staging/uploads/{upload_id}")
                 multipart = store.start_multipart(stage, spec.content_type) if spec.size > PART_SIZE else None
                 connection.execute(
                     """
@@ -329,8 +335,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
             if upload.multipart_id is None or len(set(body.partNumbers)) != len(body.partNumbers) or max(body.partNumbers) > upload.part_count:
                 raise invalid_upload("UPLOAD_PART_NUMBERS_INVALID", trace_id)
             store = require_store(storage, trace_id)
-            if upload.bucket != store.bucket:
-                raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", "UPLOAD_OSS_BUCKET_MISMATCH", trace_id)
+            require_upload_location(store, upload, trace_id)
             return result(trace_id, {"parts": [
                 {"partNumber": number, **store.sign_put(upload.key, min(PART_SIZE, upload.size - (number - 1) * PART_SIZE),
                                                           seconds, upload_id=upload.multipart_id, part_number=number)}
@@ -357,7 +362,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
                 if upload.state == "CREATED":
                     authorize_target(access, upload)
                     upload_seconds(upload, access.now, trace_id)
-                    require_store(storage, trace_id)
+                    require_upload_location(require_store(storage, trace_id), upload, trace_id)
                     connection.execute("UPDATE upload_session SET state = 'VERIFYING', completion_parts = %s WHERE id = %s",
                                        (Jsonb(manifest), upload.id))
                     enqueue(connection, event_type=UPLOAD_VERIFY, aggregate_id=upload.id, dedupe_key=f"upload:{upload.id}",

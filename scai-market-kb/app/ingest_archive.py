@@ -9,7 +9,7 @@ from psycopg.types.json import Jsonb
 
 from app.audit import append_audit
 from app.ingest import EXTERNAL_STATES, Observation, Run, advance_run_if_done, lock_scope_for_run, observe_source, run_record, scope_is_current
-from app.object_storage import ObjectStore, StorageError
+from app.object_storage import ObjectStore, StorageError, object_key
 from app.outbox import ERROR_CODE, OutboxTask, PermanentTaskError, RetryableTaskError, enqueue
 from app.source_contract import Artifact, CaptureScope, SourceAdapter
 from app.source_scopes import load_scope
@@ -46,7 +46,7 @@ def fetch_and_verify(scope: CaptureScope, entry: Artifact, adapter: SourceAdapte
         raise PermanentTaskError("INGEST_FILE_DECLARATION_INVALID")
     if len(declaration.sha256) != 64 or any(character not in "0123456789abcdef" for character in declaration.sha256):
         raise PermanentTaskError("INGEST_FILE_DECLARATION_INVALID")
-    key = f"final/ingest/{scope.connection_id}/{source_id}/{declaration.sha256}"
+    key = object_key(f"final/ingest/{scope.connection_id}/{source_id}/{declaration.sha256}")
     with TemporaryFile() as file:
         with adapter.read_file(scope, entry) as source:
             validate_bytes(source, file, declaration.size, declaration.sha256, declaration.mime)

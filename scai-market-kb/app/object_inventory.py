@@ -9,7 +9,7 @@ from psycopg import Connection
 from app.database import connect_database
 from app.config import require_database_url
 from app.migrate import load_migrations, verify_schema
-from app.object_storage import OSSStorage, StorageError
+from app.object_storage import OSSStorage, StorageError, object_key
 
 
 LOGGER = logging.getLogger(__name__)
@@ -67,8 +67,8 @@ def main() -> None:
     except psycopg.Error as error:
         LOGGER.error("final_object_inventory_database_failed trace_id=%s sqlstate=%s error_type=%s", trace, error.sqlstate, type(error).__name__)
         raise SystemExit(1) from None
-    LOGGER.info("final_object_inventory trace_id=%s scanned=%d registered=%d unregistered=%d recent=%d",
-                trace, scanned, registered, missing, recent)
+    LOGGER.info("final_object_inventory trace_id=%s prefix=%r scanned=%d registered=%d unregistered=%d recent=%d",
+                trace, object_key("final/"), scanned, registered, missing, recent)
     if missing:
         raise SystemExit(2)
 

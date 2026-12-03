@@ -9,7 +9,7 @@ from psycopg import Connection
 
 from app.audit import append_audit
 from app.file_gateway import Blob, CONVERSIONS, original
-from app.object_storage import OSSStorage, ObjectStore, StorageError
+from app.object_storage import OSSStorage, ObjectStore, StorageError, object_key
 from app.outbox import OutboxTask, RetryableTaskError
 from app.upload_validation import InvalidUpload, matches_format, validate_bytes
 
@@ -73,7 +73,7 @@ def render_preview(storage: ObjectStore, blob: Blob, mime: str, task: OutboxTask
             contents.seek(0)
             sha256 = hashlib.file_digest(contents, "sha256").hexdigest()
             contents.seek(0)
-            key = f"final/previews/{task.aggregate_id}/{sha256}"
+            key = object_key(f"final/previews/{task.aggregate_id}/{sha256}")
             storage.put(key, contents, mime, size)
         with storage.open(storage.bucket, key) as chunks, TemporaryFile() as verified:
             validate_bytes(chunks, verified, size, sha256, mime)

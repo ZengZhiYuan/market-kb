@@ -141,6 +141,19 @@ def require_oauth(oauth: DingTalkClient | None, trace_id: str) -> DingTalkClient
     return oauth
 
 
+def dingtalk_callback_code(request: Request) -> str | None:
+    # 钉钉网页登录可能同时返回同一个临时码的两个别名，每个键只能出现一次。
+    auth_codes = request.query_params.getlist("authCode")
+    codes = request.query_params.getlist("code")
+    if len(auth_codes) > 1 or len(codes) > 1 or (auth_codes and codes and auth_codes != codes):
+        return None
+    values = auth_codes or codes
+    if not values:
+        return None
+    value = values[0]
+    return value if 0 < len(value) <= 4096 and value.isascii() and value.isprintable() else None
+
+
 def consume_state(
     database_url: str,
     config: DingTalkConfig,
@@ -336,6 +349,9 @@ def valid_return_path(target: str | None) -> bool:
 def valid_local_return_path(target: str | None) -> bool:
     if not isinstance(target, str) or len(target) > 2048 or any(char.isspace() or char == "\\" for char in target):
         return False
+    # 允许从钉钉工作台发起登录后回跳；授权员工和授权状态由知识库会话决定。
+    if target == "/kb/dingtalk":
+        return True
     if re.fullmatch(r"/(?:codex/)?oauth/continue\?resume=[A-Za-z0-9_-]{43}", target):
         return True
     path, _, _query = target.partition("?")
@@ -392,9 +408,8 @@ def register_web_auth(app: FastAPI, database_url: str, oauth: DingTalkClient | N
         provider = require_oauth(oauth, trace_id)
         config = provider.config
         states = request.query_params.getlist("state")
-        codes = request.query_params.getlist("authCode")
         state = states[0] if len(states) == 1 else ""
-        code = codes[0] if len(codes) == 1 and 0 < len(codes[0]) <= 4096 else None
+        code = dingtalk_callback_code(request)
         trace_id, return_to = consume_state(database_url, config, state, request.cookies.get(STATE_COOKIE), code, trace_id)
         if request.query_params.get("error"):
             raise AuthError(403, "ACTION_FORBIDDEN", "OAUTH_PROVIDER_DENIED", trace_id)

@@ -22,6 +22,15 @@ MIGRATION_LOCK = int.from_bytes(
     signed=True,
 )
 
+# 这两份旧脚本比现行版本多建了 DWS 触发器；历史库触发器已手工清理，
+# 这里只兼容下面两对已核对的文件内容，保留原库台账，也继续拒绝其他内容变更。
+DWS_TRIGGER_MIGRATION_CHECKSUMS = {
+    (24, "0024_employee_dws_auth.sql", "7c69f60177bba896aa4fe7448817a6715311a237cc4bbbb72f366078e0e00142"):
+        "5684f906611cf29310876067d06209fcfd80d421a16954f87b6746edc1d3e68d",
+    (26, "0026_dws_self_binding.sql", "2ebfbdf3fcda2c597939bca961bdad25a58d838ce8fe500b8cc19b6d1ba2cf42"):
+        "a8fbf65817a5e34d5640558394ba66e243f54fe944d2845fdd34203764b40567",
+}
+
 
 class MigrationError(RuntimeError):
     """A migration cannot be applied or the database schema is not ready."""
@@ -90,8 +99,11 @@ def read_history(
         raise MigrationError("Database migration ledger is missing. Run python -m app.migrate.") from error
 
     for index, entry in enumerate(applied):
-        if index >= len(migrations) or entry != migrations[index].ledger_entry:
-            raise MigrationError(f"Migration history differs at version {entry[0]:04d} ({entry[1]})")
+        if index < len(migrations):
+            expected = migrations[index].ledger_entry
+            if entry == expected or (*entry[:2], DWS_TRIGGER_MIGRATION_CHECKSUMS.get(entry)) == expected:
+                continue
+        raise MigrationError(f"Migration history differs at version {entry[0]:04d} ({entry[1]})")
     return applied
 
 

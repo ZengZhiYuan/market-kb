@@ -15,9 +15,16 @@
   </header>
   <main class="identity-main">
     <p id="notice" role="status" aria-live="polite" class="identity-note" hidden></p>
-    <section id="guest" class="identity-section" hidden>
-      <h1 id="guest-heading">登录</h1>
-      <div class="identity-actions" id="scan-login" hidden><a class="primary action" id="scan-login-link" href="/auth/dingtalk/start">钉钉扫码登录</a></div>
+    <section id="guest" class="identity-section login-card" hidden>
+      <div class="login-card-head">
+        <h1 id="guest-heading">登录</h1>
+        <p id="guest-subtitle" class="identity-note">登录宋城企业知识库，浏览空间资料或进入钉钉工作台。</p>
+      </div>
+      <div class="scan-login-box" id="scan-login" hidden>
+        <a class="primary action scan-login-button" id="scan-login-link" href="/auth/dingtalk/start">钉钉扫码登录</a>
+        <p id="scan-login-hint" class="identity-note scan-login-hint">使用已开通的企业钉钉账号扫码登录知识库，进入钉钉工作台后可按需完成 DWS 资料读取授权。</p>
+      </div>
+      <div id="login-divider" class="login-divider" hidden><span>或使用本地账号密码</span></div>
       <form id="sign-in" class="identity-form" method="post">
         <label>登录名<input name="loginName" autocomplete="username" maxlength="128" required></label>
         <label>密码<input type="password" name="password" autocomplete="current-password" maxlength="128" required></label>
@@ -57,18 +64,75 @@
       </div>
     </section>
     <section id="admin-users" class="identity-admin" hidden>
-      <div class="identity-section">
-        <h1>员工账号</h1>
+      <header class="account-page-heading">
+        <h1>员工账号管理</h1>
+        <a href="/kb">返回知识空间</a>
+      </header>
+      <aside class="account-roster identity-section" aria-labelledby="account-roster-heading">
+        <h2 id="account-roster-heading">已有账号</h2>
         <ul id="user-rows" class="identity-users"></ul>
         <button type="button" id="more-users" hidden>加载更多</button>
+      </aside>
+      <div class="account-workspace">
+      <div id="account-onboarding" class="identity-section" hidden>
+        <section id="dingtalk-onboarding" class="account-card picker-card" hidden>
+          <fieldset id="dingtalk-employee-controls" aria-labelledby="dingtalk-onboarding-heading">
+            <div class="picker-heading">
+              <h2 id="dingtalk-onboarding-heading">从钉钉通讯录开户</h2>
+              <button id="dingtalk-directory-open" type="button">浏览钉钉通讯录</button>
+            </div>
+            <div id="dingtalk-department-browser" hidden>
+              <div class="picker-navigation">
+                <nav id="dingtalk-department-path" aria-label="当前部门路径"></nav>
+                <button id="dingtalk-department-back" type="button" class="quiet" hidden>返回上级</button>
+              </div>
+              <div class="picker-columns">
+                <section class="picker-pane" aria-labelledby="picker-departments-heading">
+                  <h3 id="picker-departments-heading">下级部门</h3>
+                  <input id="dingtalk-department-query" type="search" aria-label="筛选下级部门" placeholder="筛选下级部门" autocomplete="off">
+                  <ul id="dingtalk-department-select" class="picker-list" aria-label="下级部门"></ul>
+                </section>
+                <form id="dingtalk-employee-create-form" class="picker-pane" method="post" aria-labelledby="picker-employees-heading">
+                  <div class="picker-pane-title"><h3 id="picker-employees-heading">直属员工</h3><span id="dingtalk-employee-count" role="status"></span></div>
+                  <input id="dingtalk-employee-query" type="search" aria-label="筛选本部门员工" placeholder="输入员工姓名" autocomplete="off">
+                  <ul id="dingtalk-employee-select" class="picker-list" aria-label="直属员工"></ul>
+                  <button id="dingtalk-employee-more" class="quiet" type="button" hidden>重试加载</button>
+                </form>
+              </div>
+              <div class="picker-footer">
+                <div class="picker-footer-row">
+                  <p id="dingtalk-employee-selection" aria-live="polite">尚未选择员工</p>
+                  <button id="dingtalk-employee-create" form="dingtalk-employee-create-form" class="primary" type="submit" disabled>创建账号并绑定钉钉</button>
+                </div>
+                <label id="dingtalk-password-field" class="picker-password">
+                  <span>初始密码（选填，留空自动生成 12 位强密码）</span>
+                  <input id="dingtalk-employee-password" form="dingtalk-employee-create-form" type="password" autocomplete="new-password" minlength="8" maxlength="128" placeholder="留空自动生成；手动指定需至少 8 位">
+                </label>
+              </div>
+            </div>
+          </fieldset>
+          <p id="dingtalk-employee-status" role="status" aria-live="polite" class="identity-note" hidden></p>
+          <div id="dingtalk-created-credential" class="picker-credential" hidden>
+            <div class="picker-credential-head">
+              <strong>新账号已开通（初始密码仅本次展示）</strong>
+              <button id="dingtalk-copy-credential" type="button" class="quiet">复制账号密码</button>
+            </div>
+            <div class="picker-credential-grid">
+              <label>登录名<input id="dingtalk-created-login" readonly autocomplete="off"></label>
+              <label>初始密码<input id="dingtalk-created-password" readonly autocomplete="off"></label>
+            </div>
+            <p class="identity-note">该账号同时支持「账号密码」和「钉钉扫码」两种方式登录，后续也可在账号详情中重置密码。</p>
+          </div>
+        </section>
+        <details id="manual-onboarding" class="account-card"><summary>手动开户</summary>
+        <form id="create-user" class="identity-form" method="post">
+          <label>登录名<input name="loginName" autocomplete="off" maxlength="128" required></label>
+          <label>员工姓名<input name="displayName" autocomplete="off" maxlength="128" required></label>
+          <label>历史用户 ID（选填）<input name="existingUserId" autocomplete="off" maxlength="36"></label>
+          <div class="identity-actions"><button class="primary" type="submit">创建账号</button></div>
+        </form>
+        </details>
       </div>
-      <form id="create-user" class="identity-form" method="post">
-        <h2>开户</h2>
-        <label>登录名<input name="loginName" autocomplete="off" maxlength="128" required></label>
-        <label>员工姓名<input name="displayName" autocomplete="off" maxlength="128" required></label>
-        <label>历史用户 ID（选填）<input name="existingUserId" autocomplete="off" maxlength="36"></label>
-        <div class="identity-actions"><button class="primary" type="submit">创建账号</button></div>
-      </form>
       <form id="edit-user" class="identity-form" method="post" hidden>
         <h2 id="edit-heading">管理账号</h2>
         <label>员工姓名<input name="displayName" maxlength="128" required></label>
@@ -84,8 +148,12 @@
         </div>
       </form>
       <form id="bind-dingtalk-login" class="identity-form" method="post" hidden>
-        <h2>钉钉登录绑定</h2>
-        <p id="dingtalk-login-status" class="identity-note"></p>
+        <div class="dingtalk-binding-head">
+          <h2>钉钉登录绑定</h2>
+          <span id="dingtalk-login-status" class="identity-badge" data-tone="muted">尚未绑定</span>
+        </div>
+        <p id="dingtalk-login-verified" class="identity-note" hidden></p>
+        <p class="identity-note">绑定后员工可通过钉钉扫码登录知识库；撤销或更换身份时会同步撤销该员工已有的 DWS 工作台授权。</p>
         <label>钉钉企业员工 ID<input name="externalUserId" autocomplete="off" maxlength="256"></label>
         <label>核验依据或变更原因<input name="reason" autocomplete="off" maxlength="500" required></label>
         <div class="identity-actions"><button class="primary" type="submit" value="BIND">保存绑定</button><button type="submit" value="REVOKE" id="revoke-dingtalk-login" hidden>撤销绑定</button></div>
@@ -126,6 +194,7 @@
           </div>
         </form>
       </section>
+      </div>
     </section>
   </main>
 </body>

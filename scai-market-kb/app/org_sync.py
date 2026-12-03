@@ -17,7 +17,7 @@ from app.audit import append_audit
 from app.config import ORG_SNAPSHOT_MAX_SECONDS, require_database_url
 from app.dingtalk import DingTalkClient, DingTalkConfig, DingTalkProviderError
 from app.migrate import load_migrations, verify_schema
-from app.org_directory import DirectorySnapshot, DingTalkDirectory, ROOT_DEPARTMENT_ID
+from app.org_directory import DirectorySnapshot, DingTalkDirectory, ROOT_DEPARTMENT_ID, is_positive_id_text
 
 LOGGER = logging.getLogger("app.org_sync")
 INCREMENTAL_INTERVAL_SECONDS = 5 * 60
@@ -71,7 +71,7 @@ def validate_snapshot(snapshot: DirectorySnapshot, corp_id: str) -> DirectorySna
             raise OrgSyncError("ORG_DUPLICATE_ROLE_ASSIGNMENT", "validate")
         normalized_roles = []
         for role in employee.roles:
-            if role.role_id not in roles or not set(role.department_ids) <= departments.keys():
+            if role.role_id not in roles or not all(is_positive_id_text(key) for key in role.department_ids):
                 raise OrgSyncError("ORG_EMPLOYEE_ROLE_MISMATCH", "validate")
             normalized_roles.append(replace(role, department_ids=tuple(sorted(set(role.department_ids)))))
         normalized_employees.append(replace(

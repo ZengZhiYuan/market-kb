@@ -59,10 +59,14 @@ def list_value(step: str, value: Any) -> list[Any]:
     return value
 
 
+def is_positive_id_text(value: Any) -> bool:
+    return isinstance(value, str) and value.isascii() and value.isdigit() and not value.startswith("0")
+
+
 def positive_id(step: str, value: Any) -> str:
     if type(value) is int and value > 0:
         return str(value)
-    if isinstance(value, str) and value.isascii() and value.isdigit() and not value.startswith("0"):
+    if is_positive_id_text(value):
         return value
     raise DingTalkProviderError(step, "INVALID_RESPONSE")
 
@@ -82,7 +86,7 @@ class DingTalkDirectory:
         self.client = client
 
     def directory_call(
-        self, step: str, path: str, token: str, body: dict[str, int | bool] | None = None
+        self, step: str, path: str, token: str, body: dict[str, int | bool | str] | None = None
     ) -> dict[str, Any]:
         url = f"{API_ROOT}{path}?{urlencode({'access_token': token})}"
         response = self.client.send(step, Request(url)) if body is None else self.client.post(step, url, body)
@@ -201,8 +205,8 @@ class DingTalkDirectory:
                     raise DingTalkProviderError(step, "ROLE_ROSTER_CHANGED")
                 raw_scopes = list_value(step, row["manageScopes"]) if "manageScopes" in row else []
                 scope_ids = {positive_id(step, object_value(step, scope).get("dept_id")) for scope in raw_scopes}
-                if not scope_ids <= departments.keys():
-                    raise DingTalkProviderError(step, "ROLE_SCOPE_OUTSIDE_DIRECTORY")
+                # 角色范围引用的是钉钉部门 ID。即使部门不在本次目录中也保留原值，
+                # 避免把受限角色变成空范围角色；授权查询只匹配本企业有效部门。
                 for_employee[role_id] = RoleAssignment(role_id, tuple(sorted(scope_ids)))
         self.verify_scope(token)
         return DirectorySnapshot(

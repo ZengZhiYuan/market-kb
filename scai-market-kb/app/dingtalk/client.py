@@ -1,5 +1,7 @@
 import json
-import os
+import logging
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.client import HTTPException
@@ -8,11 +10,15 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from app.dingtalk.settings import setting
+
+LOGGER = logging.getLogger("uvicorn.error")
 AUTHORIZATION_URL = "https://login.dingtalk.com/oauth2/auth"
 API_URL = "https://api.dingtalk.com"
 EMPLOYEE_URL = "https://oapi.dingtalk.com/topapi/user/getbyunionid"
 CALLBACK_PATH = "/auth/dingtalk/callback"
 MAX_RESPONSE_BYTES = 65536
+APP_TOKEN_REFRESH_MARGIN_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -51,7 +57,7 @@ class DingTalkConfig:
     @classmethod
     def from_env(cls) -> "DingTalkConfig | None":
         names = ("DINGTALK_CORP_ID", "DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET", "DINGTALK_REDIRECT_URI")
-        values = [os.environ.get(name, "").strip() for name in names]
+        values = [setting(name).strip() for name in names]
         if not any(values):
             return None
         missing = [name for name, value in zip(names, values, strict=True) if not value]
@@ -84,7 +90,19 @@ def send_json(step: str, request: Request) -> dict[str, Any]:
         with build_opener(NoRedirect()).open(request, timeout=5) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
     except HTTPError as error:
-        error.close()
+        upstream_code = None
+        try:
+            body = error.read(4096)
+            parsed = json.loads(body) if body else None
+            if isinstance(parsed, dict):
+                candidate = parsed.get("code") or parsed.get("errcode")
+                if isinstance(candidate, (str, int)) and len(str(candidate)) <= 128:
+                    upstream_code = str(candidate)
+        except (OSError, ValueError, UnicodeError):
+            upstream_code = None
+        finally:
+            error.close()
+        LOGGER.warning("dingtalk_http_error step=%s status=%s upstream_code=%s", step, error.code, upstream_code)
         raise DingTalkProviderError(step, "HTTP_ERROR", error.code) from None
     except (URLError, OSError, HTTPException):
         raise DingTalkProviderError(step, "CONNECTION_ERROR") from None
@@ -115,6 +133,8 @@ class DingTalkClient:
     ) -> None:
         self.config = config
         self.send = send
+        self._token_lock = threading.Lock()
+        self._cached_app_token: tuple[str, float] | None = None
 
     def authorization_url(self, state: str) -> str:
         parameters = {
@@ -168,12 +188,21 @@ class DingTalkClient:
         return DingTalkIdentity(corp_id, required_text("employee", result, "userid"))
 
     def application_access_token(self) -> str:
-        payload = self.post(
-            "app_token",
-            f"{API_URL}/v1.0/oauth2/accessToken",
-            {"appKey": self.config.client_id, "appSecret": self.config.client_secret},
-        )
-        return required_text("app_token", payload, "accessToken")
+        # 按钉钉返回的 expireIn 提前刷新并缓存应用令牌，避免通讯录连续分页触发限流。
+        now = time.monotonic()
+        with self._token_lock:
+            if self._cached_app_token is not None and now < self._cached_app_token[1]:
+                return self._cached_app_token[0]
+            payload = self.post(
+                "app_token",
+                f"{API_URL}/v1.0/oauth2/accessToken",
+                {"appKey": self.config.client_id, "appSecret": self.config.client_secret},
+            )
+            token = required_text("app_token", payload, "accessToken")
+            expire_in = payload.get("expireIn")
+            if type(expire_in) is int and expire_in > APP_TOKEN_REFRESH_MARGIN_SECONDS:
+                self._cached_app_token = (token, time.monotonic() + expire_in - APP_TOKEN_REFRESH_MARGIN_SECONDS)
+            return token
 
     def post(self, step: str, url: str, body: dict[str, Any]) -> dict[str, Any]:
         return self.send(

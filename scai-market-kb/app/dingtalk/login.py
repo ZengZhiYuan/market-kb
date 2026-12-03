@@ -1,15 +1,23 @@
-import os
 from html import escape
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from psycopg import Connection
 from psycopg.errors import UniqueViolation
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import Field, StringConstraints, ValidationError, model_validator
 
 from app.dingtalk import CALLBACK_PATH, DingTalkClient, DingTalkConfig, DingTalkIdentity, DingTalkProviderError
+from app.dingtalk.directory_accounts import (
+    DepartmentId, DirectoryAccountCreate, directory_employees, directory_errors, open_directory_account,
+    set_initial_password,
+)
+from app.dingtalk.live_directory import LiveDirectory
+from app.dingtalk.employee.binding_state import (
+    cancel_first_binding_attempt, cleanup_revoked_dws, revoke_employee_grant,
+)
+from app.dingtalk.settings import setting
 from app.local_accounts import (
     ADMIN_USERS_PATH, Reason, account_conflict, admin_write, get_user, require_admin, require_alternate_admin,
     require_revision, revision_header, revoke_enrollment, revoke_sessions_and_codes, user_data,
@@ -17,7 +25,7 @@ from app.local_accounts import (
 from app.local_auth import AuthInput, LocalAuthRoute, auth_result, issue_local_web_session, limit_attempts, scan_only
 from app.web_auth import (
     PRIVATE_HEADERS, SESSION_COOKIE, SESSION_PATH, SESSION_TTL_SECONDS, STATE_COOKIE, AuthError, auth_connection,
-    auth_error_response, begin_dingtalk, consume_state, protect_auth_access_logs, valid_local_return_path,
+    auth_error_response, begin_dingtalk, consume_state, dingtalk_callback_code, protect_auth_access_logs, valid_local_return_path,
 )
 
 
@@ -38,7 +46,7 @@ class DingTalkBindingChange(AuthInput):
 
 
 def configured_scan_client() -> DingTalkClient | None:
-    enabled = os.environ.get("KB_DINGTALK_SCAN_LOGIN", "false").strip().lower()
+    enabled = setting("KB_DINGTALK_SCAN_LOGIN", "false").strip().lower()
     if enabled not in {"true", "false"}:
         raise ValueError("KB_DINGTALK_SCAN_LOGIN must be true or false")
     if enabled == "false":
@@ -67,7 +75,8 @@ def binding(connection: Connection, user: UUID, corp: str) -> dict | None:
 
 
 def change_binding(connection: Connection, user: UUID, issuer: UUID, corp: str, body: DingTalkBindingChange,
-                   revision: int, trace: str) -> dict:
+                   revision: int, trace: str,
+                   *, cleanup: list[tuple[UUID | None, tuple[UUID, str] | None]] | None = None) -> dict:
     account = require_revision(connection, user, revision, trace)
     current = binding(connection, user, corp)
     external = body.external_user_id
@@ -83,24 +92,36 @@ def change_binding(connection: Connection, user: UUID, issuer: UUID, corp: str, 
             require_alternate_admin(connection, user, trace)
         revoke_sessions_and_codes(connection, user)
     if current:
-        connection.execute(
+        old_identity, = connection.execute(
             """UPDATE kb_login_identity SET revoked_at=clock_timestamp()
-               WHERE user_id=%s AND provider='DINGTALK' AND corp_id=%s AND revoked_at IS NULL""", (user, corp),
-        )
+               WHERE user_id=%s AND provider='DINGTALK' AND corp_id=%s AND revoked_at IS NULL
+               RETURNING id""", (user, corp),
+        ).fetchone()
+        revoked = revoke_employee_grant(connection, user, identity_id=old_identity)
+        if cleanup is not None:
+            cleanup.append(revoked)
     if external is not None:
         try:
-            # 管理员显式开通扫码登录时，可以复用同一员工的 DWS 身份，保留已经生效的资料授权。
-            linked = connection.execute(
-                """INSERT INTO kb_login_identity AS i (user_id,provider,corp_id,external_user_id,verified_by)
+            inserted = connection.execute(
+                """INSERT INTO kb_login_identity (user_id,provider,corp_id,external_user_id,verified_by)
                    VALUES (%s,'DINGTALK',%s,%s,%s)
-                   ON CONFLICT (user_id,provider,corp_id) WHERE revoked_at IS NULL DO UPDATE
-                   SET scan_login_enabled=true,verified_by=excluded.verified_by,verified_at=clock_timestamp()
-                   WHERE NOT i.scan_login_enabled AND i.external_user_id=excluded.external_user_id
+                   ON CONFLICT (user_id,provider,corp_id) WHERE revoked_at IS NULL DO NOTHING
                    RETURNING id""", (user, corp, external, issuer),
             ).fetchone()
-            if linked is None:
-                raise account_conflict(trace, "DINGTALK_LOGIN_IDENTITY_MISMATCH",
-                                       "该员工已绑定其他钉钉身份，请在钉钉工作台核对后再开通扫码登录。")
+            if inserted:
+                cancelled = cancel_first_binding_attempt(connection, user)
+                if cleanup is not None and cancelled is not None:
+                    cleanup.append((cancelled, None))
+            else:
+                # 对同一工作台身份补开扫码登录，沿用原绑定、授权版本及其设备申请。
+                upgraded = connection.execute(
+                    """UPDATE kb_login_identity SET scan_login_enabled=true,verified_by=%s,verified_at=clock_timestamp()
+                       WHERE user_id=%s AND provider='DINGTALK' AND corp_id=%s AND external_user_id=%s
+                         AND revoked_at IS NULL AND NOT scan_login_enabled""", (issuer, user, corp, external),
+                ).rowcount
+                if not upgraded:
+                    raise account_conflict(trace, "DINGTALK_LOGIN_IDENTITY_MISMATCH",
+                                           "该员工已绑定其他钉钉身份，请在钉钉工作台核对后再开通扫码登录。")
         except UniqueViolation as error:
             if error.diag.constraint_name != "kb_login_identity_external_active":
                 raise
@@ -127,7 +148,8 @@ def complete_scan(connection: Connection, request: Request, identity: DingTalkId
     if (account is None or account[0] not in {"ACTIVE", "PENDING"}
             or connection.execute(f"SELECT user_id FROM kb_login_identity WHERE {predicate}", key).fetchone() != match):
         raise denied
-    if account != ("ACTIVE", "DINGTALK"):
+    # 未开启仅扫码模式且账号已通过本地密码激活时，保留密码登录能力，使其同时支持账号密码与钉钉扫码登录。
+    if account != ("ACTIVE", "DINGTALK") and not (account == ("ACTIVE", "PASSWORD") and not scan_only()):
         revoke_sessions_and_codes(connection, user)
         revoke_enrollment(connection, user)
         connection.execute(
@@ -167,12 +189,14 @@ def register_dingtalk_login(app: FastAPI, database_url: str, client: DingTalkCli
         raise ValueError("DINGTALK_REDIRECT_URI must match KB_PUBLIC_ORIGIN and the DingTalk callback path")
     protect_auth_access_logs()
     router = APIRouter(route_class=LocalAuthRoute)
+    directory = LiveDirectory(client)
 
     @router.get("/auth/dingtalk/start")
     def start(request: Request) -> RedirectResponse:
         trace = request.state.trace_id
         targets = request.query_params.getlist("returnTo")
-        target = targets[0] if targets else "/kb/workspace"
+        # 未指定回跳地址时默认进入知识库首页（/kb 在本地模式下会重定向到 /kb/workspace）。
+        target = targets[0] if targets else "/kb"
         if len(targets) > 1 or not valid_local_return_path(target):
             raise AuthError(400, "INVALID_ARGUMENT", "OAUTH_RETURN_PATH_INVALID", trace)
         with auth_connection(database_url, trace, failure_reason="DINGTALK_START_DATABASE_ERROR") as connection:
@@ -189,9 +213,8 @@ def register_dingtalk_login(app: FastAPI, database_url: str, client: DingTalkCli
     def callback(request: Request) -> Response:
         trace = request.state.trace_id
         states = request.query_params.getlist("state")
-        codes = request.query_params.getlist("authCode") + request.query_params.getlist("code")
         state = states[0] if len(states) == 1 else ""
-        code = codes[0] if len(codes) == 1 and 0 < len(codes[0]) <= 4096 and codes[0].isascii() and codes[0].isprintable() else None
+        code = dingtalk_callback_code(request)
         try:
             trace, target = consume_state(database_url, config, state, request.cookies.get(STATE_COOKIE), code, trace, local_identity=True)
             if request.query_params.getlist("error"):
@@ -217,6 +240,47 @@ def register_dingtalk_login(app: FastAPI, database_url: str, client: DingTalkCli
 
     admin_path = ADMIN_USERS_PATH + "/{user_id}/dingtalk-login"
 
+    @router.get("/api/v1/admin/dingtalk-directory/departments")
+    def list_departments(request: Request, parent_id: DepartmentId = Query("1", alias="parentId")):
+        trace = request.state.trace_id
+        with auth_connection(database_url, trace) as connection:
+            require_admin(connection, request, trace, module="accounts")
+        with directory_errors(trace):
+            children = directory.children(parent_id)
+        return auth_result({"items": [{"id": child.id, "name": child.name} for child in children]}, trace)
+
+    @router.get("/api/v1/admin/dingtalk-directory/employees")
+    def list_directory(request: Request, department_id: DepartmentId = Query(alias="departmentId"),
+                       cursor: int = Query(0, ge=0)):
+        trace = request.state.trace_id
+        with auth_connection(database_url, trace) as connection:
+            require_admin(connection, request, trace, module="accounts")
+            with directory_errors(trace):
+                employees, next_cursor = directory.employees(department_id, cursor)
+            data = directory_employees(connection, config.corp_id, employees, next_cursor)
+        return auth_result(data, trace)
+
+    @router.post(ADMIN_USERS_PATH + "/from-dingtalk", status_code=201)
+    def create_from_directory(body: DirectoryAccountCreate, request: Request):
+        def change(connection: Connection, actor: UUID, trace: str) -> tuple[dict, dict]:
+            # 只在确认时向当前企业重新核对员工，姓名、部门以及是否在用均以钉钉为准。
+            with directory_errors(trace):
+                employee = directory.verify_employee(body.external_user_id, body.department_id)
+            user = open_directory_account(connection, config.corp_id, body, employee, trace)
+            transient: dict[str, str] = {}
+            # 非仅扫码模式下同时设置初始密码并激活账号；明文密码只放入 transient 供本次返回，不写入审计表。
+            if not scan_only():
+                transient["initialPassword"] = set_initial_password(connection, user, body.initial_password, trace)
+            try:
+                selected = DingTalkBindingChange(action="BIND", externalUserId=employee.id, reason="管理员从企业通讯录选人开户")
+            except ValidationError:
+                raise account_conflict(trace, "DINGTALK_DIRECTORY_ID_INVALID", "通讯录中的钉钉员工标识不符合绑定要求，请核对。") from None
+            # 使用与账号管理相同的绑定规则和审计事务，绑定失败会一并回滚本次开户与密码写入。
+            revision = get_user(connection, user, trace)["revision"]
+            return change_binding(connection, user, actor, config.corp_id, selected, revision, trace), transient
+
+        return admin_write(request, database_url, "DINGTALK_DIRECTORY_ACCOUNT_CREATED", body, change, status=201)
+
     @router.get(admin_path)
     def read_binding(user_id: UUID, request: Request):
         trace = request.state.trace_id
@@ -228,10 +292,14 @@ def register_dingtalk_login(app: FastAPI, database_url: str, client: DingTalkCli
     @router.post(admin_path)
     def write_binding(user_id: UUID, body: DingTalkBindingChange, request: Request):
         revision = revision_header(request, request.state.trace_id)
+        cleanup: list[tuple[UUID | None, tuple[UUID, str] | None]] = []
 
         def change(connection: Connection, actor: UUID, trace: str) -> tuple[dict, dict]:
-            return change_binding(connection, user_id, actor, config.corp_id, body, revision, trace), {}
+            return change_binding(connection, user_id, actor, config.corp_id, body, revision, trace, cleanup=cleanup), {}
 
-        return admin_write(request, database_url, "DINGTALK_LOGIN_" + body.action, body, change, target=user_id, revision=revision)
+        response = admin_write(request, database_url, "DINGTALK_LOGIN_" + body.action, body, change, target=user_id, revision=revision)
+        for attempt, grant in cleanup:
+            cleanup_revoked_dws(attempt, grant, owner=user_id, trace=request.state.trace_id, action_label="变更扫码绑定")
+        return response
 
     app.include_router(router)

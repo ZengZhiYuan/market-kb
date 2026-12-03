@@ -32,18 +32,27 @@ let activeModules = new Set();
 let moduleChoices;
 let selectedPermission;
 let loginOptions = { dingtalkScan: false, password: true };
+const enterpriseRoot = { id: '1', name: '企业通讯录' };
+const directoryApi = '/api/v1/admin/dingtalk-directory';
+const employeeAccountStates = { SCAN_ENABLED: '已开通扫码', DWS_BOUND: '已有工作台绑定', ACCOUNT_EXISTS: '已有本地账号' };
+let departmentTrail = [];
+let departmentVersion = 0;
+let childDepartments = [];
+const departmentEmployees = new Map();
+let employeeNextCursor = null;
+let loadingEmployees = false;
 
 function notice(message = '') {
   $('notice').textContent = message;
   $('notice').hidden = !message;
 }
 
-async function api(path, { method = 'GET', body, revision } = {}) {
+async function api(path, { method = 'GET', body, revision, idempotencyKey } = {}) {
   const headers = new Headers();
   if (body) headers.set('Content-Type', 'application/json');
   if (method !== 'GET' && session) headers.set('X-CSRF-Token', session.csrfToken);
   if (method !== 'GET' && (path.startsWith(usersPath) || path.startsWith(sourcesPath) || path.startsWith(moduleTemplatesPath))) {
-    headers.set('Idempotency-Key', crypto.randomUUID());
+    headers.set('Idempotency-Key', idempotencyKey ?? crypto.randomUUID());
   }
   if (revision !== undefined) headers.set('If-Match', String(revision));
   const response = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
@@ -66,7 +75,9 @@ function showFailure(error) {
     $('sign-out').hidden = true;
     $('profile').hidden = true;
     $('admin-users').hidden = true;
+    updateAccountOnboarding();
     clearCredential();
+    clearDirectoryCredential();
     directory = null;
     directoryRequest += 1;
     $('guest').hidden = false;
@@ -87,17 +98,32 @@ async function perform(button, operation) {
 }
 
 function showEnrollment(visible) {
-  $('sign-in').hidden = visible || !loginOptions.password;
-  $('scan-login').hidden = visible || !loginOptions.dingtalkScan;
+  const showPassword = !visible && loginOptions.password;
+  const showScan = !visible && loginOptions.dingtalkScan;
+  $('sign-in').hidden = !showPassword;
+  $('scan-login').hidden = !showScan;
+  $('login-divider').hidden = !(showPassword && showScan);
   $('enrollment').hidden = !visible;
   $('guest-heading').textContent = visible ? '设置密码' : '登录';
+  $('guest-subtitle').textContent = visible
+    ? '输入管理员签发的一次性凭据，完成账号激活或密码重置。'
+    : (showScan && !showPassword
+      ? '当前已启用仅钉钉扫码登录，请使用企业钉钉完成身份验证。'
+      : '登录宋城企业知识库，浏览空间资料或进入钉钉工作台。');
+}
+
+function savedWorkspace() {
+  const target = sessionStorage.getItem('kb-workspace-return');
+  // 旧版工作台把同一目的地保存为知识库的 view 参数。
+  if (target === '/kb/workspace?view=dingtalk') return '/kb/dingtalk';
+  return target === '/kb/dingtalk' || target?.startsWith('/kb/workspace?') ? target : null;
 }
 
 function scanReturnPath() {
   if (agentContinue) return agentContinue;
   if (location.pathname !== '/kb/login') return location.pathname + location.search;
-  const workspace = sessionStorage.getItem('kb-workspace-return');
-  return workspace?.startsWith('/kb/workspace?') ? workspace : '/kb/workspace';
+  // 从资料、钉钉工作台或第三方应用发起的登录沿用原目的地；直接扫码登录默认进入知识库首页。
+  return savedWorkspace() || '/kb';
 }
 
 function continueLogin() {
@@ -106,10 +132,17 @@ function continueLogin() {
     return true;
   }
   if (location.pathname !== '/kb/login') return false;
-  const workspace = sessionStorage.getItem('kb-workspace-return');
+  const workspace = savedWorkspace();
   sessionStorage.removeItem('kb-workspace-return');
-  location.replace(workspace?.startsWith('/kb/workspace?') ? workspace : '/kb');
+  location.replace(workspace || '/kb');
   return true;
+}
+
+function clearDirectoryCredential() {
+  $('dingtalk-created-login').value = '';
+  $('dingtalk-created-password').value = '';
+  $('dingtalk-copy-credential').textContent = '复制账号密码';
+  $('dingtalk-created-credential').hidden = true;
 }
 
 function clearCredential() {
@@ -177,7 +210,7 @@ $('module-form').addEventListener('submit', (event) => {
     if (userId === session?.userId) {
       const profile = await api('/api/v1/me');
       activeModules = new Set(profile.modules);
-      $('create-user').hidden = !activeModules.has('accounts');
+      updateAccountOnboarding();
       await loadAdminConfigurationOptions();
       const shownUser = selected?.userId;
       if (!shownUser) return;
@@ -234,7 +267,18 @@ function selectUser(user) {
   loginBinding.reset();
   loginBinding.hidden = !loginOptions.dingtalkScan || !activeModules.has('accounts');
   loginBinding.elements.externalUserId.value = selected.dingTalkLogin?.externalUserId ?? '';
-  $('dingtalk-login-status').textContent = selected.dingTalkLogin ? '已核验绑定' : '尚未绑定';
+  const loginBadge = $('dingtalk-login-status');
+  loginBadge.textContent = selected.dingTalkLogin ? '已开通扫码登录' : '尚未绑定';
+  loginBadge.dataset.tone = selected.dingTalkLogin ? 'ok' : 'muted';
+  const verifiedNote = $('dingtalk-login-verified');
+  if (selected.dingTalkLogin?.verifiedAt) {
+    const parsed = new Date(selected.dingTalkLogin.verifiedAt);
+    verifiedNote.textContent = '最近核验时间：' + (Number.isNaN(parsed.valueOf()) ? selected.dingTalkLogin.verifiedAt : parsed.toLocaleString('zh-CN', { hour12: false }));
+    verifiedNote.hidden = false;
+  } else {
+    verifiedNote.textContent = '';
+    verifiedNote.hidden = true;
+  }
   $('revoke-dingtalk-login').hidden = !selected.dingTalkLogin;
   if (activeModules.has('source_identities')) renderSourceLinks();
   if (activeModules.has('space_roles')) renderSpaceRoles();
@@ -353,6 +397,8 @@ async function loadUsers(append = false) {
         api(path), loginOptions.dingtalkScan && activeModules.has('accounts') ? api(`${path}/dingtalk-login`) : null,
       ]);
       selectUser({ ...account, ...identity });
+      const detail = $('edit-user');
+      if (!detail.hidden) detail.scrollIntoView({ block: 'nearest' });
     }));
     row.append(button);
     $('user-rows').append(row);
@@ -371,7 +417,7 @@ async function showSession() {
   }
   if (adminPage && session.systemAdmin) {
     $('admin-users').hidden = false;
-    $('create-user').hidden = !activeModules.has('accounts');
+    updateAccountOnboarding();
     await loadAdminConfigurationOptions();
     await loadUsers();
     return;
@@ -508,8 +554,9 @@ async function loadDirectory(space, trail, cursor = null) {
 
 $('show-enrollment').addEventListener('click', () => { notice(); showEnrollment(true); });
 $('show-login').addEventListener('click', () => { notice(); $('enrollment').reset(); showEnrollment(false); });
-$('scan-login-link').addEventListener('click', () => {
-  sessionStorage.removeItem('kb-workspace-return');
+$('scan-login-link').addEventListener('click', event => {
+  const target = new URL(event.currentTarget.href).searchParams.get('returnTo');
+  if (target !== '/kb/dingtalk' && target === savedWorkspace()) sessionStorage.removeItem('kb-workspace-return');
 });
 $('sign-in').addEventListener('submit', (event) => {
   event.preventDefault();
@@ -536,6 +583,7 @@ $('sign-out').addEventListener('click', (event) => {
   void perform(event.currentTarget, async () => {
     await api(`${sessionPath}/logout`, { method: 'POST' });
     clearCredential();
+    clearDirectoryCredential();
     location.replace('/kb/login');
   });
 });
@@ -544,6 +592,293 @@ $('directory-back').addEventListener('click', (event) =>
   void perform(event.currentTarget, () => loadDirectory(directory.space, directory.trail.slice(0, -1))));
 $('directory-more').addEventListener('click', (event) =>
   void perform(event.currentTarget, () => loadDirectory(directory.space, directory.trail, directory.cursor)));
+
+function employeeStatus(message = '') {
+  const status = $('dingtalk-employee-status');
+  status.textContent = message;
+  status.hidden = !message;
+}
+
+function pickerMessage(list, message) {
+  const row = document.createElement('li');
+  row.className = 'picker-empty';
+  row.textContent = message;
+  list.replaceChildren(row);
+}
+
+function showDepartmentPath(trail) {
+  const path = $('dingtalk-department-path');
+  path.replaceChildren();
+  trail.forEach(({ name }, index) => {
+    const current = index === trail.length - 1;
+    const item = document.createElement(current ? 'span' : 'button');
+    item.textContent = name;
+    if (current) item.setAttribute('aria-current', 'page');
+    else {
+      item.type = 'button';
+      item.addEventListener('click', () => openDepartment(trail.slice(0, index + 1)));
+    }
+    path.append(item);
+  });
+}
+
+function resetDepartment(trail) {
+  // 每次进入、返回或退出通讯录，都使上一个部门尚未返回的请求失效。
+  departmentVersion += 1;
+  departmentTrail = trail;
+  childDepartments = [];
+  departmentEmployees.clear();
+  employeeNextCursor = null;
+  loadingEmployees = false;
+  $('dingtalk-directory-open').textContent = trail.length ? '刷新本部门' : '浏览钉钉通讯录';
+  $('dingtalk-department-browser').hidden = !trail.length;
+  showDepartmentPath(trail);
+  $('dingtalk-department-back').hidden = trail.length < 2;
+  $('dingtalk-department-query').value = '';
+  $('dingtalk-department-query').disabled = true;
+  $('dingtalk-employee-query').value = '';
+  $('dingtalk-employee-query').disabled = true;
+  $('dingtalk-employee-create-form').hidden = !trail.length;
+  $('dingtalk-employee-more').hidden = true;
+  $('dingtalk-employee-count').textContent = '';
+  $('dingtalk-employee-password').value = '';
+  $('dingtalk-password-field').hidden = !loginOptions.password;
+  clearDirectoryCredential();
+  pickerMessage($('dingtalk-department-select'), '正在读取子部门…');
+  pickerMessage($('dingtalk-employee-select'), '正在读取直属员工…');
+  $('dingtalk-department-select').scrollTop = 0;
+  $('dingtalk-employee-select').scrollTop = 0;
+  updateEmployeeSelection();
+  employeeStatus();
+}
+
+function updateAccountOnboarding() {
+  const canCreate = adminPage && session?.systemAdmin && activeModules.has('accounts');
+  // 仅在首次显示或切换到只支持手动开户时展开，保留管理员之后的折叠选择。
+  if (canCreate && !loginOptions.dingtalkScan && ($('account-onboarding').hidden || !$('dingtalk-onboarding').hidden)) {
+    $('manual-onboarding').open = true;
+  }
+  $('account-onboarding').hidden = !canCreate;
+  $('dingtalk-onboarding').hidden = !(canCreate && loginOptions.dingtalkScan);
+  if ($('dingtalk-onboarding').hidden) resetDepartment([]);
+}
+
+function drawChildDepartments() {
+  const list = $('dingtalk-department-select');
+  const query = $('dingtalk-department-query').value.trim().toLocaleLowerCase();
+  list.replaceChildren();
+  for (const child of childDepartments) {
+    if (!child.name.toLocaleLowerCase().includes(query)) continue;
+    const row = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'picker-department';
+    button.textContent = child.name;
+    button.addEventListener('click', () => openDepartment([...departmentTrail, child]));
+    row.append(button);
+    list.append(row);
+  }
+  if (!list.childElementCount) pickerMessage(list, query ? '没有匹配的子部门' : '当前部门没有子部门');
+}
+
+function updateEmployeeSelection() {
+  const radio = $('dingtalk-employee-select').querySelector('input:checked');
+  const person = radio && departmentEmployees.get(radio.value);
+  const label = radio?.closest('label').querySelector('.picker-person-name').textContent;
+  $('dingtalk-employee-selection').textContent = person ? `已选：${label}` : '尚未选择员工';
+  $('dingtalk-employee-create').disabled = !person || person.bound || loadingEmployees;
+}
+
+function drawDepartmentEmployees() {
+  const list = $('dingtalk-employee-select');
+  const selectedId = list.querySelector('input:checked')?.value;
+  const focusedId = list.contains(document.activeElement) ? document.activeElement.value : null;
+  const name = $('dingtalk-employee-query').value.trim().toLocaleLowerCase();
+  const names = new Set();
+  const duplicates = new Set();
+  for (const { displayName } of departmentEmployees.values()) {
+    if (names.has(displayName)) duplicates.add(displayName);
+    names.add(displayName);
+  }
+  const rows = [];
+  let restoreFocus;
+  for (const person of departmentEmployees.values()) {
+    if (!person.displayName.toLocaleLowerCase().includes(name)) continue;
+    // 本部门的已加载员工同名时才显示钉钉标识，避免把姓名相同的账号混淆。
+    const identifier = duplicates.has(person.displayName) ? ` · ${person.id}` : '';
+    const row = document.createElement('li');
+    const label = document.createElement('label');
+    label.className = 'picker-person';
+    const radio = Object.assign(document.createElement('input'), {
+      type: 'radio', name: 'directoryEmployee', value: person.id,
+      disabled: person.bound, checked: !person.bound && selectedId === person.id,
+    });
+    const title = document.createElement('span');
+    title.className = 'picker-person-name';
+    title.textContent = person.displayName + identifier;
+    label.append(radio, title);
+    if (person.id === focusedId && !person.bound) restoreFocus = radio;
+    if (person.bound) {
+      const status = document.createElement('small');
+      status.textContent = employeeAccountStates[person.accountState] || '已关联账号';
+      label.append(status);
+    }
+    row.append(label);
+    rows.push(row);
+  }
+  list.replaceChildren(...rows);
+  // 自动翻页期间已聚焦的员工仍可用方向键继续选择。
+  if (restoreFocus) restoreFocus.focus({ preventScroll: true });
+  if (!rows.length) {
+    let message = name ? '已加载的员工中没有匹配结果' : '当前部门没有可显示的直属员工';
+    if (employeeNextCursor !== null) message = loadingEmployees ? '正在读取其余员工…' : '已读取的员工中暂无匹配结果';
+    pickerMessage(list, message);
+  }
+  updateEmployeeSelection();
+}
+
+function directoryError(error) {
+  if (error.status === 401) showFailure(error);
+  else employeeStatus(`${error.message}${error.traceId ? ` · 追踪号 ${error.traceId}` : ''}`);
+}
+
+async function readDepartmentEmployees(departmentId, cursor, version) {
+  if (loadingEmployees) return;
+  const count = $('dingtalk-employee-count');
+  const retry = $('dingtalk-employee-more');
+  loadingEmployees = true;
+  retry.hidden = true;
+  count.textContent = `已加载 ${departmentEmployees.size} 人，正在读取…`;
+  updateEmployeeSelection();
+  try {
+    // 串行使用钉钉返回的游标；首批先展示。切换部门或刷新后，旧请求不再追加下一页。
+    do {
+      employeeNextCursor = cursor;
+      const page = await api(`${directoryApi}/employees?${new URLSearchParams({ departmentId, cursor })}`);
+      if (version !== departmentVersion) return;
+      for (const person of page.items) {
+        // 某人可能重复出现在连续两页，保留原有的开户幂等键。
+        departmentEmployees.set(person.id, { ...departmentEmployees.get(person.id), ...person });
+      }
+      cursor = page.nextCursor;
+      employeeNextCursor = cursor;
+      $('dingtalk-employee-query').disabled = !departmentEmployees.size;
+      drawDepartmentEmployees();
+      count.textContent = cursor === null ? `共 ${departmentEmployees.size} 人` : `已加载 ${departmentEmployees.size} 人，正在读取…`;
+    } while (cursor !== null);
+  } catch (error) {
+    if (version !== departmentVersion) return;
+    if (error.status === 401) return showFailure(error);
+    // 保留之前成功的页和选择，只重试失败页的游标。错误详情显示在员工栏。
+    count.textContent = `已加载 ${departmentEmployees.size} 人，读取失败：${error.message}${error.traceId ? ` · 追踪号 ${error.traceId}` : ''}`;
+    retry.hidden = false;
+    if (!departmentEmployees.size) pickerMessage($('dingtalk-employee-select'), '读取直属员工失败，可重试');
+  } finally {
+    if (version === departmentVersion) {
+      loadingEmployees = false;
+      updateEmployeeSelection();
+    }
+  }
+}
+
+async function openDepartment(trail) {
+  resetDepartment(trail);
+  const version = departmentVersion;
+  const { id } = trail.at(-1);
+  // 部门导航与员工分页独立显示，可在员工尚未读完时进入其他部门。
+  void readDepartmentEmployees(id, 0, version);
+  try {
+    const children = await api(`${directoryApi}/departments?${new URLSearchParams({ parentId: id })}`);
+    if (version !== departmentVersion) return;
+    childDepartments = children.items;
+    $('dingtalk-department-query').disabled = !childDepartments.length;
+    drawChildDepartments();
+  } catch (error) {
+    if (version !== departmentVersion) return;
+    pickerMessage($('dingtalk-department-select'), '读取子部门失败，可刷新重试');
+    directoryError(error);
+  }
+}
+
+$('dingtalk-directory-open').addEventListener('click', () => {
+  void openDepartment(departmentTrail.length ? departmentTrail : [enterpriseRoot]);
+});
+$('dingtalk-department-back').addEventListener('click', () => {
+  if (departmentTrail.length > 1) void openDepartment(departmentTrail.slice(0, -1));
+});
+$('dingtalk-department-query').addEventListener('input', drawChildDepartments);
+$('dingtalk-employee-query').addEventListener('input', drawDepartmentEmployees);
+$('dingtalk-employee-create-form').addEventListener('keydown', (event) => {
+  // 搜索和单选属于挑选阶段，按回车不会越过独立的开户确认按钮。
+  if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
+});
+$('dingtalk-employee-more').addEventListener('click', () => {
+  if (!loadingEmployees && employeeNextCursor !== null) {
+    void readDepartmentEmployees(departmentTrail.at(-1).id, employeeNextCursor, departmentVersion);
+  }
+});
+$('dingtalk-employee-select').addEventListener('change', updateEmployeeSelection);
+$('dingtalk-copy-credential').addEventListener('click', async () => {
+  const loginName = $('dingtalk-created-login').value.trim();
+  const initialPassword = $('dingtalk-created-password').value.trim();
+  if (!loginName || !initialPassword) return;
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error('当前浏览器不支持一键复制，请手动复制。');
+    await navigator.clipboard.writeText(`登录名：${loginName}\n初始密码：${initialPassword}`);
+    $('dingtalk-copy-credential').textContent = '已复制';
+    setTimeout(() => { $('dingtalk-copy-credential').textContent = '复制账号密码'; }, 2000);
+  } catch (error) {
+    employeeStatus(error.message);
+  }
+});
+$('dingtalk-employee-create-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const controls = $('dingtalk-employee-controls');
+  const radio = $('dingtalk-employee-select').querySelector('input:checked');
+  const employee = radio && departmentEmployees.get(radio.value);
+  if (controls.disabled || $('dingtalk-employee-create').disabled || !employee || employee.bound) return;
+  const customPassword = $('dingtalk-employee-password').value;
+  if (customPassword && (customPassword.length < 8 || customPassword.length > 128)) {
+    employeeStatus('手动填写的初始密码长度需在 8 到 128 个字符之间。');
+    return;
+  }
+  const version = departmentVersion;
+  // 同部门重试沿用该员工的幂等键；后端用两个钉钉标识复核员工仍属于所选部门。
+  employee.requestKey ??= crypto.randomUUID();
+  controls.disabled = true;
+  clearDirectoryCredential();
+  employeeStatus(`正在为 ${employee.displayName} 创建账号…`);
+  try {
+    const body = { departmentId: departmentTrail.at(-1).id, externalUserId: employee.id };
+    if (customPassword) body.initialPassword = customPassword;
+    const user = await api(`${usersPath}/from-dingtalk`, {
+      method: 'POST', body,
+      idempotencyKey: employee.requestKey,
+    });
+    if (version !== departmentVersion) return;
+    $('dingtalk-employee-password').value = '';
+    employee.bound = true;
+    employee.accountState = 'SCAN_ENABLED';
+    drawDepartmentEmployees();
+    const accountName = user.loginName ? `登录名：${user.loginName}。` : '';
+    if (user.initialPassword) {
+      $('dingtalk-created-login').value = user.loginName || '';
+      $('dingtalk-created-password').value = user.initialPassword;
+      $('dingtalk-created-credential').hidden = false;
+      employeeStatus(`已为 ${user.displayName} 开户并生成初始密码。${accountName}账号同时支持密码登录与钉钉扫码登录。`);
+    } else {
+      employeeStatus(`已为 ${user.displayName} 开户。${accountName}员工用钉钉扫码登录，无需密码。`);
+    }
+    selectUser(user);
+    // 创建已成功；员工列表刷新失败时单独提示，以免误导管理员重复提交。
+    try { await loadUsers(); } catch (error) { showFailure(error); }
+  } catch (error) {
+    if (version === departmentVersion) directoryError(error);
+  } finally {
+    controls.disabled = false;
+  }
+});
+
 $('create-user').addEventListener('submit', (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -619,6 +954,7 @@ $('configure-spaces').addEventListener('submit', (event) => {
 });
 window.addEventListener('pagehide', () => {
   clearCredential();
+  clearDirectoryCredential();
   if (citationItem) $('citation').hidden = true;
 });
 window.addEventListener('pageshow', (event) => {
@@ -628,7 +964,10 @@ window.addEventListener('pageshow', (event) => {
 async function boot() {
   try {
     loginOptions = await api(`${sessionPath}/login-options`);
-    $('scan-login-link').href = `/auth/dingtalk/start?${new URLSearchParams({ returnTo: scanReturnPath() })}`;
+    const target = scanReturnPath();
+    const scanLink = $('scan-login-link');
+    scanLink.href = `/auth/dingtalk/start?${new URLSearchParams({ returnTo: target })}`;
+    if (target === '/kb/dingtalk') scanLink.textContent = '钉钉扫码登录并进入工作台';
     showEnrollment(false);
     session = await api(sessionPath);
     if (agentContinue || sessionStorage.getItem('kb-workspace-return')) {

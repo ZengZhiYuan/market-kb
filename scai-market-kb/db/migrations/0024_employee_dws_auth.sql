@@ -23,28 +23,3 @@ CREATE TABLE public.dws_employee_attempt (
     user_code text,
     expires_at timestamptz
 );
-
-CREATE FUNCTION public.invalidate_employee_dws_binding() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE
-    employee uuid;
-    revoked_identity uuid;
-BEGIN
-    IF TG_TABLE_NAME = 'kb_user' THEN
-        employee := NEW.id;
-    ELSE
-        employee := NEW.user_id;
-        revoked_identity := NEW.id;
-    END IF;
-    UPDATE public.dws_employee_grant SET state='REVOKED',version=version+1
-      WHERE owner_id=employee AND (revoked_identity IS NULL OR identity_id=revoked_identity) AND state<>'REVOKED';
-    DELETE FROM public.dws_employee_attempt
-      WHERE owner_id=employee AND (revoked_identity IS NULL OR identity_id=revoked_identity);
-    RETURN NEW;
-END $$;
-
-CREATE TRIGGER dws_employee_disabled AFTER UPDATE OF status ON public.kb_user
-    FOR EACH ROW WHEN (NEW.status='DISABLED' AND OLD.status IS DISTINCT FROM NEW.status)
-    EXECUTE FUNCTION public.invalidate_employee_dws_binding();
-CREATE TRIGGER dws_employee_unbound AFTER UPDATE OF revoked_at ON public.kb_login_identity
-    FOR EACH ROW WHEN (OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL)
-    EXECUTE FUNCTION public.invalidate_employee_dws_binding();

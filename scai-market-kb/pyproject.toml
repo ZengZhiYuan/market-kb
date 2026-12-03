@@ -9,6 +9,7 @@ dependencies = [
     "fastapi>=0.115,<1",
     "psycopg[binary]>=3.2,<4",
     "pycryptodome>=3.23,<5",
+    "pypinyin>=0.55.0",
     "uvicorn>=0.34,<1",
 ]
 

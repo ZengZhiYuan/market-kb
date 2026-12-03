@@ -1,5 +1,5 @@
 /**
- * /kb/dingtalk 由知识库侧栏进入。页面中会话、听记、归档选择都属于当前授权员工；
+ * /kb/dingtalk 可从知识库侧栏或员工扫码登录回调进入。会话、听记、归档选择都属于当前授权员工；
  * 切换员工时同步清理界面并取消旧请求，异步结果不可覆盖新的代办上下文。
  */
 import { icon } from '/kb/assets/kb-ui.js';
@@ -20,14 +20,23 @@ const receipts = {
   QUEUED: '待执行', RUNNING: '正在保存', STORED: '已保存', COMPLETED: '已完成', FAILED: '保存失败',
   EXISTING: '已存在', BLOCKED: '受限', SKIPPED: '已跳过',
 };
+const stateTones = {
+  AUTHORIZED: 'ok', PENDING: 'info', REAUTH_REQUIRED: 'warn', UNBOUND: 'muted', UNAUTHORIZED: 'muted', REVOKED: 'danger',
+};
+const accountTones = { ACTIVE: 'ok', PENDING: 'warn', DISABLED: 'danger' };
+const receiptTones = {
+  QUEUED: 'info', RUNNING: 'info', STORED: 'ok', COMPLETED: 'ok', EXISTING: 'ok', FAILED: 'danger', BLOCKED: 'warn', SKIPPED: 'muted',
+};
 const channels = new Map();
 const selected = new Map();
 const openImagePreviews = new Set();
 let session, me, owner, panel, category, source;
-let staffCursor, listCursor, messageCursor, pollTimer, pendingSave;
+let staffCursor, listCursor, messageCursor, pollTimer, countdownTimer, copyFeedbackTimer, pendingSave;
 let saving = false;
 let bindingTarget;
+let pendingGrantVersion = null;
 let staffFilter = {};
+let staffLoaded = [];
 let receiptVersion = 0;
 
 function element(tag, text, className) {
@@ -37,16 +46,27 @@ function element(tag, text, className) {
   return el;
 }
 
-function message(text = '') {
+function badge(text, tone = 'muted') {
+  const el = element('span', text, 'dws-badge');
+  el.dataset.tone = tone;
+  return el;
+}
+
+function message(text = '', { reauth = false } = {}) {
   $('error').textContent = text;
   $('error').hidden = !text;
+  $('error-reauth').hidden = !(text && reauth);
+  $('error-bar').hidden = !text;
 }
 
 function run(action) {
   return async (...args) => {
     try { await action(...args); }
     catch (error) {
-      if (error.name !== 'AbortError') message(error.message);
+      if (error.name !== 'AbortError') {
+        const ownReauth = error.code === 'DWS_NOT_AUTHENTICATED' && (!owner || owner.userId === session?.userId);
+        message(error.message, { reauth: ownReauth });
+      }
     }
   };
 }
@@ -74,6 +94,8 @@ function resetRequests() {
   closeImagePreviews();
   for (const name of channels.keys()) cancel(name);
   clearTimeout(pollTimer);
+  clearInterval(countdownTimer);
+  clearTimeout(copyFeedbackTimer);
 }
 
 function dateText(value) {
@@ -85,7 +107,7 @@ function dateText(value) {
 function login() {
   resetRequests();
   $('workspace').hidden = true;
-  sessionStorage.setItem('kb-workspace-return', '/kb/workspace?view=dingtalk');
+  sessionStorage.setItem('kb-workspace-return', '/kb/dingtalk');
   location.replace('/kb/login');
 }
 
@@ -124,8 +146,12 @@ async function request(url, signal, { method = 'GET', body, key, file = false } 
     }
     const traceId = payload?.traceId || response.headers.get('X-Trace-Id');
     const trace = traceId ? '（追踪号 ' + traceId + '）' : '';
-    if (payload?.error?.code === 'DWS_NOT_AUTHENTICATED') throw new Error('该员工的钉钉授权已失效，请由员工本人重新授权。' + trace);
-    throw new Error((payload?.error?.message || '请求失败，HTTP ' + response.status) + trace);
+    const code = payload?.error?.code;
+    const err = new Error((code === 'DWS_NOT_AUTHENTICATED'
+      ? '该员工的钉钉授权已失效，请由员工本人重新授权。'
+      : (payload?.error?.message || '请求失败，HTTP ' + response.status)) + trace);
+    err.code = code;
+    throw err;
   }
   return payload.data;
 }
@@ -149,12 +175,17 @@ function showPanel(name) {
   resetRequests();
   if ($('bind-dialog').open) $('bind-dialog').close();
   panel = name;
+  pendingGrantVersion = null;
   owner = source = null;
   saving = false;
   clearSelection();
   message();
   ++receiptVersion;
-  for (const id of ['source-list', 'detail-body', 'archive-list', 'archive-status', 'destination', 'staff-rows']) $(id).replaceChildren();
+  for (const id of ['source-list', 'detail-body', 'detail-meta', 'archive-list', 'archive-status', 'destination', 'staff-rows', 'staff-summary']) $(id).replaceChildren();
+  staffLoaded = [];
+  $('staff-summary').hidden = true;
+  $('detail-meta').hidden = true;
+  $('list-count').hidden = true;
   for (const id of ['initial', 'auth', 'staff', 'content']) $(id).hidden = id !== name;
   for (const [id, view] of Object.entries({ 'my-content': 'content', 'my-auth': 'auth', 'staff-nav': 'staff' })) {
     $(id).setAttribute('aria-current', String(name === view));
@@ -162,9 +193,68 @@ function showPanel(name) {
 }
 
 function clearDevice() {
+  clearInterval(countdownTimer);
+  clearTimeout(copyFeedbackTimer);
   $('device-code').textContent = '';
+  $('device-countdown').textContent = '';
+  $('device-countdown').dataset.expired = 'false';
+  $('device-copy').textContent = '复制设备码';
   $('device-link').removeAttribute('href');
   $('device').hidden = true;
+}
+
+function updateDeviceCountdown(expiresAt) {
+  const label = $('device-countdown');
+  if (!expiresAt) {
+    label.textContent = '';
+    label.dataset.expired = 'false';
+    return;
+  }
+  const deadline = new Date(expiresAt).valueOf();
+  if (Number.isNaN(deadline)) {
+    label.textContent = '';
+    return;
+  }
+  const tick = () => {
+    const remaining = Math.ceil((deadline - Date.now()) / 1000);
+    if (remaining <= 0) {
+      label.textContent = '设备码已过期，请刷新后重新发起';
+      label.dataset.expired = 'true';
+      clearInterval(countdownTimer);
+      return;
+    }
+    const mins = Math.floor(remaining / 60);
+    const secs = String(remaining % 60).padStart(2, '0');
+    label.textContent = `剩余有效期 ${mins}:${secs}`;
+    label.dataset.expired = 'false';
+  };
+  tick();
+  clearInterval(countdownTimer);
+  countdownTimer = setInterval(tick, 1000);
+}
+
+function renderAuthSteps(grant) {
+  const bound = Boolean(grant.bindingId);
+  const authorized = grant.state === 'AUTHORIZED';
+  const pending = grant.state === 'PENDING';
+  const reauth = grant.state === 'REAUTH_REQUIRED' || grant.state === 'REVOKED';
+
+  $('step-bind').dataset.status = bound ? 'done' : 'current';
+  $('step-bind-desc').textContent = bound
+    ? `已核验：${grant.externalUserId}`
+    : (grant.loginMethod === 'PASSWORD' ? '首次确认 DWS 授权时将自动绑定本人企业钉钉身份' : '待管理员在账号管理中核实扫码登录身份');
+
+  $('step-dws').dataset.status = authorized ? 'done' : reauth ? 'warn' : (bound || pending) ? 'current' : 'pending';
+  $('step-dws-desc').textContent = authorized
+    ? `已完成第 ${grant.version} 版授权，由隔离凭证槽持有`
+    : pending ? '设备授权进行中，请在钉钉页面核对设备码确认'
+    : reauth ? '原 DWS 授权已失效或已解除，需重新确认'
+    : '在钉钉端确认设备码并授予只读访问权限';
+
+  $('step-ready').dataset.status = authorized ? 'done' : 'pending';
+  $('step-ready-desc').textContent = authorized
+    ? '可查看本人群聊、单聊与听记，并选择归档到知识库'
+    : '完成前两步后自动进入你的钉钉资料工作台';
 }
 
 function renderAuth(grant) {
@@ -175,11 +265,40 @@ function renderAuth(grant) {
     UNBOUND: firstBinding
       ? '用本人的企业钉钉账号确认一次，即可将该身份绑定到当前知识库账号，并开通钉钉工作台。'
       : '请联系管理员在账号管理中核实你的钉钉扫码登录身份。',
-    UNAUTHORIZED: '已有钉钉身份绑定，请用绑定的账号在钉钉确认，即可开通工作台。',
-    PENDING: grant.verificationUrl ? '在钉钉确认后，此页会自动更新授权结果。' : '正在获取钉钉授权链接…',
+    UNAUTHORIZED: '已绑定企业钉钉身份。请用同一账号确认 DWS 授权，完成后会自动进入你的钉钉资料。',
+    PENDING: grant.verificationUrl ? '请在钉钉确认授权，完成后此页会自动进入你的钉钉资料。' : '正在向 DWS 申请设备授权链接，请稍候…',
+    REAUTH_REQUIRED: '原有 DWS 登录凭证已过期或被撤销，请点击下方按钮重新在钉钉端确认授权。',
+    REVOKED: '你已解除知识库的 DWS 资料读取授权。如需继续浏览或归档，可随时重新授权。',
+    AUTHORIZED: 'DWS 资料读取授权有效，可直接进入「我的钉钉资料」浏览聊天记录、会议听记并按需归档。',
   };
-  $('auth-state').textContent = '当前状态：' + states[grant.state];
-  $('auth-info').textContent = grant.message || authNotes[grant.state] || (grant.verifiedAt ? '最近核验：' + dateText(grant.verifiedAt) : '');
+  const badgeEl = $('auth-state');
+  badgeEl.textContent = states[grant.state] || grant.state;
+  badgeEl.dataset.tone = stateTones[grant.state] || 'muted';
+
+  renderAuthSteps(grant);
+
+  // 填充结构化授权元数据概览
+  const loginText = grant.loginMethod === 'DINGTALK'
+    ? '钉钉扫码登录'
+    : (grant.scanLoginEnabled ? '本地密码（已开通钉钉扫码）' : '本地密码登录');
+  $('meta-login-method').textContent = loginText;
+  if (grant.bindingId && grant.corpId && grant.externalUserId) {
+    $('meta-dingtalk-identity').textContent = `${grant.corpId} / ${grant.externalUserId}`;
+  } else {
+    $('meta-dingtalk-identity').textContent = grant.expectedCorpId
+      ? `尚未绑定（目标企业：${grant.expectedCorpId}）`
+      : '尚未绑定钉钉身份';
+  }
+  $('meta-grant-version').textContent = grant.version > 0 ? `第 ${grant.version} 版` : '尚未生成授权';
+  const timeParts = [];
+  if (grant.verifiedAt) timeParts.push('核验 ' + dateText(grant.verifiedAt));
+  if (grant.confirmedAt && grant.confirmedAt !== grant.verifiedAt) timeParts.push('确认 ' + dateText(grant.confirmedAt));
+  $('meta-verified-at').textContent = timeParts.length ? timeParts.join(' · ') : '—';
+
+  const infoEl = $('auth-info');
+  infoEl.textContent = grant.message || authNotes[grant.state] || '';
+  infoEl.dataset.tone = grant.message ? 'danger' : (stateTones[grant.state] || 'muted');
+
   $('authorize').textContent = firstBinding ? '绑定并授权钉钉' : grant.state === 'AUTHORIZED' ? '重新授权' : '同意并前往授权';
   $('authorize').hidden = needsLoginBinding || grant.state === 'PENDING';
   $('revoke').hidden = !['AUTHORIZED', 'PENDING', 'REAUTH_REQUIRED'].includes(grant.state);
@@ -190,6 +309,7 @@ function renderAuth(grant) {
     if (url.protocol === 'https:') {
       $('device-link').href = url.href;
       $('device-code').textContent = grant.userCode;
+      updateDeviceCountdown(grant.expiresAt);
       $('device').hidden = false;
     }
   }
@@ -200,7 +320,7 @@ function renderAuth(grant) {
   }
 }
 
-async function readAuth(method = 'GET') {
+async function readAuth(method = 'GET', enterMine = false) {
   clearTimeout(pollTimer);
   const signal = begin('auth');
   const options = method === 'POST' ? { method, body: { consentVersion: '1' } } : { method };
@@ -214,9 +334,19 @@ async function readAuth(method = 'GET') {
     }
     throw error;
   }
+  // 其他标签页重新登录后，当前 cookie 可能已对应另一员工；重新加载会话和导航上下文。
+  if (grant.userId !== session.userId) {
+    resetRequests();
+    location.reload();
+    return;
+  }
   if (panel === 'auth') {
+    // 重新授权失败时，服务端可能仍返回上一版有效授权。只有本次确认确实生成新版本才自动跳转。
+    const confirmed = pendingGrantVersion !== null && grant.version > pendingGrantVersion && !grant.message;
+    pendingGrantVersion = grant.state === 'PENDING' ? grant.version : null;
     message();
     renderAuth(grant);
+    if (grant.state === 'AUTHORIZED' && (enterMine || confirmed)) await openOwner(grant, 'GROUP');
   }
   return grant;
 }
@@ -230,8 +360,7 @@ async function openAuth() {
 async function openMine() {
   // 每次从代办或授权页返回，重新核对本人的授权版本。
   showPanel('auth');
-  const grant = await readAuth();
-  if (grant.state === 'AUTHORIZED') await openOwner(grant, 'GROUP');
+  await readAuth('GET', true);
 }
 
 function setBusy(control, action) {
@@ -247,11 +376,40 @@ async function openStaff() {
   await staffPage(false);
 }
 
+function renderStaffSummary() {
+  const bar = $('staff-summary');
+  if (!staffLoaded.length) {
+    bar.replaceChildren();
+    bar.hidden = true;
+    return;
+  }
+  const counts = { AUTHORIZED: 0, PENDING: 0, REAUTH_REQUIRED: 0, OTHER: 0 };
+  for (const person of staffLoaded) {
+    if (person.state in counts) counts[person.state]++;
+    else counts.OTHER++;
+  }
+  const chips = [
+    ['已加载员工', staffLoaded.length],
+    ['已授权', counts.AUTHORIZED],
+    ['等待确认', counts.PENDING],
+    ['需重新授权', counts.REAUTH_REQUIRED],
+    ['未授权 / 未绑定', counts.OTHER],
+  ];
+  bar.replaceChildren(...chips.map(([label, count]) => {
+    const chip = element('span', null, 'dws-summary-chip');
+    chip.append(label, element('strong', String(count)));
+    return chip;
+  }));
+  bar.hidden = false;
+}
+
 async function staffPage(next) {
   if (!next) {
     staffFilter = { q: $('staff-q').value.trim(), state: $('staff-state').value };
     staffCursor = null;
+    staffLoaded = [];
     $('staff-rows').replaceChildren();
+    renderStaffSummary();
   }
   $('staff-more').hidden = true;
   $('staff-info').textContent = '正在读取员工授权状态…';
@@ -263,10 +421,31 @@ async function staffPage(next) {
   try {
     const page = await request('/api/v1/dws/admin/employees?' + params, signal);
     for (const person of page.items) {
+      staffLoaded.push(person);
       const row = element('tr');
-      for (const text of [person.displayName, accounts[person.accountStatus], states[person.state], dateText(person.verifiedAt) || '—']) {
-        row.append(element('td', text));
+      const nameCell = element('td');
+      nameCell.append(element('strong', person.displayName));
+      if (person.loginName) nameCell.append(element('div', person.loginName, 'dws-source-meta'));
+      row.append(nameCell);
+
+      const accountCell = element('td');
+      accountCell.append(badge(accounts[person.accountStatus] || person.accountStatus, accountTones[person.accountStatus] || 'muted'));
+      row.append(accountCell);
+
+      const identityCell = element('td');
+      if (person.externalUserId) {
+        identityCell.append(element('span', person.externalUserId, 'dws-mono'));
+        if (person.scanLoginEnabled) identityCell.append(element('div', '已开通扫码', 'dws-source-meta'));
+      } else {
+        identityCell.append(element('span', '未绑定', 'muted'));
       }
+      row.append(identityCell);
+
+      const stateCell = element('td');
+      stateCell.append(badge(states[person.state] || person.state, stateTones[person.state] || 'muted'));
+      row.append(stateCell);
+
+      row.append(element('td', dateText(person.verifiedAt) || '—'));
       const cell = element('td');
       if (person.state === 'AUTHORIZED' && person.accountStatus === 'ACTIVE') {
         cell.append(button('查看聊天', () => openOwner(person, 'GROUP'), 'quiet'), button('查看听记', () => openOwner(person, 'MEETING'), 'quiet'));
@@ -288,6 +467,7 @@ async function staffPage(next) {
       $('staff-rows').append(row);
     }
     staffCursor = page.nextCursor;
+    renderStaffSummary();
     $('staff-info').textContent = $('staff-rows').children.length ? '' : '未找到匹配的员工。';
   } finally {
     if (!signal.aborted) {
@@ -302,7 +482,15 @@ async function openOwner(person, kind) {
   clearDevice();
   owner = person;
   const delegated = person.userId !== session.userId;
-  $('current-owner').textContent = delegated ? '当前代办员工：' + person.displayName : '当前员工：' + person.displayName;
+  const ctxBadge = $('context-badge');
+  ctxBadge.textContent = delegated ? '管理员代办' : '本人视角';
+  ctxBadge.dataset.tone = delegated ? 'warn' : 'info';
+  ctxBadge.hidden = false;
+  $('current-owner').textContent = person.displayName;
+  const grantParts = [];
+  if (person.version) grantParts.push(`第 ${person.version} 版授权`);
+  if (person.verifiedAt) grantParts.push('核验于 ' + dateText(person.verifiedAt));
+  $('current-grant-meta').textContent = grantParts.join(' · ');
   $('current-actor').textContent = '实际操作人：' + session.displayName;
   $('current-actor').hidden = !delegated;
   $('end-delegation').hidden = !delegated;
@@ -319,6 +507,17 @@ async function loadDestinations() {
   renderSelection();
 }
 
+function renderDetailMeta(chips) {
+  const container = $('detail-meta');
+  if (!chips.length) {
+    container.replaceChildren();
+    container.hidden = true;
+    return;
+  }
+  container.replaceChildren(...chips);
+  container.hidden = false;
+}
+
 function resetDetail() {
   closeImagePreviews();
   cancel('detail');
@@ -327,6 +526,7 @@ function resetDetail() {
   $('content').dataset.hasSource = 'false';
   messageCursor = null;
   $('detail-title').textContent = category === 'MEETING' ? '请选择一场会议' : '请选择一条会话';
+  renderDetailMeta([]);
   $('detail-body').replaceChildren();
   $('detail-info').textContent = '';
   $('message-more').hidden = $('meeting-parts').hidden = $('range').hidden = true;
@@ -341,6 +541,8 @@ async function changeCategory(kind) {
   resetDetail();
   for (const node of $('categories').querySelectorAll('button')) node.setAttribute('aria-pressed', String(node.dataset.kind === category));
   $('list-title').textContent = '可访问的' + kinds[category];
+  $('list-count').textContent = '';
+  $('list-count').hidden = true;
   $('source-list').replaceChildren();
   $('source-filter').value = '';
   filterSourceList();
@@ -374,6 +576,8 @@ async function sourcePage() {
     listCursor = page.nextCursor;
     filterSourceList();
     const count = $('source-list').children.length;
+    $('list-count').textContent = `${count} 项`;
+    $('list-count').hidden = !count;
     $('list-info').textContent = !page.complete && !listCursor ? '仅取得部分结果，完整清单暂不可用。' :
       !count && listCursor ? '本页没有匹配项，可继续加载。' : !count ? '没有可访问的' + kinds[category] + '。' : '';
   } finally {
@@ -697,8 +901,18 @@ async function messagePage(next) {
     const page = await request(employeeUrl('messages', query), signal);
     for (const item of page.items) $('detail-body').append(renderMessage(item));
     messageCursor = page.nextCursor;
+    const loadedCount = $('detail-body').children.length;
+    const chips = [
+      badge(kinds[category], 'info'),
+      element('span', `已加载 ${loadedCount} 条消息`),
+      badge(
+        !page.complete && !messageCursor ? '返回不完整' : messageCursor ? '还有更多消息' : '已读取完整范围',
+        !page.complete && !messageCursor ? 'warn' : messageCursor ? 'muted' : 'ok',
+      ),
+    ];
+    renderDetailMeta(chips);
     $('detail-info').textContent = !page.complete && !messageCursor ? '消息返回不完整，请调整时间范围后重试。' :
-      $('detail-body').children.length ? '' : messageCursor ? '本页为空，可继续加载。' : '这个时间范围内没有消息。';
+      loadedCount ? '' : messageCursor ? '本页为空，可继续加载。' : '这个时间范围内没有消息。';
   } finally {
     if (!signal.aborted) {
       $('message-more').hidden = !messageCursor;
@@ -766,6 +980,17 @@ async function readPart(part) {
   const signal = begin('detail');
   try {
     const doc = await request(employeeUrl('meeting', { meetingId: source.id, part }), signal);
+    const originLabel = { mine: '本人创建', shared: '共享给我' }[doc.origin || source.origin];
+    const meetingChips = [];
+    if (originLabel) meetingChips.push(badge(originLabel, 'info'));
+    if (doc.startedAt || source.startedAt) meetingChips.push(element('span', '开始时间：' + dateText(doc.startedAt || source.startedAt)));
+    if (doc.state === 'AVAILABLE') {
+      const stat = doc.segments?.length ? `共 ${doc.segments.length} 段逐字稿` : `共 ${(doc.text || '').length} 字`;
+      meetingChips.push(badge(stat, 'ok'));
+    } else if (doc.state === 'WAITING_SOURCE') {
+      meetingChips.push(badge('等待钉钉生成', 'warn'));
+    }
+    renderDetailMeta(meetingChips);
     if (doc.state === 'AVAILABLE') {
       $('detail-body').append(choice({ kind: part, meetingId: source.id }, (source.title || source.id) + ' · ' + parts[part], '选择' + parts[part]));
     }
@@ -841,11 +1066,16 @@ async function archiveStatus(id) {
     : '归档资料按目标共享空间及来源授权规则查阅。', 'muted');
   const list = element('ul');
   for (const item of receipt.items) {
-    const row = element('li', [archiveKinds[item.kind] || item.kind, receipts[item.state] || item.state, item.errorCode].filter(Boolean).join(' · '));
+    const row = element('li', null, 'dws-archive-item');
+    row.append(
+      element('span', archiveKinds[item.kind] || item.kind),
+      badge(receipts[item.state] || item.state, receiptTones[item.state] || 'muted'),
+    );
+    if (item.errorCode) row.append(element('span', item.errorCode, 'dws-mono muted'));
     if (item.itemId && item.versionId) {
       const link = element('a', '查看资料', 'action quiet');
       link.href = '/kb/workspace?' + new URLSearchParams({ itemId: item.itemId, versionId: item.versionId, spaceId: receipt.spaceId });
-      row.append(' ', link);
+      row.append(link);
     }
     list.append(row);
   }
@@ -902,6 +1132,9 @@ async function saveSelection() {
 async function setup() {
   for (const slot of document.querySelectorAll('[data-icon]')) slot.replaceWith(icon(slot.dataset.icon));
   session = await request('/api/v1/session', begin('session'));
+  // 登录回到工作台后消费本页目的地，其他资料页或应用的返回意图继续由各自入口处理。
+  const target = sessionStorage.getItem('kb-workspace-return');
+  if (target === '/kb/dingtalk' || target === '/kb/workspace?view=dingtalk') sessionStorage.removeItem('kb-workspace-return');
   $('actor').textContent = session.displayName;
   $('staff-nav').hidden = !session.systemAdmin;
   $('my-content').disabled = $('my-auth').disabled = false;
@@ -916,6 +1149,20 @@ $('open-mine').addEventListener('click', run(openMine));
 $('end-delegation').addEventListener('click', run(openStaff));
 $('staff-nav').addEventListener('click', run(openStaff));
 $('auth-refresh').addEventListener('click', run(() => readAuth()));
+$('error-reauth').addEventListener('click', run(openAuth));
+$('device-copy').addEventListener('click', run(async () => {
+  const code = $('device-code').textContent.trim();
+  if (!code) return;
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(code);
+  } else {
+    throw new Error('当前浏览器不支持一键复制，请手动选中设备码复制。');
+  }
+  $('device-copy').textContent = '已复制';
+  clearTimeout(copyFeedbackTimer);
+  copyFeedbackTimer = setTimeout(() => { $('device-copy').textContent = '复制设备码'; }, 2000);
+}));
+$('list-refresh').addEventListener('click', run(() => { if (category) return changeCategory(category); }));
 $('authorize').addEventListener('click', setBusy($('authorize'), () => readAuth('POST')));
 $('revoke').addEventListener('click', setBusy($('revoke'), async () => {
   if (window.confirm('解除后，你和代办管理员都不能再用此授权读取或归档钉钉资料。确认解除？')) await readAuth('DELETE');

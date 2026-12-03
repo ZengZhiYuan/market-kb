@@ -7,7 +7,7 @@ from app.database import connect_database
 from app.audit import append_audit
 from app.config import require_database_url
 from app.migrate import load_migrations, verify_schema
-from app.object_storage import OSSStorage, ObjectStore, StorageError
+from app.object_storage import OSSStorage, ObjectStore, StorageError, matches_upload_staging_key
 from app.outbox import OutboxTask, PermanentTaskError, RetryableTaskError, enqueue
 
 
@@ -55,7 +55,7 @@ def clean_staging(connection: Connection, task: OutboxTask, store: ObjectStore) 
     bucket, key, multipart, state, space, eligible = row
     if state not in {"COMPLETED", "FAILED", "EXPIRED"} or not eligible:
         raise PermanentTaskError("UPLOAD_CLEANUP_SESSION_NOT_ELIGIBLE")
-    if key != f"staging/uploads/{task.aggregate_id}":
+    if not matches_upload_staging_key(key, task.aggregate_id):
         raise PermanentTaskError("UPLOAD_CLEANUP_KEY_MISMATCH")
     if bucket != store.bucket:
         raise PermanentTaskError("UPLOAD_CLEANUP_BUCKET_MISMATCH")

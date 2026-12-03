@@ -2,8 +2,9 @@ x-runtime: &runtime
   image: ${KB_IMAGE:?Set an approved knowledge-base image}
   init: true
   read_only: true
-  environment: &database-environment
+  environment: &runtime-environment
     KB_DATABASE_SCHEMA: ${KB_DATABASE_SCHEMA:-public}
+    OSS_OBJECT_PREFIX: ${OSS_OBJECT_PREFIX:-}
   tmpfs:
     - /tmp:rw,nosuid,nodev,noexec,mode=1777
   cap_drop:
@@ -23,7 +24,7 @@ services:
     env_file:
       - ${KB_WEB_ENV_FILE:?Set the Web service environment file}
     environment:
-      <<: *database-environment
+      <<: *runtime-environment
       DWS_EMPLOYEE_STATE_DIR: /var/lib/kb-employee-dws
     volumes:
       - employee_dws:/var/lib/kb-employee-dws
@@ -71,7 +72,7 @@ services:
     env_file:
       - ${KB_SOURCE_ENV_FILE:?Set the source worker environment file}
     environment:
-      <<: *database-environment
+      <<: *runtime-environment
       DWS_EMPLOYEE_STATE_DIR: /var/lib/kb-employee-dws
     volumes:
       - employee_dws:/var/lib/kb-employee-dws

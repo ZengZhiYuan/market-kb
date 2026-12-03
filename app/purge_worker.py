@@ -1,8 +1,8 @@
 from psycopg import Connection
 
 from app.audit import append_audit
-from app.object_storage import OSSStorage, ObjectStore, StorageError
-from app.outbox import OutboxTask, RetryableTaskError, enqueue
+from app.object_storage import OSSStorage, ObjectStore, StorageError, object_key
+from app.outbox import OutboxTask, PermanentTaskError, RetryableTaskError, enqueue
 
 DELETE_BLOB = "DELETE_PRIVATE_BLOB"
 
@@ -61,8 +61,8 @@ def purge_item(connection: Connection, task: OutboxTask) -> None:
 
 def delete_private_blob(connection: Connection, task: OutboxTask, storage: ObjectStore) -> None:
     bucket, key = task.payload["bucket"], task.payload["objectKey"]
-    if not key.startswith("final/"):
-        raise ValueError("Private object deletion expects an archived key")
+    if not key.startswith((object_key("final/"), "final/")):
+        raise PermanentTaskError("PURGE_OSS_KEY_MISMATCH")
     if connection.execute("SELECT 1 FROM kb_blob WHERE (bucket,object_key)=(%s,%s)", (bucket, key)).fetchone() is not None:
         raise RetryableTaskError("OBJECT_REFERENCE_REAPPEARED")
     try:

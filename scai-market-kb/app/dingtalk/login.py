@@ -23,6 +23,7 @@ from app.local_accounts import (
     require_revision, revision_header, revoke_enrollment, revoke_sessions_and_codes, user_data,
 )
 from app.local_auth import AuthInput, LocalAuthRoute, auth_result, issue_local_web_session, limit_attempts, scan_only
+from app.web_shell import identity_panel
 from app.web_auth import (
     PRIVATE_HEADERS, SESSION_COOKIE, SESSION_PATH, SESSION_TTL_SECONDS, STATE_COOKIE, AuthError, auth_connection,
     auth_error_response, begin_dingtalk, consume_state, dingtalk_callback_code, protect_auth_access_logs, valid_local_return_path,
@@ -164,11 +165,12 @@ def scan_error(request: Request, error: AuthError) -> Response:
     if "text/html" not in request.headers.get("Accept", ""):
         return api
     message = escape(error.public_message or "钉钉扫码登录未完成，请重新发起或联系管理员。")
-    return HTMLResponse(f'<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>钉钉扫码登录</title>'
-                        f'<main><h1>登录未完成</h1><p>{message}</p><p>追踪号 {error.trace_id}</p>'
-                        '<a href="/kb/login">返回登录</a></main></html>', status_code=api.status_code, headers={
+    body = (f'<p>{message}</p><p class="muted">追踪号 {escape(error.trace_id)}</p>'
+            '<div class="actions"><a class="btn btn-primary" href="/kb/login">返回登录</a></div>')
+    return HTMLResponse(identity_panel("钉钉扫码登录", "登录未完成", body), status_code=api.status_code, headers={
                             **PRIVATE_HEADERS, "X-Trace-Id": error.trace_id,
-                            "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+                            "Content-Security-Policy": "default-src 'none'; style-src 'self'; font-src 'self'; "
+                                                       "frame-ancestors 'none'; base-uri 'none'",
                         })
 
 

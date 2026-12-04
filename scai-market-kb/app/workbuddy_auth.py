@@ -27,6 +27,7 @@ from app.web_auth import (
     KB_WEB_PATH, PRIVATE_HEADERS, SESSION_COOKIE, AuthError, auth_connection, begin_dingtalk, csrf_token, digest_token,
     lock_web_session, protect_auth_access_logs, token_matches_format,
 )
+from app.web_shell import identity_panel
 
 
 LOGGER = logging.getLogger(__name__)
@@ -252,13 +253,14 @@ def load_intent(connection: Connection, config: WorkBuddyConfig, resume: str, br
 
 
 def consent_page(resume: str, csrf: str, employee: str, config: WorkBuddyConfig) -> HTMLResponse:
-    host = escape(config.display_name)
-    body = f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>授权 {host}</title><link rel="stylesheet" href="/kb/assets/kb.css">
-    <main class="entry"><div><h1>授权 {host}</h1><p>当前员工 {escape(employee)}。授权后，{host} 可查找和引用你有权通过 Agent 使用的知识。</p>
-    <form method="post" action="{config.path_prefix}/oauth/continue"><input type="hidden" name="resume" value="{escape(resume)}">
-    <input type="hidden" name="csrf" value="{escape(csrf)}"><button class="primary" type="submit">确认授权</button></form></div></main></html>"""
-    return HTMLResponse(body, headers={**PRIVATE_HEADERS, "Referrer-Policy": "strict-origin", "Content-Security-Policy":
+    title = f"授权 {config.display_name}"
+    form = f"""<p>当前员工 {escape(employee)}。授权后，{escape(config.display_name)} 可查找和引用你有权通过 Agent 使用的知识。</p>
+    <form class="actions" method="post" action="{escape(config.path_prefix)}/oauth/continue">
+      <input type="hidden" name="resume" value="{escape(resume)}">
+      <input type="hidden" name="csrf" value="{escape(csrf)}">
+      <button class="btn btn-primary" type="submit">确认授权</button>
+    </form>"""
+    return HTMLResponse(identity_panel(title, title, form), headers={**PRIVATE_HEADERS, "Referrer-Policy": "strict-origin", "Content-Security-Policy":
                         "default-src 'none'; style-src 'self'; font-src 'self'; form-action 'self'; "
                         "frame-ancestors 'none'; base-uri 'none'"})
 

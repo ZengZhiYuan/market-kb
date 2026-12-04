@@ -21,7 +21,7 @@ function localTime(value) {
 }
 
 export function createIngestWorkspace(ui) {
-  const { $, model, button, node, input, field, edit: showEditor, request, notice, closeDetails, loadCollection, openJob, upload, RequestFailure, allows } = ui;
+  const { $, model, viewState, button, node, input, field, edit: showEditor, request, notice, closeDetails, loadCollection, openJob, upload, RequestFailure, allows } = ui;
 
   function edit(title, description, fields, submit, confirmLabel) {
     showEditor(title, description, fields, submit, confirmLabel, true);
@@ -132,9 +132,9 @@ export function createIngestWorkspace(ui) {
   }
 
   async function showNewRun(result) {
-    if (model.view !== 'jobs') return;
+    if (viewState().view !== 'jobs') return;
     await loadCollection();
-    if (model.view === 'jobs') await openJob(result.data.runId);
+    if (viewState().view === 'jobs') await openJob(result.data.runId);
   }
 
   function editRun(connection, scope) {
@@ -191,30 +191,39 @@ export function createIngestWorkspace(ui) {
     }, '登记导入');
   }
 
-  function sourceCard(connection) {
-    const card = node('section');
-    const title = `${providers[connection.provider]} · ${states[connection.state]}`;
-    card.append(node('h3', connection.providerTenantKey ? `${title} · ${connection.providerTenantKey}` : title));
+  function sourceSection(connection) {
+    const section = node('section');
+    const heading = node('header');
+    heading.className = 'source-heading';
+    const title = [providers[connection.provider], connection.providerTenantKey].filter(Boolean).join(' · ');
+    const state = node('span', states[connection.state]);
+    state.className = 'badge rounded-pill';
+    state.dataset.state = connection.state;
+    heading.append(node('h3', title), state);
     if (model.systemAdmin && allows('source_config')) {
       const controls = node('div');
       controls.className = 'actions';
       controls.append(button('更新连接', () => editConnection(connection)), button('登记范围', () => editScope(connection)));
-      card.append(controls);
+      heading.append(controls);
     }
+    section.append(heading);
     for (const scope of connection.scopes) {
       const row = node('div');
-      row.className = 'actions';
+      row.className = 'actions source-scope';
       const space = model.spaces.find(({ id }) => id === scope.spaceId);
-      row.append(node('p', `${states[scope.state]} · ${space?.name ?? scope.spaceId} · ${scope.selector?.ids.join('、') ?? scope.id}`));
+      const label = node('p');
+      label.append(node('strong', space?.name ?? scope.spaceId), node('span', states[scope.state]),
+        node('code', scope.selector?.ids.join('、') ?? scope.id));
+      row.append(label);
       if (model.systemAdmin && allows('source_config')) row.append(button('更新范围', () => editScope(connection, scope)));
       const active = connection.state === 'ACTIVE' && scope.state === 'ACTIVE'
         && (!scope.authorizationExpiresAt || Date.parse(scope.authorizationExpiresAt) > Date.now());
       const manualMeetingScope = ['DINGTALK_MEETING', 'FEISHU_MEETING'].includes(connection.provider) && scope.selector?.kind !== 'MINUTES';
       if (active && allows('source_tasks') && model.systemAdmin && !manualMeetingScope) row.append(button('发起采集', () => editRun(connection, scope)));
       if (active && allows('source_tasks') && space?.role === 'SPACE_ADMIN') row.append(button('授权导入', () => editImport(connection, scope)));
-      card.append(row);
+      section.append(row);
     }
-    return card;
+    return section;
   }
 
   async function open(cursor = null) {
@@ -225,7 +234,7 @@ export function createIngestWorkspace(ui) {
     const { data } = await request(`${sourcePath}?${query}`);
     if (ticket !== model.details) return;
     const list = $('source-connections');
-    list.append(...data.items.map(sourceCard));
+    list.append(...data.items.map(sourceSection));
     if (!list.children.length) list.append(node('p', '暂无已登记的来源。'));
     const actions = $('source-actions');
     actions.replaceChildren();
@@ -282,7 +291,7 @@ export function createIngestWorkspace(ui) {
         validUntil: iso(form, 'validUntil'), agentAllowed: actions.some((value) => value.includes('AGENT_READ')),
         versions: [...versions].map(([versionId, entries]) => ({ versionId, grants: entries })),
       }, entry.itemRevision);
-      if (model.view === 'jobs') await openJob(runId);
+      if (viewState().view === 'jobs') await openJob(runId);
       notice(`来源授权已保存。追踪号 ${result.traceId}`);
     }, '保存授权');
   }

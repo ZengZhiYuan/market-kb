@@ -4,10 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>宋城企业知识库</title>
+  <link rel="stylesheet" href="/kb/assets/vendor/secondary-bootstrap.css">
   <link rel="stylesheet" href="/kb/assets/kb.css">
+  <link rel="stylesheet" href="/kb/assets/secondary.css">
   <script type="module" src="/kb/assets/kb.js"></script>
 </head>
-<body>
+<body class="kb-secondary kb-app">
   <header class="site-header">
     <a class="brand" href="/kb"><span data-icon="book"></span>宋城企业知识库</a>
     <form class="search" id="search-form" role="search" hidden>
@@ -16,80 +18,80 @@
     </form>
     <details class="account" id="account" hidden>
       <summary class="profile" aria-label="账号菜单"><span id="avatar" class="avatar" aria-hidden="true"></span><span id="username"></span><span data-icon="down"></span></summary>
-      <div class="account-actions">
-        <a id="account-link" class="action quiet" href="/kb/account" hidden>我的账号</a>
-        <a id="user-admin-link" class="action quiet" href="/kb/admin/users" hidden>账号管理</a>
-        <button id="global-jobs" class="quiet" hidden>采集运维</button>
-        <button id="logout" class="quiet">退出</button>
+      <div class="dropdown-menu show account-actions">
+        <a id="account-link" class="dropdown-item" href="/kb/account" hidden>我的账号</a>
+        <a id="user-admin-link" class="dropdown-item" href="/kb/admin/users" hidden>账号管理</a>
+        <button id="global-jobs" type="button" class="dropdown-item" hidden>采集运维</button>
+        <button id="logout" type="button" class="dropdown-item">退出</button>
       </div>
     </details>
   </header>
 
-  <section class="notice" id="notice" hidden aria-live="polite"></section>
+  <section class="notice alert alert-light" id="notice" hidden aria-live="polite"></section>
   <main class="entry" id="entry">
     <div>
       <h1>登录知识库</h1>
-      <a class="primary action" id="login" href="/auth/dingtalk/login?returnTo=%2Fkb" hidden>使用钉钉登录</a>
+      <a class="primary action btn btn-primary" id="login" href="/auth/dingtalk/login?returnTo=%2Fkb" hidden>使用钉钉登录</a>
       <p id="loading" role="status">正在检查登录状态…</p>
     </div>
   </main>
 
   <div class="workspace" id="workspace" hidden>
     <aside class="sidebar" aria-label="导航">
-      <nav class="sidebar-nav" id="tabs" aria-label="工作台">
-        <button data-view="directory" aria-pressed="true"><span data-icon="layers"></span>全部资料</button>
-        <a id="personal-files" class="action" href="/kb/workspace?view=personal" hidden><span data-icon="folder"></span>个人资料</a>
-        <a id="dingtalk-workspace" class="action" href="/kb/dingtalk" hidden><span data-icon="chat"></span>钉钉工作台</a>
-        <button data-view="starred" aria-pressed="false"><span data-icon="star"></span>我的收藏</button>
-        <button data-view="trash" aria-pressed="false" hidden><span data-icon="archive"></span>已下架</button>
+      <nav class="sidebar-nav list-group list-group-flush" id="tabs" aria-label="工作台">
+        <button type="button" class="list-group-item list-group-item-action" data-view="directory" aria-pressed="true"><span data-icon="layers"></span>全部资料</button>
+        <a id="personal-files" class="action list-group-item list-group-item-action" href="/kb/workspace?view=personal" hidden><span data-icon="folder"></span>个人资料</a>
+        <a id="dingtalk-workspace" class="action list-group-item list-group-item-action" href="/kb/dingtalk" hidden><span data-icon="chat"></span>钉钉工作台</a>
+        <button type="button" class="list-group-item list-group-item-action" data-view="starred" aria-pressed="false"><span data-icon="star"></span>我的收藏</button>
+        <button type="button" class="list-group-item list-group-item-action" data-view="trash" aria-pressed="false" hidden><span data-icon="archive"></span>已下架</button>
       </nav>
       <div>
         <h2>空间</h2>
-        <nav class="sidebar-nav" id="spaces" aria-label="知识空间"></nav>
+        <nav class="sidebar-nav list-group list-group-flush" id="spaces" aria-label="知识空间"></nav>
       </div>
-      <nav class="sidebar-nav" id="admin-tabs" aria-label="空间管理" hidden>
-        <button data-view="manage" aria-pressed="false"><span data-icon="file"></span>资料管理</button>
-        <button data-view="audit" aria-pressed="false"><span data-icon="history"></span>审计记录</button>
-        <button data-view="jobs" aria-pressed="false"><span data-icon="archive"></span>采集任务</button>
+      <nav class="sidebar-nav list-group list-group-flush" id="admin-tabs" aria-label="空间管理" hidden>
+        <button type="button" class="list-group-item list-group-item-action" data-view="manage" aria-pressed="false"><span data-icon="file"></span>资料管理</button>
+        <button type="button" class="list-group-item list-group-item-action" data-view="audit" aria-pressed="false"><span data-icon="history"></span>审计记录</button>
+        <button type="button" class="list-group-item list-group-item-action" data-view="jobs" aria-pressed="false"><span data-icon="archive"></span>采集任务</button>
       </nav>
     </aside>
 
     <main class="content">
       <nav id="breadcrumb" class="breadcrumb" aria-label="目录路径" hidden></nav>
       <div class="heading">
-        <h1 id="heading" tabindex="-1">知识空间</h1>
+        <div class="workspace-title"><h1 id="heading" tabindex="-1">知识空间</h1><p id="view-space" class="muted" hidden></p></div>
         <div class="actions" id="directory-actions">
-          <button id="create-folder" class="quiet" hidden><span data-icon="folder-add"></span>新建文件夹</button>
-          <button id="upload" class="primary" hidden><span data-icon="upload"></span>上传文件</button>
-          <button id="source-settings" class="primary" hidden>来源与范围</button>
+          <button type="button" id="create-folder" class="btn btn-outline-secondary" hidden><span data-icon="folder-add"></span>新建文件夹</button>
+          <button type="button" id="upload" class="btn btn-primary" hidden><span data-icon="upload"></span>上传文件</button>
+          <button type="button" id="source-settings" class="btn btn-primary" hidden><span data-icon="layers"></span>来源与范围</button>
         </div>
-        <button type="button" id="clear-search" hidden>回到目录</button>
+        <button type="button" id="clear-search" class="btn btn-outline-secondary" hidden><span data-icon="left"></span>回到目录</button>
       </div>
-      <section id="transfer" class="transfer" hidden aria-live="polite">
+      <section id="transfer" class="transfer alert alert-light" hidden aria-live="polite">
         <div><strong id="transfer-title"></strong><p id="transfer-status"></p></div>
-        <button id="check-upload" hidden>查看状态</button>
+        <button id="check-upload" type="button" class="btn btn-outline-secondary" hidden>查看状态</button>
       </section>
       <div class="columns" id="collection-layout">
         <section class="list-region" aria-label="资料列表">
-          <nav class="filters" id="filters" aria-label="资料类型" hidden>
-            <button data-type="all" aria-pressed="true">全部</button>
-            <button data-type="document" aria-pressed="false">文档</button>
-            <button data-type="chat" aria-pressed="false">聊天记录</button>
-            <button data-type="meeting" aria-pressed="false">会议资料</button>
+          <nav class="filters nav nav-tabs" id="filters" aria-label="资料类型" hidden>
+            <button type="button" class="nav-link" data-type="all" aria-pressed="true">全部</button>
+            <button type="button" class="nav-link" data-type="document" aria-pressed="false">文档</button>
+            <button type="button" class="nav-link" data-type="chat" aria-pressed="false">聊天记录</button>
+            <button type="button" class="nav-link" data-type="meeting" aria-pressed="false">会议资料</button>
           </nav>
           <div id="selection-tools" class="actions selection-tools" hidden>
-            <button id="selection-toggle" type="button" class="quiet" aria-pressed="false">多选</button>
+            <button id="selection-toggle" type="button" class="btn btn-outline-secondary" aria-pressed="false">多选</button>
             <div id="selection-actions" class="actions" hidden>
               <span id="selection-count" role="status"></span>
-              <button id="select-loaded" type="button" class="quiet">全选已加载</button>
-              <button id="move-selected" type="button" class="primary">批量移动</button>
+              <button id="select-loaded" type="button" class="btn btn-outline-secondary">全选已加载</button>
+              <button id="move-selected" type="button" class="btn btn-primary">批量移动</button>
             </div>
           </div>
-          <p id="empty" role="status"></p>
-          <div class="table-scroll" id="list-container" hidden>
-            <table aria-label="知识库资料"><thead id="list-head"></thead><tbody id="list"></tbody></table>
+          <div class="workspace-empty"><span data-icon="folder"></span><p id="empty" role="status"></p></div>
+          <div class="table-responsive table-scroll" id="list-container" hidden>
+            <table class="table table-hover align-middle" aria-label="知识库资料"><thead id="list-head"></thead><tbody id="list"></tbody></table>
           </div>
-          <button id="more" hidden>加载更多</button>
+          <button id="more" type="button" class="btn btn-outline-secondary" hidden>加载更多</button>
         </section>
         <section class="details" id="details" hidden aria-labelledby="detail-title">
           <div class="detail-heading">
@@ -105,35 +107,38 @@
       </div>
       <section id="preview" class="preview" aria-label="文件预览" aria-live="polite"></section>
       <section class="details" id="job-details" hidden aria-labelledby="job-title">
-        <div class="detail-heading"><h2 id="job-title" tabindex="-1">采集详情</h2><button id="close-job" class="quiet">关闭详情</button></div>
+        <div class="detail-heading"><h2 id="job-title" tabindex="-1">采集详情</h2><button id="close-job" type="button" class="btn btn-outline-secondary">关闭详情</button></div>
         <p id="job-summary" class="muted"></p>
-        <div class="table-scroll"><table aria-label="采集产物"><thead><tr><th scope="col">类型</th><th scope="col">状态</th><th scope="col">方式</th><th scope="col">阶段与错误</th><th scope="col">追踪号</th><th scope="col">操作</th></tr></thead><tbody id="job-items"></tbody></table></div>
+        <div class="table-responsive table-scroll"><table class="table table-hover align-middle" aria-label="采集产物"><thead><tr><th scope="col">类型</th><th scope="col">状态</th><th scope="col">方式</th><th scope="col">阶段与错误</th><th scope="col">追踪号</th><th scope="col">操作</th></tr></thead><tbody id="job-items"></tbody></table></div>
         <div id="job-actions" class="actions"></div>
       </section>
       <section class="details" id="source-details" hidden aria-labelledby="source-title">
-        <div class="detail-heading"><h2 id="source-title" tabindex="-1">来源与范围</h2><button id="close-sources" class="quiet" type="button">关闭来源</button></div>
+        <div class="detail-heading"><h2 id="source-title" tabindex="-1">来源与范围</h2><button id="close-sources" class="btn btn-outline-secondary" type="button">关闭来源</button></div>
         <div id="source-connections"></div>
         <div id="source-actions" class="actions"></div>
       </section>
     </main>
   </div>
 
-  <div class="menu" id="item-menu" role="menu" aria-labelledby="item-menu-trigger" hidden></div>
-  <div class="menu submenu" id="item-submenu" role="menu" aria-label="子菜单" hidden></div>
-  <dialog id="preview-dialog" aria-labelledby="preview-title">
-    <div class="detail-heading">
+  <div class="menu dropdown-menu" id="item-menu" role="menu" aria-labelledby="item-menu-trigger" hidden></div>
+  <div class="menu submenu dropdown-menu" id="item-submenu" role="menu" aria-label="子菜单" hidden></div>
+  <!-- Native dialog keeps top-layer keyboard focus and the OS file picker. Bootstrap supplies the layout. -->
+  <dialog id="preview-dialog" class="modal-content" aria-labelledby="preview-title">
+    <div class="modal-header">
       <h2 id="preview-title"></h2>
       <form method="dialog"><button type="submit" class="icon-button" aria-label="关闭预览"><span data-icon="close"></span></button></form>
     </div>
-    <div id="preview-body" class="preview" aria-live="polite"></div>
+    <div id="preview-body" class="modal-body preview" aria-live="polite"></div>
   </dialog>
-  <dialog id="editor" aria-labelledby="editor-title">
+  <dialog id="editor" class="modal-content" aria-labelledby="editor-title">
     <form id="editor-form">
-      <h2 id="editor-title"></h2>
-      <p id="editor-description" class="muted" hidden></p>
-      <p id="editor-error" class="form-error" role="alert" hidden></p>
-      <div id="editor-fields"></div>
-      <div class="dialog-actions"><button id="cancel" type="button">取消</button><button id="confirm" class="primary" type="submit">确定</button></div>
+      <div class="modal-header"><h2 id="editor-title"></h2></div>
+      <div class="modal-body">
+        <p id="editor-description" class="muted" hidden></p>
+        <p id="editor-error" class="form-error alert alert-danger" role="alert" hidden></p>
+        <div id="editor-fields"></div>
+      </div>
+      <div class="modal-footer"><button id="cancel" class="btn btn-outline-secondary" type="button">取消</button><button id="confirm" class="btn btn-primary" type="submit">确定</button></div>
     </form>
   </dialog>
 </body>

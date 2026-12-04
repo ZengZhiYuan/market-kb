@@ -16,6 +16,7 @@ export function icon(name) {
 }
 
 export function createCommandMenu(trigger, menu, submenu, run) {
+  // Bootstrap styles dropdown items. It has no desktop submenu intent handling, so this menu keeps the existing delays and safe triangle.
   const openDelay = 180;
   const closeDelay = 280;
   const entriesByButton = new WeakMap();
@@ -28,6 +29,7 @@ export function createCommandMenu(trigger, menu, submenu, run) {
   function menuButton(entry) {
     const button = document.createElement('button');
     button.type = 'button';
+    button.className = 'dropdown-item';
     button.tabIndex = -1;
     button.setAttribute('role', 'menuitem');
     if (entry.selected) button.setAttribute('aria-current', 'true');

@@ -1,0 +1,253 @@
+/* Bootstrap supplies the controls, tabs, alerts and lists. These styles place them in the knowledge base layout. */
+.kb-secondary {
+  --bs-body-font-family: Geist, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --bs-body-font-size: 14px;
+  --bs-body-color: var(--ink);
+  --bs-border-color: var(--line);
+  --bs-primary-rgb: 36, 92, 130;
+  --secondary-width: 1440px;
+  --secondary-gutter: 32px;
+  min-height: 100vh;
+  background: var(--white);
+  color: var(--ink);
+}
+
+.secondary-header { border-bottom: 1px solid var(--line); }
+.secondary-header-inner {
+  max-width: var(--secondary-width);
+  min-height: 68px;
+  margin-inline: auto;
+  padding: 12px var(--secondary-gutter);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.secondary-header .brand .icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  color: var(--white);
+  background: var(--accent);
+}
+.secondary-page-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 12px 24px;
+  margin-bottom: 24px;
+}
+.secondary-page-heading h1 { font-size: 24px; line-height: 32px; letter-spacing: -.025em; }
+.kb-secondary .btn { display: inline-flex; align-items: center; gap: 4px; min-height: 36px; border-radius: 8px; font-size: 14px; }
+.kb-secondary .btn-primary {
+  --bs-btn-color: var(--white);
+  --bs-btn-bg: var(--accent);
+  --bs-btn-border-color: var(--accent);
+  --bs-btn-hover-bg: var(--accent-hover);
+  --bs-btn-hover-border-color: var(--accent-hover);
+  --bs-btn-active-bg: var(--accent-hover);
+  --bs-btn-active-border-color: var(--accent-hover);
+  --bs-btn-disabled-bg: var(--accent);
+  --bs-btn-disabled-border-color: var(--accent);
+}
+.kb-secondary .btn-outline-secondary {
+  --bs-btn-color: var(--ink);
+  --bs-btn-border-color: var(--line);
+  --bs-btn-hover-color: var(--ink);
+  --bs-btn-hover-bg: var(--wash);
+  --bs-btn-hover-border-color: var(--line);
+  --bs-btn-active-color: var(--ink);
+  --bs-btn-active-bg: var(--selected);
+  --bs-btn-active-border-color: var(--line);
+  background: var(--white);
+}
+.kb-secondary .btn-outline-secondary:not(:disabled):hover { background: var(--wash); }
+.kb-secondary .btn-primary:not(:disabled):hover { background: var(--accent-hover); }
+.kb-secondary .btn:focus-visible,
+.kb-secondary .nav-link:focus-visible,
+.kb-secondary .list-group-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+.kb-secondary :is(.form-control, .form-select) {
+  min-height: 40px;
+  font-size: 14px;
+  color: var(--ink);
+  border-color: var(--line);
+  border-radius: 8px;
+  background-color: var(--white);
+}
+.kb-secondary :is(.form-control, .form-select):focus { border-color: var(--accent); box-shadow: none; }
+/* The existing CSP disallows Bootstrap's data-URI select icon. Use the browser's select arrow. */
+.kb-secondary .form-select { appearance: auto; padding-inline: 12px; background-image: none; }
+.kb-secondary .form-check-input {
+  appearance: auto;
+  accent-color: var(--accent);
+  background-image: none !important;
+}
+.kb-secondary .list-group {
+  --bs-list-group-action-hover-bg: var(--wash);
+  --bs-list-group-action-hover-color: var(--ink);
+  --bs-list-group-active-bg: var(--selected);
+  --bs-list-group-active-color: var(--accent-hover);
+  --bs-list-group-active-border-color: transparent;
+}
+
+.identity-main { max-width: 1200px; margin: 40px auto 64px; padding-inline: var(--secondary-gutter); }
+.identity-main:has(#guest:not([hidden])) { margin-top: 64px; }
+#notice { margin-bottom: 24px; overflow-wrap: anywhere; }
+.identity-main:has(#guest:not([hidden])) #notice { max-width: 440px; margin-inline: auto; }
+.profile-layout, .identity-admin {
+  display: grid;
+  grid-template-columns: minmax(224px, 272px) minmax(0, 1fr);
+  align-items: start;
+  column-gap: 40px;
+}
+.profile-identity { padding: 24px; border-radius: 12px; background: var(--wash); }
+.profile-avatar {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 16px;
+  border-radius: 12px;
+  color: var(--accent-hover);
+  background: var(--selected);
+  font-size: 20px;
+  font-weight: 600;
+}
+.profile-identity h2 { overflow-wrap: anywhere; }
+.profile-links:not(:has(a:not([hidden]))) { display: none; }
+.profile-links { margin-top: 16px; }
+.profile-links .list-group-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 4px;
+  border-color: var(--line);
+  background: transparent;
+  text-decoration: none;
+}
+.profile-links .icon:last-child { margin-inline-start: auto; }
+.profile-workspace { min-width: 0; display: grid; gap: 32px; }
+#profile-space-rows button {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto 24px;
+  align-items: center;
+  min-height: 52px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+#profile-space-rows li:last-child button { border-bottom: 0; }
+.kb-secondary .identity-users .badge { color: var(--muted) !important; font-size: 12px; }
+
+.account-page-heading { grid-column: 1 / -1; }
+.account-roster {
+  background: var(--wash);
+  border-radius: 12px;
+  padding: 20px;
+}
+.account-roster .identity-users { max-height: min(60vh, 660px); overflow-y: auto; }
+.account-roster .list-group-item {
+  align-items: center;
+  min-height: 52px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 8px;
+}
+.account-roster button span small { display: block; font-size: 12px; }
+.account-workspace { min-width: 0; }
+.account-workspace .nav-tabs { gap: 4px; }
+.account-workspace .nav-link { border-radius: 8px 8px 0 0; color: var(--muted); }
+.account-workspace .nav-link.active { color: var(--ink); font-weight: 600; }
+.account-workspace .tab-pane { padding-top: 24px; }
+.account-detail-fields { display: grid; gap: 24px; }
+.account-detail-fields > :not(:first-child) { max-width: 760px; }
+.account-detail-fields > :is(form, section) + :is(form, section) { padding-top: 24px; border-top: 1px solid var(--line); }
+#account-detail-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 56px;
+  color: var(--muted);
+}
+#space-role-rows { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
+#module-options .form-check-input { flex: none; }
+
+.kb-dingtalk { display: flex; flex-direction: column; }
+.kb-dingtalk .secondary-workspace {
+  flex: 1;
+  width: 100%;
+  max-width: var(--secondary-width);
+  min-height: 0;
+  grid-template-columns: 224px minmax(0, 1fr);
+}
+.kb-dingtalk .sidebar { gap: 20px; background: var(--wash); }
+.secondary-return {
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding-inline: 8px;
+  border-radius: 8px;
+  color: var(--accent-hover);
+  text-decoration: none;
+}
+.secondary-return:hover { background: var(--selected); }
+.kb-dingtalk .sidebar-nav .list-group-item { border: 0; border-radius: 8px; }
+.kb-dingtalk .sidebar-nav .list-group-item:not(:disabled):hover { background: var(--selected); }
+.kb-dingtalk .content { padding: 40px var(--secondary-gutter) 64px; }
+.kb-dingtalk :is(#auth, #staff, .dws-browser, .dws-archive) { border-radius: 12px; }
+.kb-dingtalk :is(#auth, #staff, .dws-archive) { padding: 0; border: 0; }
+.kb-dingtalk #auth { max-width: none; }
+.kb-dingtalk .dws-steps {
+  margin-top: 24px;
+  padding-block: 16px;
+  border-block: 1px solid var(--line);
+}
+.kb-dingtalk .dws-steps li { border: 0; background: transparent; }
+.kb-dingtalk .dws-steps small { color: var(--muted); }
+.kb-dingtalk .dws-meta-grid { margin-top: 20px; gap: 12px 24px; }
+.kb-dingtalk .dws-meta-item { padding: 8px 0; border: 0; }
+.kb-dingtalk .dws-auth-note { margin-block: 16px; }
+.kb-dingtalk .dws-scope-card { max-width: 80ch; padding: 0; border: 0; background: transparent; color: var(--muted); }
+.kb-dingtalk .dws-archive { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); }
+.kb-dingtalk .dws-archive-head { gap: 8px 16px; }
+.kb-dingtalk .dws-archive-head h2 { font-size: 18px; }
+.kb-dingtalk #categories { background: var(--white); padding: 8px 16px 0; gap: 4px; }
+.kb-dingtalk #categories .nav-link {
+  border: 1px solid transparent;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  font-size: 14px;
+}
+.kb-dingtalk #categories .nav-link[aria-pressed="true"] {
+  border-bottom: 2px solid var(--accent);
+  color: var(--accent-hover);
+  font-weight: 600;
+}
+.kb-dingtalk #categories .nav-link:not(:disabled):hover { background: var(--wash); }
+.kb-dingtalk .table { margin-top: 16px; --bs-table-hover-bg: var(--wash); }
+
+@media (max-width: 900px) {
+  .kb-secondary { --secondary-gutter: 20px; }
+  .profile-layout, .identity-admin { column-gap: 24px; }
+  .kb-dingtalk .secondary-workspace { grid-template-columns: minmax(0, 1fr); }
+  .kb-dingtalk .sidebar { gap: 4px; }
+  .kb-dingtalk .sidebar-nav { flex-flow: row wrap; overflow: visible; }
+  .kb-dingtalk .sidebar-nav .list-group-item { width: auto; }
+  .kb-dingtalk .content { padding-top: 24px; }
+}
+@media (max-width: 700px) {
+  .kb-secondary { --secondary-gutter: 16px; }
+  .identity-main { margin-top: 24px; }
+  .profile-layout, .identity-admin { grid-template-columns: minmax(0, 1fr); row-gap: 20px; }
+  .account-page-heading { margin-bottom: 0; }
+  .account-roster .identity-users { max-height: 232px; }
+  .kb-dingtalk #categories { padding-inline: 4px; }
+  .kb-dingtalk .dws-steps { grid-template-columns: 1fr; gap: 4px; }
+  .kb-dingtalk .dws-steps li { padding: 4px 0; }
+  .kb-dingtalk .dws-meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
+}

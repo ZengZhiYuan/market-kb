@@ -4,44 +4,48 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>钉钉工作台 · 宋城企业知识库</title>
+  <link rel="stylesheet" href="/kb/assets/vendor/secondary-bootstrap.css">
   <link rel="stylesheet" href="/kb/assets/kb.css">
   <link rel="stylesheet" href="/kb/assets/dingtalk/workspace.css">
+  <link rel="stylesheet" href="/kb/assets/secondary.css">
   <script type="module" src="/kb/assets/dingtalk/workspace.js"></script>
 </head>
-<body>
+<body class="kb-secondary kb-dingtalk">
   <!-- /kb/workspace 侧栏进入 /kb/dingtalk，独立页面承载员工本人和管理员代办两种上下文。 -->
-  <header class="site-header dws-header">
-    <a class="brand" href="/kb/workspace"><span data-icon="book"></span>宋城企业知识库</a>
-    <a id="actor" class="action quiet" href="/kb/account">我的账号</a>
+  <header class="secondary-header">
+    <div class="secondary-header-inner">
+      <a class="brand" href="/kb/workspace"><span data-icon="book"></span>宋城企业知识库</a>
+      <a id="actor" class="btn btn-outline-secondary" href="/kb/account">我的账号</a>
+    </div>
   </header>
-  <div id="workspace" class="workspace">
+  <div id="workspace" class="workspace secondary-workspace">
     <aside class="sidebar" aria-label="工作台导航">
-      <nav class="sidebar-nav">
-        <a href="/kb/workspace" class="action"><span data-icon="left"></span>知识库工作台</a>
-        <button id="my-content" type="button" disabled><span data-icon="chat"></span>我的钉钉资料</button>
-        <button id="my-auth" type="button" disabled><span data-icon="eye"></span>我的授权</button>
-        <button id="staff-nav" type="button" hidden><span data-icon="building"></span>员工授权看板</button>
+      <a href="/kb/workspace" class="secondary-return"><span data-icon="left"></span>返回知识库</a>
+      <nav class="list-group list-group-flush sidebar-nav" aria-label="钉钉工作台">
+        <button id="my-content" class="list-group-item list-group-item-action" type="button" disabled><span data-icon="chat"></span>钉钉资料</button>
+        <button id="my-auth" class="list-group-item list-group-item-action" type="button" disabled><span data-icon="eye"></span>我的授权</button>
+        <button id="staff-nav" class="list-group-item list-group-item-action" type="button" hidden><span data-icon="building"></span>员工授权</button>
       </nav>
     </aside>
     <main class="content">
-      <div class="heading dws-page-heading">
+      <div class="secondary-page-heading dws-page-heading">
         <h1>钉钉工作台</h1>
         <div class="dws-context">
           <span id="context-badge" class="dws-badge" data-tone="info" hidden></span>
           <strong id="current-owner"></strong>
           <span id="current-grant-meta" class="muted"></span>
           <span id="current-actor" class="muted"></span>
-          <button type="button" id="end-delegation" hidden>结束代办</button>
+          <button type="button" id="end-delegation" hidden class="btn btn-outline-secondary">结束代办</button>
         </div>
       </div>
-      <div id="error-bar" class="dws-error-bar" hidden>
+      <div id="error-bar" class="alert alert-danger dws-error-bar" hidden>
         <p id="error" role="alert" class="notice" hidden></p>
-        <button type="button" id="error-reauth" class="primary" hidden>前往重新授权</button>
+        <button type="button" id="error-reauth" class="primary btn btn-primary" hidden>前往重新授权</button>
       </div>
       <p id="initial" role="status">正在检查登录状态…</p>
       <section id="auth" aria-labelledby="auth-title" hidden>
         <div class="dws-auth-head">
-          <h2 id="auth-title"><span data-icon="eye"></span>我的 DWS 授权</h2>
+          <h2 id="auth-title"><span data-icon="eye"></span>我的钉钉授权</h2>
           <span id="auth-state" class="dws-badge" role="status"></span>
         </div>
         <ol id="auth-steps" class="dws-steps" aria-label="授权步骤">
@@ -77,8 +81,8 @@
               <strong id="device-code"></strong>
             </div>
             <div class="device-actions">
-              <button type="button" id="device-copy" class="quiet">复制设备码</button>
-              <a id="device-link" target="_blank" rel="noopener noreferrer" class="action primary">前往钉钉确认</a>
+              <button type="button" id="device-copy" class="quiet btn btn-outline-secondary">复制设备码</button>
+              <a id="device-link" target="_blank" rel="noopener noreferrer" class="action primary btn btn-primary">前往钉钉确认</a>
             </div>
           </div>
         </div>
@@ -86,45 +90,45 @@
           <p>授权后，可在知识库读取本人可见的群聊、单聊及会议听记，下载语音和文件。系统管理员也可以在此范围内代你查看、下载和归档，操作记录会保留实际操作人。</p>
         </div>
         <div class="actions">
-          <button id="authorize" class="primary" type="button" hidden>同意并前往授权</button>
-          <button id="auth-refresh" type="button">刷新状态</button>
-          <button id="revoke" type="button" hidden>解除授权</button>
-          <button id="open-mine" type="button" hidden>查看我的资料</button>
+          <button id="authorize" class="primary btn btn-primary" type="button" hidden>同意并前往授权</button>
+          <button id="auth-refresh" type="button" class="btn btn-outline-secondary">刷新状态</button>
+          <button id="revoke" type="button" hidden class="btn btn-outline-secondary">解除授权</button>
+          <button id="open-mine" type="button" hidden class="btn btn-outline-secondary">查看我的资料</button>
         </div>
       </section>
       <section id="staff" aria-labelledby="staff-title" hidden>
         <h2 id="staff-title"><span data-icon="building"></span>员工授权看板</h2>
         <div id="staff-summary" class="dws-summary-bar" hidden></div>
         <form id="staff-search" class="dws-controls">
-          <label>员工 <input id="staff-q" type="search" placeholder="搜索知识库员工"></label>
-          <label>授权状态 <select id="staff-state"></select></label>
-          <button type="submit">查询</button>
+          <label>员工 <input id="staff-q" type="search" placeholder="搜索知识库员工" class="form-control"></label>
+          <label>授权状态 <select id="staff-state" class="form-select"></select></label>
+          <button type="submit" class="btn btn-outline-secondary">查询</button>
         </form>
-        <div class="table-scroll"><table aria-label="知识库员工授权"><thead><tr><th>员工</th><th>账号状态</th><th>钉钉身份</th><th>授权状态</th><th>最近核验</th><th>代办</th></tr></thead><tbody id="staff-rows"></tbody></table></div>
-        <p id="staff-info" role="status"></p><button id="staff-more" hidden>加载更多员工</button>
+        <div class="table-responsive"><table class="table table-hover align-middle" aria-label="知识库员工授权"><thead><tr><th>员工</th><th>账号状态</th><th>钉钉身份</th><th>授权状态</th><th>最近核验</th><th>代办</th></tr></thead><tbody id="staff-rows"></tbody></table></div>
+        <p id="staff-info" role="status"></p><button id="staff-more" hidden class="btn btn-outline-secondary">加载更多员工</button>
       </section>
       <section id="content" hidden aria-label="钉钉资料">
         <div class="dws-browser">
-          <nav id="categories" aria-label="资料类型" class="filters">
-            <button data-kind="GROUP"><span data-icon="layers"></span>群聊</button>
-            <button data-kind="DIRECT"><span data-icon="chat"></span>单聊</button>
-            <button data-kind="MEETING"><span data-icon="meeting"></span>会议听记</button>
+          <nav id="categories" aria-label="资料类型" class="nav nav-tabs filters">
+            <button class="nav-link" type="button" data-kind="GROUP"><span data-icon="layers"></span>群聊</button>
+            <button class="nav-link" type="button" data-kind="DIRECT"><span data-icon="chat"></span>单聊</button>
+            <button class="nav-link" type="button" data-kind="MEETING"><span data-icon="meeting"></span>会议听记</button>
           </nav>
           <div class="dws-grid">
             <section class="dws-index" aria-labelledby="list-title">
               <div class="dws-index-head">
                 <h2 id="list-title"></h2>
                 <span id="list-count" class="dws-count-pill" hidden></span>
-                <button type="button" id="list-refresh" class="quiet dws-index-refresh">刷新</button>
+                <button type="button" id="list-refresh" class="quiet dws-index-refresh btn btn-outline-secondary">刷新</button>
               </div>
               <label class="dws-source-filter">
                 <span data-icon="search"></span>
-                <input id="source-filter" type="search" aria-label="筛选已加载的资料" placeholder="筛选已加载的资料" autocomplete="off">
+                <input id="source-filter" type="search" aria-label="筛选已加载的资料" placeholder="筛选已加载的资料" autocomplete="off" class="form-control">
               </label>
               <p id="source-match" role="status" hidden></p>
               <div class="dws-list-scroll">
                 <div id="source-list" class="dws-list"></div>
-                <p id="list-info" role="status" class="muted"></p><button id="list-more" hidden>加载更多</button>
+                <p id="list-info" role="status" class="muted"></p><button id="list-more" hidden class="btn btn-outline-secondary">加载更多</button>
               </div>
             </section>
             <section class="dws-detail" aria-labelledby="detail-title">
@@ -145,20 +149,20 @@
                     <button type="button" data-range="week" aria-pressed="false">近 7 天</button>
                     <button type="button" data-range="custom" aria-expanded="false" aria-controls="range-editor">自定义<span data-icon="down"></span></button>
                   </div>
-                  <button type="button" id="range-clear" class="quiet" hidden>清除筛选</button>
+                  <button type="button" id="range-clear" class="quiet btn btn-outline-secondary" hidden>清除筛选</button>
                 </div>
                 <p id="range-summary" class="dws-range-summary" role="status"></p>
                 <div id="range-editor" class="dws-controls" hidden>
-                  <label>开始时间<input id="from" name="from" type="datetime-local"></label>
-                  <label>结束时间<input id="until" name="until" type="datetime-local"></label>
-                  <button type="submit" class="primary">应用筛选</button>
+                  <label>开始时间<input id="from" name="from" type="datetime-local" class="form-control"></label>
+                  <label>结束时间<input id="until" name="until" type="datetime-local" class="form-control"></label>
+                  <button type="submit" class="primary btn btn-primary">应用筛选</button>
                 </div>
               </form>
-              <nav id="meeting-parts" class="filters" aria-label="听记内容" hidden>
-                <button data-part="summary">AI 纪要</button><button data-part="transcript">完整逐字稿</button>
+              <nav id="meeting-parts" class="nav nav-pills filters" aria-label="听记内容" hidden>
+                <button class="nav-link" type="button" data-part="summary">AI 纪要</button><button class="nav-link" type="button" data-part="transcript">完整逐字稿</button>
               </nav>
               <div id="detail-body"></div>
-              <p id="detail-info" role="status" class="muted"></p><button id="message-more" hidden>加载更多消息</button>
+              <p id="detail-info" role="status" class="muted"></p><button id="message-more" hidden class="btn btn-outline-secondary">加载更多消息</button>
             </section>
           </div>
         </div>
@@ -166,13 +170,13 @@
           <div class="dws-archive-head">
             <h2 id="archive-title"><span data-icon="archive"></span>保存到知识库</h2>
             <span class="dws-archive-hint">勾选消息、附件或听记后保存</span>
-            <button id="archives" type="button"><span data-icon="history"></span>归档记录</button>
+            <button id="archives" type="button" class="btn btn-outline-secondary"><span data-icon="history"></span>归档记录</button>
           </div>
           <details id="picked"><summary id="selected-count">已选 0 项</summary><ul id="picked-list"></ul></details>
           <div class="dws-controls">
-            <label>保存位置<select id="destination"></select></label>
-            <button id="save-selection" type="button" class="primary" disabled>保存所选内容</button>
-            <button id="clear-selection" type="button" disabled>清空选择</button>
+            <label>保存位置<select id="destination" class="form-select"></select></label>
+            <button id="save-selection" type="button" class="primary btn btn-primary" disabled>保存所选内容</button>
+            <button id="clear-selection" type="button" disabled class="btn btn-outline-secondary">清空选择</button>
           </div>
           <p id="archive-info" role="status"></p>
           <div id="archive-list"></div><div id="archive-status" aria-live="polite"></div>
@@ -186,13 +190,13 @@
       <p id="bind-person"></p>
       <p id="bind-consequence"></p>
       <div id="bind-fields">
-        <label class="field">钉钉企业 ID<input id="bind-corp" name="corpId" required autocomplete="off"></label>
-        <label class="field">该员工的钉钉用户 ID<input id="bind-user" name="externalUserId" required autocomplete="off"></label>
+        <label class="field">钉钉企业 ID<input id="bind-corp" name="corpId" required autocomplete="off" class="form-control"></label>
+        <label class="field">该员工的钉钉用户 ID<input id="bind-user" name="externalUserId" required autocomplete="off" class="form-control"></label>
       </div>
       <p id="bind-error" class="form-error" role="alert"></p>
       <div class="dialog-actions">
-        <button id="bind-cancel" type="button">取消</button>
-        <button id="bind-submit" type="submit" class="primary">确认已核实并绑定</button>
+        <button id="bind-cancel" type="button" class="btn btn-outline-secondary">取消</button>
+        <button id="bind-submit" type="submit" class="primary btn btn-primary">确认已核实并绑定</button>
       </div>
     </form>
   </dialog>

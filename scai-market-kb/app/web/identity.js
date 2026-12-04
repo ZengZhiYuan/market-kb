@@ -1,4 +1,5 @@
-'use strict';
+import { icon } from '/kb/assets/kb-ui.js';
+import { createStore, requestApi, Tab } from '/kb/assets/vendor/secondary-runtime.js';
 
 const $ = (id) => document.getElementById(id);
 const sessionPath = '/api/v1/session';
@@ -20,6 +21,7 @@ const states = { ACTIVE: '有效', PENDING: '待激活', DISABLED: '已停用' }
 const providers = { DINGTALK: '钉钉', DINGTALK_MEETING: '钉钉会议', FEISHU: '飞书', FEISHU_MEETING: '飞书会议', WECOM: '企业微信', TENCENT_MEETING: '腾讯会议' };
 const linkStates = { VERIFIED: '已核验', PENDING: '待核验', REVOKED: '已撤销' };
 const roles = { VIEWER: '查看者', EDITOR: '编辑者', SPACE_ADMIN: '空间管理员' };
+const accountUi = createStore(() => ({ employeeId: null, selectionRequest: 0 }));
 let sources = [];
 let adminSpaces = [];
 let session;
@@ -42,9 +44,11 @@ const departmentEmployees = new Map();
 let employeeNextCursor = null;
 let loadingEmployees = false;
 
-function notice(message = '') {
+function notice(message = '', failed = false) {
   $('notice').textContent = message;
   $('notice').hidden = !message;
+  $('notice').classList.toggle('alert-danger', failed);
+  $('notice').classList.toggle('alert-light', !failed);
 }
 
 async function api(path, { method = 'GET', body, revision, idempotencyKey } = {}) {
@@ -55,16 +59,7 @@ async function api(path, { method = 'GET', body, revision, idempotencyKey } = {}
     headers.set('Idempotency-Key', idempotencyKey ?? crypto.randomUUID());
   }
   if (revision !== undefined) headers.set('If-Match', String(revision));
-  const response = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
-  if (response.status === 204) return;
-  const payload = await response.json();
-  if (!response.ok) {
-    const error = new Error(payload.error?.message || '请求失败。');
-    error.status = response.status;
-    error.traceId = payload.traceId;
-    throw error;
-  }
-  return payload.data;
+  return requestApi(path, { method, headers, body });
 }
 
 function showFailure(error) {
@@ -72,6 +67,7 @@ function showFailure(error) {
   if (error.status === 401 && session) {
     session = null;
     selected = null;
+    accountUi.setState(({ selectionRequest }) => ({ employeeId: null, selectionRequest: selectionRequest + 1 }));
     $('sign-out').hidden = true;
     $('profile').hidden = true;
     $('admin-users').hidden = true;
@@ -82,7 +78,7 @@ function showFailure(error) {
     directoryRequest += 1;
     $('guest').hidden = false;
   }
-  notice(`${error.message}${error.traceId ? ` · 追踪号 ${error.traceId}` : ''}`);
+  notice(`${error.message}${error.traceId ? ` · 追踪号 ${error.traceId}` : ''}`, true);
 }
 
 async function perform(button, operation) {
@@ -155,6 +151,7 @@ function drawModuleOptions(modules) {
   $('module-options').replaceChildren(...moduleChoices.modules.map(({ code, label }) => {
     const row = document.createElement('label');
     const checkbox = Object.assign(document.createElement('input'), { type: 'checkbox', name: 'module', value: code, checked: granted.has(code) });
+    checkbox.className = 'form-check-input';
     row.append(checkbox, label);
     return row;
   }));
@@ -245,12 +242,26 @@ for (const action of ['create', 'update']) {
   }));
 }
 
+function updateRosterSelection() {
+  const { employeeId } = accountUi.getState();
+  for (const button of $('user-rows').querySelectorAll('[data-user-id]')) {
+    const active = button.dataset.userId === employeeId;
+    button.classList.toggle('active', active);
+    if (active) button.setAttribute('aria-current', 'true');
+    else button.removeAttribute('aria-current');
+  }
+  $('account-detail-empty').hidden = Boolean(employeeId);
+}
+
+accountUi.subscribe(updateRosterSelection);
+
 function selectUser(user) {
   clearCredential();
   const previous = selected?.userId === user.userId ? selected : null;
   selected = { ...user, sourceLinks: user.sourceLinks ?? previous?.sourceLinks ?? [],
     spaceRoles: user.spaceRoles ?? previous?.spaceRoles ?? [],
     dingTalkLogin: Object.hasOwn(user, 'dingTalkLogin') ? user.dingTalkLogin : previous?.dingTalkLogin };
+  accountUi.setState({ employeeId: user.userId });
   $('edit-user').reset();
   $('edit-user').hidden = !activeModules.has('accounts');
   $('edit-heading').textContent = `${user.displayName} · ${states[user.status]}`;
@@ -320,6 +331,7 @@ function renderSpaceRoles() {
   for (const space of active) {
     const field = document.createElement('label');
     const select = document.createElement('select');
+    select.className = 'form-select';
     select.dataset.spaceId = space.id;
     select.add(new Option('无权限', ''));
     for (const [role, label] of Object.entries(roles)) select.add(new Option(label, role));
@@ -387,22 +399,32 @@ async function loadUsers(append = false) {
     const name = document.createElement('span');
     const status = document.createElement('small');
     button.type = 'button';
-    button.className = 'quiet';
-    name.textContent = user.loginName ? `${user.displayName} · ${user.loginName}` : user.displayName;
+    button.className = 'list-group-item list-group-item-action';
+    button.dataset.userId = user.userId;
+    name.textContent = user.displayName;
+    if (user.loginName && user.loginName !== user.displayName) {
+      const login = document.createElement('small');
+      login.textContent = user.loginName;
+      name.append(login);
+    }
     status.textContent = states[user.status];
+    status.className = 'badge rounded-pill text-bg-light';
     button.append(name, status);
     button.addEventListener('click', () => perform(button, async () => {
       const path = `${usersPath}/${user.userId}`;
+      const request = accountUi.getState().selectionRequest + 1;
+      accountUi.setState({ selectionRequest: request });
       const [account, identity] = await Promise.all([
         api(path), loginOptions.dingtalkScan && activeModules.has('accounts') ? api(`${path}/dingtalk-login`) : null,
       ]);
+      if (accountUi.getState().selectionRequest !== request) return;
       selectUser({ ...account, ...identity });
-      const detail = $('edit-user');
-      if (!detail.hidden) detail.scrollIntoView({ block: 'nearest' });
+      Tab.getOrCreateInstance($('account-detail-tab')).show();
     }));
     row.append(button);
     $('user-rows').append(row);
   }
+  updateRosterSelection();
   $('more-users').hidden = !nextCursor;
 }
 
@@ -423,6 +445,9 @@ async function showSession() {
     return;
   }
   $('profile-name').textContent = session.displayName;
+  $('profile-avatar').textContent = Array.from(session.displayName)[0] || '';
+  $('profile-role').textContent = session.systemAdmin ? '系统管理员' : '员工';
+  $('profile-role').hidden = $('profile-role').textContent === session.displayName;
   $('profile').hidden = false;
   $('manage-users').hidden = !session.systemAdmin;
   if (adminPage) notice('当前账号没有系统管理权限。');
@@ -451,12 +476,7 @@ async function showCitation() {
     if (preview) await refreshCitationPreview();
     else {
       const path = `${citationVersionPath}/download`;
-      const check = await fetch(path, { method: 'HEAD' });
-      if (!check.ok) {
-        const error = new Error(`无法下载资料（HTTP ${check.status}）。`);
-        Object.assign(error, { status: check.status, traceId: check.headers.get('X-Trace-Id') });
-        throw error;
-      }
+      await requestApi(path, { method: 'HEAD' });
       download.href = path;
     }
     $('citation').hidden = false;
@@ -506,10 +526,11 @@ function renderProfileSpaces(spaces) {
     const name = document.createElement('span');
     const role = document.createElement('small');
     button.type = 'button';
-    button.className = 'quiet';
+    button.className = 'list-group-item list-group-item-action';
     name.textContent = space.name;
     role.textContent = roles[space.role];
-    button.append(name, role);
+    role.className = 'badge rounded-pill text-bg-light';
+    button.append(icon('building'), name, role, icon('right'));
     button.addEventListener('click', () => void perform(button, () => loadDirectory(space, [])));
     row.append(button);
     rows.append(row);
@@ -659,6 +680,10 @@ function updateAccountOnboarding() {
     $('manual-onboarding').open = true;
   }
   $('account-onboarding').hidden = !canCreate;
+  $('account-onboarding-tab').hidden = !canCreate;
+  if (!canCreate && $('account-onboarding-tab').classList.contains('active')) {
+    Tab.getOrCreateInstance($('account-detail-tab')).show();
+  }
   $('dingtalk-onboarding').hidden = !(canCreate && loginOptions.dingtalkScan);
   if ($('dingtalk-onboarding').hidden) resetDepartment([]);
 }
@@ -888,6 +913,7 @@ $('create-user').addEventListener('submit', (event) => {
     const user = await api(usersPath, { method: 'POST', body });
     form.reset();
     selectUser(user);
+    Tab.getOrCreateInstance($('account-detail-tab')).show();
     await loadUsers();
   });
 });
@@ -980,4 +1006,5 @@ async function boot() {
   }
 }
 
+for (const slot of document.querySelectorAll('[data-icon]')) slot.replaceWith(icon(slot.dataset.icon));
 void boot();

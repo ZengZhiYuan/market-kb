@@ -5,6 +5,7 @@
 import { icon } from '/kb/assets/kb-ui.js';
 import { renderDocumentShare } from '/kb/assets/dingtalk/document-share.js';
 import { setupMessageRange } from '/kb/assets/dingtalk/range-filter.js';
+import { createStore, requestApi } from '/kb/assets/vendor/secondary-runtime.js';
 
 const $ = (id) => document.getElementById(id);
 const authUrl = '/api/v1/dws/me/authorization';
@@ -28,9 +29,9 @@ const receiptTones = {
   QUEUED: 'info', RUNNING: 'info', STORED: 'ok', COMPLETED: 'ok', EXISTING: 'ok', FAILED: 'danger', BLOCKED: 'warn', SKIPPED: 'muted',
 };
 const channels = new Map();
-const selected = new Map();
 const openImagePreviews = new Set();
-let session, me, owner, panel, category, source;
+const workspaceUi = createStore(() => ({ panel: null, category: null, selection: new Map() }));
+let session, me, owner, source;
 let staffCursor, listCursor, messageCursor, pollTimer, countdownTimer, copyFeedbackTimer, pendingSave;
 let saving = false;
 let bindingTarget;
@@ -47,7 +48,7 @@ function element(tag, text, className) {
 }
 
 function badge(text, tone = 'muted') {
-  const el = element('span', text, 'dws-badge');
+  const el = element('span', text, 'badge rounded-pill dws-badge');
   el.dataset.tone = tone;
   return el;
 }
@@ -116,44 +117,22 @@ async function request(url, signal, { method = 'GET', body, key, file = false } 
   if (method !== 'GET') headers.set('X-CSRF-Token', session.csrfToken);
   if (body !== undefined) headers.set('Content-Type', 'application/json');
   if (key) headers.set('Idempotency-Key', key);
-  const response = await fetch(url, {
-    method, signal, headers, mode: 'same-origin', cache: 'no-store', body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  signal.throwIfAborted();
-  if (file && response.ok) {
-    const blob = await response.blob();
-    signal.throwIfAborted();
-    return file === 'download' ? { blob, filename: responseFilename(response.headers.get('Content-Disposition')) } : blob;
-  }
-  if (response.status === 204) return;
-  let payload;
   try {
-    payload = await response.json();
+    const result = await requestApi(url, { method, headers, body, signal, file });
+    if (!file) return result;
+    if (file === 'download') return { blob: result.blob, filename: responseFilename(result.headers.get('Content-Disposition')) };
+    return result.blob;
   } catch (error) {
     signal.throwIfAborted();
-    if (!(error instanceof SyntaxError)) throw error;
-    // 服务器或代理可能返回纯文本或 HTML；仅展示状态和追踪号，便于排查。
-    const trace = response.headers.get('X-Trace-Id');
-    const reason = response.ok ? '服务返回了无法解析的数据' : '服务请求失败';
-    throw new Error(reason + '（HTTP ' + response.status + '）' + (trace ? '，追踪号 ' + trace : ''));
-  }
-  signal.throwIfAborted();
-  if (!response.ok) {
     // 授权员工的 DWS 登录失效也可能返回 401，仅知识库自身会话过期才跳转登录。
-    if (response.status === 401 && ['LOGIN_REQUIRED', 'SESSION_EXPIRED'].includes(payload?.error?.code)) {
+    if (error.status === 401 && ['LOGIN_REQUIRED', 'SESSION_EXPIRED'].includes(error.code)) {
       login();
       throw new DOMException('已退出登录', 'AbortError');
     }
-    const traceId = payload?.traceId || response.headers.get('X-Trace-Id');
-    const trace = traceId ? '（追踪号 ' + traceId + '）' : '';
-    const code = payload?.error?.code;
-    const err = new Error((code === 'DWS_NOT_AUTHENTICATED'
-      ? '该员工的钉钉授权已失效，请由员工本人重新授权。'
-      : (payload?.error?.message || '请求失败，HTTP ' + response.status)) + trace);
-    err.code = code;
-    throw err;
+    if (error.code === 'DWS_NOT_AUTHENTICATED') error.message = '该员工的钉钉授权已失效，请由员工本人重新授权。';
+    if (error.traceId) error.message += `（追踪号 ${error.traceId}）`;
+    throw error;
   }
-  return payload.data;
 }
 
 function employeeUrl(path, query = {}) {
@@ -165,7 +144,7 @@ function employeeUrl(path, query = {}) {
 }
 
 function clearSelection() {
-  selected.clear();
+  workspaceUi.setState({ selection: new Map() });
   pendingSave = null;
   for (const input of $('detail-body').querySelectorAll('input[type=checkbox]')) input.checked = false;
   renderSelection();
@@ -174,7 +153,7 @@ function clearSelection() {
 function showPanel(name) {
   resetRequests();
   if ($('bind-dialog').open) $('bind-dialog').close();
-  panel = name;
+  workspaceUi.setState({ panel: name });
   pendingGrantVersion = null;
   owner = source = null;
   saving = false;
@@ -315,7 +294,7 @@ function renderAuth(grant) {
   }
   clearTimeout(pollTimer);
   // 设备确认发生在另一个页面；仅在当前授权页有待确认申请时更新状态。
-  if (grant.state === 'PENDING' && panel === 'auth') {
+  if (grant.state === 'PENDING' && workspaceUi.getState().panel === 'auth') {
     pollTimer = setTimeout(run(() => readAuth()), 3000);
   }
 }
@@ -329,7 +308,7 @@ async function readAuth(method = 'GET', enterMine = false) {
     grant = await request(authUrl, signal, options);
   } catch (error) {
     // 轮询失败时保留待确认申请；员工可以刷新查询同一申请，避免重复启动设备授权。
-    if (!signal.aborted && method === 'GET' && panel === 'auth' && me?.state === 'PENDING') {
+    if (!signal.aborted && method === 'GET' && workspaceUi.getState().panel === 'auth' && me?.state === 'PENDING') {
       $('auth-info').textContent = '暂时无法读取授权结果。请点「刷新状态」查看本次申请。';
     }
     throw error;
@@ -340,7 +319,7 @@ async function readAuth(method = 'GET', enterMine = false) {
     location.reload();
     return;
   }
-  if (panel === 'auth') {
+  if (workspaceUi.getState().panel === 'auth') {
     // 重新授权失败时，服务端可能仍返回上一版有效授权。只有本次确认确实生成新版本才自动跳转。
     const confirmed = pendingGrantVersion !== null && grant.version > pendingGrantVersion && !grant.message;
     pendingGrantVersion = grant.state === 'PENDING' ? grant.version : null;
@@ -525,7 +504,7 @@ function resetDetail() {
   source = null;
   $('content').dataset.hasSource = 'false';
   messageCursor = null;
-  $('detail-title').textContent = category === 'MEETING' ? '请选择一场会议' : '请选择一条会话';
+  $('detail-title').textContent = workspaceUi.getState().category === 'MEETING' ? '请选择一场会议' : '请选择一条会话';
   renderDetailMeta([]);
   $('detail-body').replaceChildren();
   $('detail-info').textContent = '';
@@ -534,13 +513,13 @@ function resetDetail() {
 }
 
 async function changeCategory(kind) {
-  category = kind;
+  workspaceUi.setState({ category: kind });
   $('content').dataset.kind = kind;
   listCursor = null;
   message();
   resetDetail();
-  for (const node of $('categories').querySelectorAll('button')) node.setAttribute('aria-pressed', String(node.dataset.kind === category));
-  $('list-title').textContent = '可访问的' + kinds[category];
+  for (const node of $('categories').querySelectorAll('button')) node.setAttribute('aria-pressed', String(node.dataset.kind === kind));
+  $('list-title').textContent = kinds[kind];
   $('list-count').textContent = '';
   $('list-count').hidden = true;
   $('source-list').replaceChildren();
@@ -564,6 +543,7 @@ function filterSourceList() {
 
 async function sourcePage() {
   const signal = begin('list');
+  const { category } = workspaceUi.getState();
   const meetings = category === 'MEETING';
   $('list-more').hidden = true;
   $('list-info').textContent = '正在读取…';
@@ -589,6 +569,7 @@ async function sourcePage() {
 }
 
 function sourceButton(row) {
+  const { category } = workspaceUi.getState();
   const title = row.title || row.id;
   const select = button(null, () => chooseSource(row, select), 'dws-source');
   const visual = element('span', null, 'dws-source-icon');
@@ -614,7 +595,7 @@ async function chooseSource(row, active) {
   $('detail-title').textContent = row.title || row.id;
   // 窄屏的阅读区位于清单下方；点击时定位标题，后续分页和网络回执不抢占阅读位置。
   if (window.matchMedia('(max-width: 700px)').matches) $('detail-title').scrollIntoView({ block: 'start' });
-  if (category === 'MEETING') {
+  if (workspaceUi.getState().category === 'MEETING') {
     $('meeting-parts').hidden = false;
     await readPart('summary');
   } else {
@@ -630,10 +611,12 @@ function choice(selection, label, caption = label) {
   const key = JSON.stringify(selection);
   box.dataset.selection = key;
   box.setAttribute('aria-label', '选择' + archiveKinds[selection.kind] + '：' + label);
-  box.checked = selected.has(key);
+  box.checked = workspaceUi.getState().selection.has(key);
   box.addEventListener('change', () => {
+    const selected = new Map(workspaceUi.getState().selection);
     if (box.checked) selected.set(key, { selection, label });
     else selected.delete(key);
+    workspaceUi.setState({ selection: selected });
     pendingSave = null;
     renderSelection();
   });
@@ -642,6 +625,7 @@ function choice(selection, label, caption = label) {
 }
 
 function renderSelection() {
+  const selected = workspaceUi.getState().selection;
   $('content').dataset.hasSelection = String(selected.size > 0);
   if (!selected.size) $('picked').open = false;
   $('selected-count').textContent = '已选 ' + selected.size + ' 项';
@@ -784,7 +768,7 @@ function attachImagePreview(card, actions, params, title) {
 
 function renderMessage(item) {
   const article = element('article', null, 'dws-message');
-  const identity = { conversationId: source.id, conversationKind: category, messageId: item.id };
+  const identity = { conversationId: source.id, conversationKind: workspaceUi.getState().category, messageId: item.id };
   const sender = typeof item.senderName === 'string' && item.senderName || item.senderId || '未知发送人';
   const senderLabel = element('strong', sender, 'dws-sender');
   const head = element('header', null, 'dws-message-head');
@@ -896,6 +880,7 @@ async function messagePage(next) {
   $('message-more').hidden = true;
   $('detail-info').textContent = '正在读取消息…';
   const signal = begin('detail');
+  const { category } = workspaceUi.getState();
   const query = { conversationId: source.id, conversationKind: category, cursor: messageCursor, ...messageRange.value };
   try {
     const page = await request(employeeUrl('messages', query), signal);
@@ -1095,6 +1080,7 @@ async function archiveHistory() {
 }
 
 async function saveSelection() {
+  const selected = workspaceUi.getState().selection;
   if (!selected.size || saving) return;
   const spaceId = $('destination').value || null;
   const snapshot = [...selected.entries()];
@@ -1111,11 +1097,13 @@ async function saveSelection() {
   $('archive-info').textContent = '正在提交归档…';
   try {
     const job = await request(employeeUrl('archives'), signal, { method: 'POST', key, body });
+    const remaining = new Map(workspaceUi.getState().selection);
     for (const [selector, submitted] of snapshot) {
-      if (selected.get(selector) === submitted) selected.delete(selector);
+      if (remaining.get(selector) === submitted) remaining.delete(selector);
     }
+    workspaceUi.setState({ selection: remaining });
     for (const input of $('detail-body').querySelectorAll('input[type=checkbox]')) {
-      input.checked = selected.has(input.dataset.selection);
+      input.checked = remaining.has(input.dataset.selection);
     }
     pendingSave = null;
     $('archive-info').textContent = '归档已提交，任务编号 ' + job.id;
@@ -1162,7 +1150,10 @@ $('device-copy').addEventListener('click', run(async () => {
   clearTimeout(copyFeedbackTimer);
   copyFeedbackTimer = setTimeout(() => { $('device-copy').textContent = '复制设备码'; }, 2000);
 }));
-$('list-refresh').addEventListener('click', run(() => { if (category) return changeCategory(category); }));
+$('list-refresh').addEventListener('click', run(() => {
+  const { category } = workspaceUi.getState();
+  if (category) return changeCategory(category);
+}));
 $('authorize').addEventListener('click', setBusy($('authorize'), () => readAuth('POST')));
 $('revoke').addEventListener('click', setBusy($('revoke'), async () => {
   if (window.confirm('解除后，你和代办管理员都不能再用此授权读取或归档钉钉资料。确认解除？')) await readAuth('DELETE');

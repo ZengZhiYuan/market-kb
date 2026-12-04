@@ -20,6 +20,7 @@
       <summary class="profile" aria-label="账号菜单"><span id="avatar" class="avatar" aria-hidden="true"></span><span id="username"></span><span data-icon="down"></span></summary>
       <div class="dropdown-menu show account-actions">
         <a id="account-link" class="dropdown-item" href="/kb/account" hidden>我的账号</a>
+        <a id="dingtalk-workspace" class="dropdown-item" href="/kb/dingtalk" hidden><span data-icon="chat"></span>钉钉工作台</a>
         <a id="user-admin-link" class="dropdown-item" href="/kb/admin/users" hidden>账号管理</a>
         <button id="global-jobs" type="button" class="dropdown-item" hidden>采集运维</button>
         <button id="logout" type="button" class="dropdown-item">退出</button>
@@ -39,9 +40,8 @@
   <div class="workspace" id="workspace" hidden>
     <aside class="sidebar" aria-label="导航">
       <nav class="sidebar-nav list-group list-group-flush" id="tabs" aria-label="工作台">
-        <button type="button" class="list-group-item list-group-item-action" data-view="directory" aria-pressed="true"><span data-icon="layers"></span>全部资料</button>
-        <a id="personal-files" class="action list-group-item list-group-item-action" href="/kb/workspace?view=personal" hidden><span data-icon="folder"></span>个人资料</a>
-        <a id="dingtalk-workspace" class="action list-group-item list-group-item-action" href="/kb/dingtalk" hidden><span data-icon="chat"></span>钉钉工作台</a>
+        <button type="button" class="list-group-item list-group-item-action" data-view="all" aria-pressed="true"><span data-icon="layers"></span>全部资料</button>
+        <a id="personal-files" class="action list-group-item list-group-item-action" href="/kb/workspace?view=personal" hidden><span data-icon="folder"></span>个人空间</a>
         <button type="button" class="list-group-item list-group-item-action" data-view="starred" aria-pressed="false"><span data-icon="star"></span>我的收藏</button>
         <button type="button" class="list-group-item list-group-item-action" data-view="trash" aria-pressed="false" hidden><span data-icon="archive"></span>已下架</button>
       </nav>
@@ -62,6 +62,7 @@
         <div class="workspace-title"><h1 id="heading" tabindex="-1">知识空间</h1><p id="view-space" class="muted" hidden></p></div>
         <div class="actions" id="directory-actions">
           <button type="button" id="create-folder" class="btn btn-outline-secondary" hidden><span data-icon="folder-add"></span>新建文件夹</button>
+          <button id="selection-toggle" type="button" class="btn btn-outline-secondary" aria-pressed="false" aria-controls="selection-actions" hidden>多选</button>
           <button type="button" id="upload" class="btn btn-primary" hidden><span data-icon="upload"></span>上传文件</button>
           <button type="button" id="source-settings" class="btn btn-primary" hidden><span data-icon="layers"></span>来源与范围</button>
         </div>
@@ -79,13 +80,11 @@
             <button type="button" class="nav-link" data-type="chat" aria-pressed="false">聊天记录</button>
             <button type="button" class="nav-link" data-type="meeting" aria-pressed="false">会议资料</button>
           </nav>
-          <div id="selection-tools" class="actions selection-tools" hidden>
-            <button id="selection-toggle" type="button" class="btn btn-outline-secondary" aria-pressed="false">多选</button>
-            <div id="selection-actions" class="actions" hidden>
-              <span id="selection-count" role="status"></span>
-              <button id="select-loaded" type="button" class="btn btn-outline-secondary">全选已加载</button>
-              <button id="move-selected" type="button" class="btn btn-primary">批量移动</button>
-            </div>
+          <p id="catalog-status" class="catalog-status alert alert-warning" role="status" hidden></p>
+          <div id="selection-actions" class="actions selection-tools" hidden>
+            <span id="selection-count" role="status"></span>
+            <button id="select-loaded" type="button" class="btn btn-outline-secondary">全选已加载</button>
+            <button id="move-selected" type="button" class="btn btn-primary">批量移动</button>
           </div>
           <div class="workspace-empty"><span data-icon="folder"></span><p id="empty" role="status"></p></div>
           <div class="table-responsive table-scroll" id="list-container" hidden>
@@ -120,7 +119,7 @@
     </main>
   </div>
 
-  <div class="menu dropdown-menu" id="item-menu" role="menu" aria-labelledby="item-menu-trigger" hidden></div>
+  <div class="menu dropdown-menu" id="item-menu" role="menu" hidden></div>
   <div class="menu submenu dropdown-menu" id="item-submenu" role="menu" aria-label="子菜单" hidden></div>
   <!-- Native dialog keeps top-layer keyboard focus and the OS file picker. Bootstrap supplies the layout. -->
   <dialog id="preview-dialog" class="modal-content" aria-labelledby="preview-title">

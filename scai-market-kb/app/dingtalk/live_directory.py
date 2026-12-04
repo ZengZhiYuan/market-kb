@@ -1,4 +1,4 @@
-"""管理端按需浏览当前钉钉企业的部门，并在开户时重新核对所选员工。"""
+"""管理端读取钉钉应用可见的部门和在用员工，并在开户时重新核对所选员工。"""
 
 from typing import Any
 
@@ -27,7 +27,7 @@ def _employee(step: str, value: Any) -> Employee:
 
 
 class LiveDirectory(DingTalkDirectory):
-    """每次查询只读取管理员打开的部门或选中的一名员工。"""
+    """浏览、姓名搜索和开户复核使用相同的通讯录读取规则。"""
 
     def children(self, department_id: str) -> list[Department]:
         step = "directory_children"

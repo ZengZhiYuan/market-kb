@@ -2,7 +2,7 @@ from html import escape
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, FastAPI, Query, Request
+from fastapi import APIRouter, BackgroundTasks, FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from psycopg import Connection
 from psycopg.errors import UniqueViolation
@@ -13,6 +13,7 @@ from app.dingtalk.directory_accounts import (
     DepartmentId, DirectoryAccountCreate, directory_employees, directory_errors, open_directory_account,
     set_initial_password,
 )
+from app.dingtalk.directory_search import DirectorySearch, DirectorySearchQuery
 from app.dingtalk.live_directory import LiveDirectory
 from app.dingtalk.employee.binding_state import (
     cancel_first_binding_attempt, cleanup_revoked_dws, revoke_employee_grant,
@@ -27,6 +28,7 @@ from app.web_shell import identity_panel
 from app.web_auth import (
     PRIVATE_HEADERS, SESSION_COOKIE, SESSION_PATH, SESSION_TTL_SECONDS, STATE_COOKIE, AuthError, auth_connection,
     auth_error_response, begin_dingtalk, consume_state, dingtalk_callback_code, protect_auth_access_logs, valid_local_return_path,
+    verify_web_csrf,
 )
 
 
@@ -192,6 +194,7 @@ def register_dingtalk_login(app: FastAPI, database_url: str, client: DingTalkCli
     protect_auth_access_logs()
     router = APIRouter(route_class=LocalAuthRoute)
     directory = LiveDirectory(client)
+    directory_search = DirectorySearch(directory)
 
     @router.get("/auth/dingtalk/start")
     def start(request: Request) -> RedirectResponse:
@@ -262,12 +265,36 @@ def register_dingtalk_login(app: FastAPI, database_url: str, client: DingTalkCli
             data = directory_employees(connection, config.corp_id, employees, next_cursor)
         return auth_result(data, trace)
 
+    @router.post("/api/v1/admin/dingtalk-directory/search")
+    def search_directory(body: DirectorySearchQuery, request: Request, tasks: BackgroundTasks):
+        trace = request.state.trace_id
+        with auth_connection(database_url, trace) as connection:
+            require_admin(connection, request, trace, module="accounts")
+            verify_web_csrf(request, request.cookies[SESSION_COOKIE], trace)
+            with directory_errors(trace):
+                result = directory_search.find(body, tasks, trace)
+            if result is None:
+                return auth_result({"pending": True}, trace, status=202)
+            data = directory_employees(connection, config.corp_id, [hit.employee for hit in result.items], None)
+        for item, hit in zip(data["items"], result.items, strict=True):
+            item["departmentId"] = hit.departments[0][0]
+            item["departmentPaths"] = [path for _, path in hit.departments]
+        next_offset = result.offset + len(result.items)
+        return auth_result({"items": data["items"], "total": result.total, "offset": result.offset,
+                            "indexRevision": result.index_revision,
+                            "nextOffset": next_offset if next_offset < result.total else None}, trace)
+
     @router.post(ADMIN_USERS_PATH + "/from-dingtalk", status_code=201)
     def create_from_directory(body: DirectoryAccountCreate, request: Request):
         def change(connection: Connection, actor: UUID, trace: str) -> tuple[dict, dict]:
             # 只在确认时向当前企业重新核对员工，姓名、部门以及是否在用均以钉钉为准。
             with directory_errors(trace):
-                employee = directory.verify_employee(body.external_user_id, body.department_id)
+                try:
+                    employee = directory.verify_employee(body.external_user_id, body.department_id)
+                except DingTalkProviderError as error:
+                    if error.reason == "EMPLOYEE_UNAVAILABLE":
+                        directory_search.invalidate()
+                    raise
             user = open_directory_account(connection, config.corp_id, body, employee, trace)
             transient: dict[str, str] = {}
             # 非仅扫码模式下同时设置初始密码并激活账号；明文密码只放入 transient 供本次返回，不写入审计表。

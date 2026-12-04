@@ -5,11 +5,14 @@ from fastapi import APIRouter, FastAPI, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.audit import append_audit
-from app.catalog import CatalogRoute, folder_in_space, result
+from app.catalog import (
+    CatalogRoute, folder_in_space, inherited_folder_path, require_available_document_name, require_folder_creation, result,
+)
 from app.dingtalk import DingTalkClient
 from app.idempotency import complete_request, reserve_request
 from app.item_access import Item, ItemAccess
 from app.item_web_access import lock_item_web_actor, read_item_web_actor
+from app.module_access import require_module
 from app.outbox import enqueue
 from app.policy_routes import Evidence, PolicyGrant, PolicyUpdate, expected_revision, key_digest, replay_response, validate_evidence, validated_grant_rows
 from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token
@@ -28,6 +31,58 @@ class ReleaseRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     evidence: Evidence = Field(alias="authorizationRef")
     grants: list[PolicyGrant] = Field(min_length=1, max_length=500)
+
+
+class PersonalPublication(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: UUID = Field(alias="versionId")
+    space: UUID = Field(alias="targetSpaceId")
+
+
+def personal_publication_source(access: ItemAccess, item_id: UUID, version_id: UUID) -> Item:
+    access.read(item_id, "PREVIEW", version_id)
+    item = access.item(item_id)
+    if (
+        access.space_entry(item.space_id)["kind"] != "PERSONAL" or item.kind != "DOCUMENT"
+        or item.mode != "INHERIT" or item.has_source or not inherited_folder_path(access, item.parent_id)
+    ):
+        raise AuthError(403, "ACTION_FORBIDDEN", "PERSONAL_PUBLICATION_SOURCE_FORBIDDEN", access.trace_id,
+                        public_message="此入口仅支持发布个人空间中由员工自行上传的文件。")
+    access.require_manual_write(item.id)
+    return item
+
+
+def require_personal_destination(access: ItemAccess, space: UUID) -> None:
+    if access.space_entry(space)["kind"] not in {"GROUP", "PARK"}:
+        raise AuthError(403, "ACTION_FORBIDDEN", "PERSONAL_PUBLICATION_TARGET_INVALID", access.trace_id)
+    require_folder_creation(access, space, None)
+
+
+def store_personal_publication(access: ItemAccess, origin: Item, body: PersonalPublication) -> dict:
+    connection = access.connection
+    title, name_key = connection.execute("SELECT title,name_key FROM kb_item WHERE id=%s", (origin.id,)).fetchone()
+    require_available_document_name(access, body.space, None, name_key)
+    item_id, = connection.execute(
+        """INSERT INTO kb_item (space_id,kind,title,name_key,allow_manual_write,created_by)
+           VALUES (%s,'DOCUMENT',%s,%s,true,%s) RETURNING id""",
+        (body.space, title, name_key, access.user_id),
+    ).fetchone()
+    target = connection.execute(
+        """INSERT INTO kb_version (item_id,version_no,blob_id,declared_source_platform,content_at,released_at,created_by)
+           SELECT %s,1,blob_id,declared_source_platform,content_at,clock_timestamp(),%s FROM kb_version
+           WHERE id=%s AND item_id=%s AND blob_id IS NOT NULL AND source_revision_key IS NULL RETURNING id""",
+        (item_id, access.user_id, body.version, origin.id),
+    ).fetchone()
+    if target is None:
+        raise AuthError(409, "ITEM_STATE_CONFLICT", "PERSONAL_PUBLICATION_CONTENT_MISSING", access.trace_id,
+                        public_message="选定版本没有可发布的文件原件。")
+    version_id, = target
+    revision, = connection.execute(
+        """UPDATE kb_item SET state='ACTIVE',current_version_id=%s,revision=revision+1,updated_at=clock_timestamp()
+           WHERE id=%s RETURNING revision""", (version_id, item_id),
+    ).fetchone()
+    return {"itemId": str(item_id), "versionId": str(version_id), "revision": revision}
 
 
 def manual_draft(access: ItemAccess, item: Item) -> tuple[UUID, UUID, int] | None:
@@ -86,7 +141,7 @@ def check_publication(access: ItemAccess, item_id: UUID, data: Publication) -> N
     access.read(item_id, "PREVIEW", data.version)
     if access.space_entry(access.item(item_id).space_id)["kind"] == "PERSONAL":
         raise AuthError(403, "ACTION_FORBIDDEN", "PERSONAL_SPACE_PUBLICATION_FORBIDDEN", access.trace_id,
-                        public_message="个人资料空间不支持跨空间发布。")
+                        public_message="发布个人空间中自行上传的文件，请使用「发布到企业知识库」入口。")
     if access.space_role(data.space) != "SPACE_ADMIN":
         raise AuthError(403, "ACTION_FORBIDDEN", "PUBLICATION_TARGET_ADMIN_REQUIRED", access.trace_id)
     if data.parent is not None:
@@ -160,6 +215,44 @@ def store_publication(access: ItemAccess, item_id: UUID, data: Publication) -> t
 def register_publications(app: FastAPI, url: str, oauth: DingTalkClient | None) -> None:
     router = APIRouter(route_class=CatalogRoute)
     corp_id = oauth.config.corp_id if oauth is not None else None
+
+    if oauth is None:
+        @router.post("/api/v1/items/{item_id}/personal-publication", status_code=201)
+        def publish_personal_file(request: Request, item_id: UUID, body: PersonalPublication):
+            trace = uuid4().hex
+            key = key_digest(request, trace)
+            revision = expected_revision(request, trace)
+            fingerprint = digest_token(json.dumps([str(item_id), revision, body.model_dump(mode="json")], sort_keys=True))
+            with auth_connection(url, trace, failure_reason="PERSONAL_PUBLICATION_DATABASE_ERROR") as connection, connection.transaction():
+                actor = lock_item_web_actor(connection, None, request, trace, module="publishing")
+                for module in ("preview", "upload"):
+                    require_module(connection, actor.user_id, module, trace)
+                initial = ItemAccess(connection, None, actor.user_id, trace)
+                origin = personal_publication_source(initial, item_id, body.version)
+                require_personal_destination(initial, body.space)
+                connection.execute("SELECT id FROM kb_space WHERE id=ANY(%s::uuid[]) ORDER BY id FOR NO KEY UPDATE",
+                                   ([origin.space_id, body.space],)).fetchall()
+                connection.execute("SELECT id FROM kb_item WHERE id=%s FOR NO KEY UPDATE", (item_id,)).fetchone()
+                read_item_web_actor(connection, None, request.cookies.get(SESSION_COOKIE), trace, module="publishing")
+                access = ItemAccess(connection, None, actor.user_id, trace)
+                origin = personal_publication_source(access, item_id, body.version)
+                require_personal_destination(access, body.space)
+                slot = (actor.user_id, "ITEM_PERSONAL_PUBLICATION", key)
+                replay = reserve_request(connection, slot, fingerprint, trace, "PERSONAL_PUBLICATION", status_code=201)
+                if replay:
+                    return result(replay, replay_response(connection, slot, replay, trace), status_code=201)
+                if origin.revision != revision:
+                    raise AuthError(409, "REVISION_CONFLICT", "PERSONAL_PUBLICATION_ITEM_CHANGED", trace,
+                                    public_message="个人文件已更新，请刷新后再发布。")
+                data = store_personal_publication(access, origin, body)
+                target_id = UUID(data["itemId"])
+                append_audit(connection, actor_kind="USER", actor_user_id=actor.user_id, space_id=body.space,
+                             resource_id=target_id, version_id=UUID(data["versionId"]), action=slot[1], result="SUCCESS",
+                             trace_id=trace, details={"sourceVersionId": str(body.version), "response": data})
+                enqueue(connection, event_type="ITEM_VERSION_STORED", aggregate_id=target_id,
+                        dedupe_key=f"version:{data['versionId']}", payload={**data, "released": True}, trace_id=trace)
+                complete_request(connection, slot, trace, status_code=201)
+            return result(trace, data, status_code=201)
 
     @router.post("/api/v1/items/{item_id}/publications")
     def publish(request: Request, item_id: UUID, body: Publication):

@@ -25,7 +25,8 @@
         <p id="guest-subtitle" class="identity-note">登录宋城企业知识库，浏览空间资料或进入钉钉工作台。</p>
       </div>
       <div class="scan-login-box" id="scan-login" hidden>
-        <a class="primary action scan-login-button btn btn-primary" id="scan-login-link" href="/auth/dingtalk/start">钉钉扫码登录</a>
+        <a class="primary action scan-login-button btn btn-primary" id="scan-login-link" href="/auth/dingtalk/start" aria-describedby="scan-login-hint">钉钉扫码登录</a>
+        <a id="scan-login-current" href="/auth/dingtalk/start" hidden>在当前窗口扫码</a>
         <p id="scan-login-hint" class="identity-note scan-login-hint">使用已开通的企业钉钉账号扫码登录知识库，进入钉钉工作台后可按需完成 DWS 资料读取授权。</p>
       </div>
       <div id="login-divider" class="login-divider" hidden><span>或使用本地账号密码</span></div>
@@ -174,6 +175,16 @@
                     <h2 id="dingtalk-onboarding-heading">从钉钉通讯录开户</h2>
                     <button id="dingtalk-directory-open" type="button" class="btn btn-outline-secondary">浏览钉钉通讯录</button>
                   </div>
+                  <div class="picker-pane picker-search" role="search" aria-label="搜索钉钉员工">
+                    <label for="dingtalk-search-name">员工姓名</label>
+                    <div class="picker-search-row">
+                      <input id="dingtalk-search-name" type="search" maxlength="128" placeholder="输入姓名，跨部门搜索" autocomplete="off" class="form-control">
+                      <button id="dingtalk-search" type="button" class="primary btn btn-primary">搜索</button>
+                    </div>
+                    <p id="dingtalk-search-count" role="status" class="identity-note" hidden></p>
+                    <ul id="dingtalk-search-results" class="picker-list" aria-label="员工搜索结果"></ul>
+                    <button id="dingtalk-search-more" type="button" class="btn btn-outline-secondary" hidden>加载更多员工</button>
+                  </div>
                   <div id="dingtalk-department-browser" hidden>
                     <div class="picker-navigation">
                       <nav id="dingtalk-department-path" aria-label="当前部门路径"></nav>
@@ -185,24 +196,24 @@
                         <input id="dingtalk-department-query" type="search" aria-label="筛选下级部门" placeholder="筛选下级部门" autocomplete="off" class="form-control">
                         <ul id="dingtalk-department-select" class="picker-list" aria-label="下级部门"></ul>
                       </section>
-                      <form id="dingtalk-employee-create-form" class="picker-pane" method="post" aria-labelledby="picker-employees-heading">
+                      <section class="picker-pane" aria-labelledby="picker-employees-heading">
                         <div class="picker-pane-title"><h3 id="picker-employees-heading">直属员工</h3><span id="dingtalk-employee-count" role="status"></span></div>
                         <input id="dingtalk-employee-query" type="search" aria-label="筛选本部门员工" placeholder="输入员工姓名" autocomplete="off" class="form-control">
                         <ul id="dingtalk-employee-select" class="picker-list" aria-label="直属员工"></ul>
                         <button id="dingtalk-employee-more" class="quiet btn btn-outline-secondary" type="button" hidden>重试加载</button>
-                      </form>
-                    </div>
-                    <div class="picker-footer">
-                      <div class="picker-footer-row">
-                        <p id="dingtalk-employee-selection" aria-live="polite">尚未选择员工</p>
-                        <button id="dingtalk-employee-create" form="dingtalk-employee-create-form" class="primary btn btn-primary" type="submit" disabled>创建账号并绑定钉钉</button>
-                      </div>
-                      <label id="dingtalk-password-field" class="picker-password">
-                        <span>初始密码（选填，留空自动生成 12 位强密码）</span>
-                        <input id="dingtalk-employee-password" form="dingtalk-employee-create-form" type="password" autocomplete="new-password" minlength="8" maxlength="128" placeholder="留空自动生成；手动指定需至少 8 位" class="form-control">
-                      </label>
+                      </section>
                     </div>
                   </div>
+                  <form id="dingtalk-employee-create-form" class="picker-footer" method="post" aria-label="确认钉钉员工开户">
+                    <div class="picker-footer-row">
+                      <p id="dingtalk-employee-selection" aria-live="polite">尚未选择员工</p>
+                      <button id="dingtalk-employee-create" class="primary btn btn-primary" type="submit" disabled>创建账号并绑定钉钉</button>
+                    </div>
+                    <label id="dingtalk-password-field" class="picker-password">
+                      <span>初始密码（选填，留空自动生成 12 位强密码）</span>
+                      <input id="dingtalk-employee-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" placeholder="留空自动生成；手动指定需至少 8 位" class="form-control">
+                    </label>
+                  </form>
                 </fieldset>
                 <p id="dingtalk-employee-status" role="status" aria-live="polite" class="identity-note" hidden></p>
                 <div id="dingtalk-created-credential" class="picker-credential" hidden>

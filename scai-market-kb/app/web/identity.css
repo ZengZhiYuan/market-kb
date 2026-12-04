@@ -107,6 +107,9 @@
 .picker-pane { min-width: 0; padding: 16px 18px; }
 .picker-pane + .picker-pane { border-left: 1px solid var(--line); }
 .picker-pane h3 { margin: 0; font-size: 15px; line-height: 24px; }
+.picker-search-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.picker-search .identity-note { margin: 4px 0; }
+.picker-search .picker-list:empty { display: none; }
 #dingtalk-employee-count { color: var(--muted); font-size: 13px; }
 .picker-pane input[type=search] { width: 100%; margin: 10px 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px 11px; background: var(--wash); }
 .picker-list { list-style: none; margin: 0; padding: 3px; max-height: clamp(210px, 39vh, 390px); overflow: auto; }
@@ -118,6 +121,8 @@
 .picker-person:has(input:checked) { background: var(--selected); color: var(--accent-hover); }
 .picker-person:has(input:disabled) { cursor: default; color: var(--muted); }
 .picker-person input { flex: none; width: 16px; height: 16px; accent-color: var(--accent); }
+.picker-person-details { display: grid; min-width: 0; gap: 2px; }
+.picker-person-department { color: var(--muted); font-size: 13px; }
 .picker-person small { margin-left: auto; color: var(--muted); }
 .picker-empty { padding: 12px 6px; color: var(--muted); }
 #dingtalk-employee-selection { overflow-wrap: anywhere; }

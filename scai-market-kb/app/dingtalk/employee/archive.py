@@ -70,7 +70,7 @@ def destination(connection, actor, owner, requested, trace, *, create=False):
             identity = uuid4()
             connection.execute(
                 """INSERT INTO kb_space(id,code,name,kind,personal_owner_id)
-                   VALUES (%s,%s,'个人资料','PERSONAL',%s) ON CONFLICT (personal_owner_id) DO NOTHING""",
+                   VALUES (%s,%s,'个人空间','PERSONAL',%s) ON CONFLICT (personal_owner_id) DO NOTHING""",
                 (identity, f"personal-{identity.hex}", owner))
         row = connection.execute("SELECT id FROM kb_space WHERE personal_owner_id=%s AND active FOR SHARE",
                                  (owner,)).fetchone()

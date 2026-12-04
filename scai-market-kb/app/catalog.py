@@ -18,7 +18,8 @@ from app.dingtalk import DingTalkClient
 from app.idempotency import complete_request, request_key_digest, reserve_request
 from app.item_access import ItemAccess, ItemRead
 from app.item_web_access import item_web_access, lock_item_web_actor, read_item_web_actor
-from app.space_access import list_accessible_spaces
+from app.module_access import effective_modules
+from app.space_access import list_accessible_spaces, personal_space
 from app.web_auth import (
     PRIVATE_HEADERS, SESSION_COOKIE, AuthError, auth_connection, digest_token,
 )
@@ -66,7 +67,7 @@ def folder_title(raw: str, trace_id: str) -> tuple[str, str]:
 
 
 def signed_cursor(
-    secret: str, user_id: UUID, space_id: UUID, parent_id: UUID | None, anchor: tuple[str, UUID], kinds: list[CatalogKind],
+    secret: str, user_id: UUID, space_id: UUID | None, parent_id: UUID | None, anchor: tuple[str, UUID], kinds: list[CatalogKind],
 ) -> str:
     name_key, item_id = anchor
     position = json.dumps(["catalog-directory-v2", str(user_id), str(space_id), str(parent_id), item_id.hex, name_key, kinds])
@@ -75,18 +76,22 @@ def signed_cursor(
 
 
 def cursor_position(
-    access: ItemAccess, secret: str, space_id: UUID, parent_id: UUID | None, cursor: str, kinds: list[CatalogKind],
+    access: ItemAccess, secret: str, space_id: UUID | None, parent_id: UUID | None, cursor: str, kinds: list[CatalogKind],
 ) -> tuple[str, UUID]:
     match = CURSOR_PATTERN.fullmatch(cursor)
     if match is None:
         raise invalid_request("CATALOG_CURSOR_INVALID", access.trace_id)
     anchor = UUID(hex=match[1])
-    position = access.connection.execute(
-        "SELECT name_key, id FROM kb_item WHERE id = %s AND space_id = %s AND parent_id IS NOT DISTINCT FROM %s",
-        (anchor, space_id, parent_id),
-    ).fetchone()
+    if space_id is None:
+        position = access.connection.execute("SELECT name_key, id FROM kb_item WHERE id=%s", (anchor,)).fetchone()
+    else:
+        position = access.connection.execute(
+            "SELECT name_key, id FROM kb_item WHERE id=%s AND space_id=%s AND parent_id IS NOT DISTINCT FROM %s",
+            (anchor, space_id, parent_id),
+        ).fetchone()
     if position is None:
-        raise invalid_request("CATALOG_CURSOR_POSITION_MISSING", access.trace_id)
+        reason = "CATALOG_CURSOR_INVALID" if space_id is None else "CATALOG_CURSOR_POSITION_MISSING"
+        raise invalid_request(reason, access.trace_id)
     expected = signed_cursor(secret, access.user_id, space_id, parent_id, position, kinds)
     if not hmac.compare_digest(cursor, expected):
         raise invalid_request("CATALOG_CURSOR_INVALID", access.trace_id)
@@ -178,20 +183,33 @@ def version_metadata(access: ItemAccess, decisions: tuple[ItemRead, ...]) -> lis
 
 
 def list_directory(
-    access: ItemAccess, secret: str, space_id: UUID, parent_id: UUID | None, cursor: str | None, limit: int,
+    access: ItemAccess, secret: str, space_id: UUID | None, parent_id: UUID | None, cursor: str | None, limit: int,
     kinds: list[CatalogKind],
 ) -> dict[str, object]:
-    access.space_role(space_id)
-    if parent_id is not None:
-        folder_in_space(access, space_id, parent_id)
-        access.read(parent_id)
-    filters = ["space_id = %s", "state = 'ACTIVE'"]
-    parameters = [space_id]
-    if parent_id is None:
-        filters.append("parent_id IS NULL")
+    filters = ["state = 'ACTIVE'"]
+    parameters = []
+    locations = {}
+    if space_id is None:
+        spaces = list_accessible_spaces(access.connection, access.corp_id, access.user_id)
+        if access.local_source_identity and "personal" in effective_modules(access.connection, access.user_id):
+            owned = personal_space(access.connection, access.user_id)
+            if owned is not None:
+                spaces.append(owned)
+        locations = {space["id"]: space for space in spaces}
+        filters.append("space_id = ANY(%s::uuid[])")
+        parameters.append(list(locations))
     else:
-        filters.append("parent_id = %s")
-        parameters.append(parent_id)
+        access.space_role(space_id)
+        if parent_id is not None:
+            folder_in_space(access, space_id, parent_id)
+            access.read(parent_id)
+        filters.append("space_id = %s")
+        parameters.append(space_id)
+        if parent_id is None:
+            filters.append("parent_id IS NULL")
+        else:
+            filters.append("parent_id = %s")
+            parameters.append(parent_id)
     if kinds:
         filters.append("kind = ANY(%s)")
         parameters.append(kinds)
@@ -199,6 +217,7 @@ def list_directory(
         filters.append("(name_key, id) > (%s, %s)")
         parameters.extend(cursor_position(access, secret, space_id, parent_id, cursor, kinds))
     matches: list[tuple[tuple[str, UUID], ItemRead]] = []
+    unavailable: dict[str, int] = {}
     # Stream index-ordered candidates and fill the page with authorized entries only.
     with access.connection.cursor(name="catalog_candidates") as candidates:
         candidates.itersize = 128
@@ -210,16 +229,45 @@ def list_directory(
             try:
                 decision = access.read(item_id)
             except AuthError as error:
-                if error.status != 404:
-                    raise
-                continue
+                if error.status == 404:
+                    continue
+                if space_id is None and error.status == 503:
+                    unavailable[error.reason] = unavailable.get(error.reason, 0) + 1
+                    continue
+                raise
             matches.append(((name_key, item_id), decision))
             if len(matches) > limit:
                 break
     next_cursor = None
     if len(matches) > limit:
         next_cursor = signed_cursor(secret, access.user_id, space_id, parent_id, matches[limit - 1][0], kinds)
-    return page(item_metadata(access, [decision for _, decision in matches[:limit]]), next_cursor)
+    items = item_metadata(access, [decision for _, decision in matches[:limit]])
+    if space_id is None:
+        add_catalog_locations(access, items, locations)
+    response = page(items, next_cursor)
+    if unavailable:
+        LOGGER.warning("catalog_overview_partial trace_id=%s reasons=%s", access.trace_id, unavailable)
+        response["partial"] = True
+    return response
+
+
+def add_catalog_locations(access: ItemAccess, items: list[dict], spaces: dict[str, dict]) -> None:
+    # The item read checks have already validated and cached the complete ancestor chains.
+    paths = {}
+    parent_ids = set()
+    for item in items:
+        path = []
+        parent_id = UUID(item["parentId"]) if item["parentId"] else None
+        while parent_id is not None:
+            path.append(parent_id)
+            parent_ids.add(parent_id)
+            parent_id = access.item(parent_id).parent_id
+        paths[item["id"]] = list(reversed(path))
+    names = dict(access.connection.execute("SELECT id,title FROM kb_item WHERE id=ANY(%s::uuid[])",
+                                           (list(parent_ids),)).fetchall()) if parent_ids else {}
+    for item in items:
+        item["space"] = spaces[item["spaceId"]]
+        item["folderPath"] = [names[id_] for id_ in paths[item["id"]]]
 
 
 def require_folder_creation(access: ItemAccess, space_id: UUID, parent_id: UUID | None) -> None:
@@ -229,6 +277,22 @@ def require_folder_creation(access: ItemAccess, space_id: UUID, parent_id: UUID 
         access.require_manual_write(parent_id)
     elif role not in {"EDITOR", "SPACE_ADMIN"}:
         raise AuthError(403, "ACTION_FORBIDDEN", "CATALOG_ROOT_WRITE_FORBIDDEN", access.trace_id)
+
+
+def require_available_document_name(
+    access: ItemAccess, space_id: UUID, parent_id: UUID | None, name_key: str, *, exclude: UUID | None = None,
+) -> None:
+    # Only inherited documents are considered, so this check does not reveal protected names.
+    duplicate, = access.connection.execute(
+        """SELECT EXISTS (
+               SELECT FROM kb_item WHERE space_id=%s AND parent_id IS NOT DISTINCT FROM %s
+                 AND id IS DISTINCT FROM %s AND kind='DOCUMENT' AND state='ACTIVE' AND access_mode='INHERIT'
+                 AND source_object_id IS NULL AND message_source_object_id IS NULL AND meeting_id IS NULL AND name_key=%s
+           )""", (space_id, parent_id, exclude, name_key),
+    ).fetchone()
+    if duplicate:
+        raise AuthError(409, "FILE_NAME_CONFLICT", "CATALOG_SIBLING_FILE_EXISTS", access.trace_id,
+                        public_message="目标目录已有同名文件。")
 
 
 def lock_folder_destination(access: ItemAccess, space_id: UUID, parent_id: UUID | None) -> None:
@@ -320,6 +384,16 @@ def register_catalog(app: FastAPI, database_url: str, oauth: DingTalkClient | No
             raise invalid_request("CATALOG_PARENT_INVALID", trace_id) from None
         with browse(request, trace_id) as (access, cursor_key):
             directory = list_directory(access, cursor_key, space_id, parent_id, cursor, limit, sorted(set(kinds or [])))
+            return result(trace_id, directory)
+
+    @router.get("/api/v1/items")
+    def all_items(
+        request: Request, cursor: str | None = Query(default=None, max_length=97), limit: int = Query(default=50, ge=1, le=100),
+        kinds: list[CatalogKind] | None = Query(default=None, max_length=8),
+    ) -> JSONResponse:
+        trace_id = uuid4().hex
+        with browse(request, trace_id) as (access, cursor_key):
+            directory = list_directory(access, cursor_key, None, None, cursor, limit, sorted(set(kinds or [])))
             return result(trace_id, directory)
 
     @router.get("/api/v1/items/{item_id}")

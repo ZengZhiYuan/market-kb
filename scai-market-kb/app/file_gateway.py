@@ -15,13 +15,13 @@ from app.dingtalk import DingTalkClient
 from app.item_web_access import item_web_access
 from app.object_storage import ObjectStore, StorageError
 from app.outbox import enqueue
-from app.upload_validation import OFFICE_ENTRIES
+from app.upload_validation import OFFICE_ENTRIES, TEXT_TYPES
 from app.uploads import require_store, storage_api
 from app.web_auth import PRIVATE_HEADERS
 
 LOGGER = logging.getLogger(__name__)
-INLINE = {"application/pdf", "text/plain", "text/markdown", "text/csv", "application/json", "image/png", "image/jpeg", "image/gif", "image/webp",
-          "audio/wav", "audio/mpeg", "video/webm", "audio/webm"}
+INLINE = TEXT_TYPES | {"application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp",
+                       "audio/wav", "audio/mpeg", "video/webm", "audio/webm"}
 CONVERSIONS = {**{mime: "application/pdf" for mime in OFFICE_ENTRIES}, "video/mp4": "video/mp4",
                "audio/mp4": "audio/mpeg", "audio/amr": "audio/mpeg"}
 PREVIEW_CONVERT = "PREVIEW_CONVERT"
@@ -79,7 +79,9 @@ def file_response(request: Request, trace: str, title: str, *, blob: Blob | None
     headers = {**PRIVATE_HEADERS, "Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff", "X-Trace-Id": trace,
                "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(title, safe='')}"}
     if inline:
-        headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
+        # Browsers block their native PDF viewer when the PDF response carries CSP sandbox.
+        headers["Content-Security-Policy"] = ("default-src 'none'; frame-ancestors 'self'" if mime == "application/pdf"
+                                              else "sandbox; default-src 'none'")
     requested = request.headers.get("range")
     etag = f'"{blob.sha256}"' if blob else None
     if etag:

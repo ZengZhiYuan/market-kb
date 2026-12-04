@@ -10,10 +10,11 @@ const localWorkspace = location.pathname === '/kb/workspace';
 const returnKey = 'kb-after-login';
 const BATCH_MOVE_LIMIT = 50;
 const FAVORITES_PAGE_SIZE = 24;
+const PERSONAL_PUBLICATION_MODULES = ['personal', 'preview', 'upload', 'publishing'];
 const mimeTypes = {
-  pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
-  mp3: 'audio/mpeg', wav: 'audio/wav', mp4: 'video/mp4', m4a: 'audio/mp4', webm: 'video/webm', zip: 'application/zip',
-  txt: 'text/plain', md: 'text/markdown', csv: 'text/csv', json: 'application/json',
+  pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp',
+  mp3: 'audio/mpeg', wav: 'audio/wav', amr: 'audio/amr', mp4: 'video/mp4', m4a: 'audio/mp4', webm: 'video/webm', zip: 'application/zip',
+  txt: 'text/plain', log: 'text/plain', md: 'text/markdown', csv: 'text/csv', tsv: 'text/tab-separated-values', json: 'application/json',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
@@ -21,7 +22,7 @@ const mimeTypes = {
 const kindNames = { FOLDER: '文件夹', DOCUMENT: '文档', CHAT_MESSAGE: '聊天', CHAT_ATTACHMENT: '聊天附件',
   MEETING_RECORDING: '会议录像', MEETING_TRANSCRIPT: '会议转写', MEETING_MINUTES: '会议纪要', MEETING_ATTACHMENT: '会议附件' };
 const stateNames = { ACTIVE: '已上架', PENDING: '待审核', TRASHED: '已下架', PURGING: '清理中', PURGED: '已清理' };
-const viewTitles = { directory: '资料目录', starred: '我的收藏', trash: '已下架', manage: '资料管理', audit: '审计记录', search: '搜索结果', jobs: '采集任务' };
+const viewTitles = { all: '全部资料', directory: '资料目录', starred: '我的收藏', trash: '已下架', manage: '资料管理', audit: '审计记录', search: '搜索结果', jobs: '采集任务' };
 const sourceNames = { DINGTALK: '钉钉', DINGTALK_MEETING: '钉钉会议', WECOM: '企业微信', TENCENT_MEETING: '腾讯会议',
   FEISHU: '飞书', FEISHU_MEETING: '飞书会议' };
 const declaredSourceNames = { ...sourceNames, OTHER: '其他平台' };
@@ -32,7 +33,7 @@ const fileTypes = {
   FOLDER: 'folder', DOCUMENT: 'document', CHAT_MESSAGE: 'chat', CHAT_ATTACHMENT: 'chat',
   MEETING_RECORDING: 'meeting', MEETING_TRANSCRIPT: 'meeting', MEETING_MINUTES: 'meeting', MEETING_ATTACHMENT: 'meeting',
 };
-const workspaceUi = createStore(() => ({ view: 'directory', query: '', type: 'all', favorites: new Set(), selecting: false, selected: new Set() }));
+const workspaceUi = createStore(() => ({ view: 'all', query: '', type: 'all', favorites: new Set(), selecting: false, selected: new Set() }));
 const viewState = workspaceUi.getState;
 const model = {
   session: null, spaces: [], space: null, folders: [], cursor: null, collection: 0,
@@ -175,10 +176,22 @@ function renderFavorite(control, item) {
 
 function renderSpaces() {
   $('spaces').replaceChildren(...model.spaces.map((space) => {
-    const entry = button(space.name, () => switchSpace(space), 'space', 'building');
+    const entry = button(space.name, () => {
+      history.replaceState(null, '', directoryUrl(space));
+      return switchSpace(space);
+    }, 'space', 'building');
     if (space.id === model.space?.id) entry.setAttribute('aria-current', 'true');
     return entry;
   }));
+}
+
+function directoryUrl(space, folder = null) {
+  if (folder && !localWorkspace) return `/kb/items/${folder.id}`;
+  const base = localWorkspace ? '/kb/workspace' : '/kb';
+  if (!folder && space.kind === 'PERSONAL') return `${base}?view=personal`;
+  const query = new URLSearchParams({ spaceId: space.id });
+  if (folder) query.set('itemId', folder.id);
+  return `${base}?${query}`;
 }
 
 function renderNavigation() {
@@ -186,7 +199,7 @@ function renderNavigation() {
   const { view, type } = viewState();
   const directory = view === 'directory';
   $('heading').textContent = directory ? (folder?.title || model.space?.name || '知识空间') : viewTitles[view];
-  const scoped = model.space && (['manage', 'audit', 'trash', 'jobs'].includes(view) || (view === 'search' && isPersonal()));
+  const scoped = model.space && ['manage', 'audit', 'trash', 'jobs', 'search'].includes(view);
   $('view-space').textContent = scoped ? model.space.name : '';
   $('view-space').hidden = !scoped;
   $('breadcrumb').replaceChildren();
@@ -211,11 +224,11 @@ function renderNavigation() {
   $('admin-tabs').querySelector('[data-view="audit"]').hidden = !management || !allows('audit');
   $('admin-tabs').querySelector('[data-view="jobs"]').hidden = !management || !(allows('source_tasks') || allows('source_acl'));
   $('admin-tabs').hidden = Array.from($('admin-tabs').children).every((tab) => tab.hidden);
-  $('filters').hidden = !(model.space && directory) && !['search', 'starred'].includes(view);
+  $('filters').hidden = !(model.space && directory) && !['all', 'search', 'starred'].includes(view);
   $('clear-search').hidden = view !== 'search';
   $('personal-files').setAttribute('aria-current', String(isPersonal() && (directory || view === 'search')));
   for (const tab of document.querySelectorAll('.sidebar [data-view]')) {
-    tab.setAttribute('aria-pressed', String(tab.dataset.view === view && !(directory && isPersonal())));
+    tab.setAttribute('aria-pressed', String(tab.dataset.view === view));
   }
   for (const tab of $('filters').querySelectorAll('button')) tab.setAttribute('aria-pressed', String(tab.dataset.type === type));
 }
@@ -233,10 +246,43 @@ async function switchSpace(space, folders = []) {
   return loadCollection();
 }
 
+async function showOverview(view = 'all') {
+  history.replaceState(null, '', localWorkspace ? '/kb/workspace' : '/kb');
+  model.space = null;
+  model.folders = [];
+  $('query').value = '';
+  workspaceUi.setState({ view, query: '' });
+  renderSpaces();
+  notice('');
+  await loadCollection();
+}
+
 async function navigateFolder(folders) {
   notice('');
   model.folders = folders;
+  history.replaceState(null, '', directoryUrl(model.space, currentFolder()));
   await loadCollection();
+  $('heading').focus();
+}
+
+async function loadFolderTrail(item) {
+  const folders = item.kind === 'FOLDER' ? [item] : [];
+  let parentId = item.parentId;
+  while (parentId) {
+    const parent = (await request(itemUrl(parentId))).data;
+    folders.unshift(parent);
+    parentId = parent.parentId;
+    if (folders.length > 100) throw new RequestFailure('资料目录层级无效。');
+  }
+  return folders;
+}
+
+async function openCatalogFolder(item) {
+  const collection = model.collection;
+  const folders = await loadFolderTrail(item);
+  if (collection !== model.collection) return;
+  history.replaceState(null, '', directoryUrl(item.space, item));
+  await switchSpace(item.space, folders);
   $('heading').focus();
 }
 
@@ -250,7 +296,10 @@ function cell(row, value) {
 function directoryRow(item) {
   const row = node('tr');
   row.dataset.itemId = item.id;
-  const open = item.kind === 'FOLDER' ? () => navigateFolder([...model.folders, item]) : () => openItem(item);
+  const view = viewState().view;
+  const overview = view === 'all';
+  const open = item.kind === 'FOLDER'
+    ? (overview ? () => openCatalogFolder(item) : () => navigateFolder([...model.folders, item])) : () => openItem(item);
   const entry = node('div');
   entry.className = 'directory-entry';
   if (viewState().view === 'directory' && allows('organize') && item.actions.includes('MOVE')) {
@@ -273,24 +322,23 @@ function directoryRow(item) {
   openButton.title = item.title;
   openButton.append(title);
   entry.append(openButton);
-  const commands = viewState().view === 'directory' ? organizeEntries(item) : [];
-  if (commands.length) {
-    const actions = node('div');
-    actions.className = 'row-actions intent';
-    for (const { label, action } of commands) {
-      const control = button(label, action, 'quiet');
-      control.setAttribute('aria-label', label + ' ' + item.title);
-      actions.append(control);
-    }
-    entry.append(actions);
+  if (overview) {
+    const summary = node('div');
+    summary.className = 'catalog-mobile-location';
+    const metadata = node('span', `${sourceName(item)} · ${shortDate.format(new Date(item.updatedAt))}`);
+    metadata.className = 'catalog-mobile-meta';
+    summary.append(catalogLocation(item), metadata);
+    entry.append(summary);
   }
   cell(row, entry);
+  if (overview) cell(row, catalogLocation(item));
   cell(row, sourceName(item));
   const changedAt = node('time', shortDate.format(new Date(item.updatedAt)));
   changedAt.dateTime = item.updatedAt;
   changedAt.title = readableDate(item.updatedAt);
   cell(row, changedAt);
   const actions = node('div');
+  actions.className = 'file-row-actions';
   if (item.kind !== 'FOLDER' && allows('favorites')) {
     const favorite = button('', async () => {
       const favorites = new Set(viewState().favorites);
@@ -303,14 +351,53 @@ function directoryRow(item) {
     renderFavorite(favorite, item);
     actions.append(favorite);
   }
+  const commands = ['all', 'directory'].includes(view) ? [...organizeEntries(item), ...personalPublicationEntries(item)] : [];
+  if (['all', 'directory'].includes(view) && (item.space ?? findSpace(item.spaceId))?.role === 'SPACE_ADMIN' && allows('lifecycle')) {
+    commands.push({ label: '下架', icon: 'archive', action: () => editItemLifecycle(item) });
+  }
+  if (commands.length) {
+    const more = node('button');
+    more.type = 'button';
+    more.id = 'file-actions-' + item.id;
+    more.className = 'icon-button row-more intent';
+    more.setAttribute('aria-label', '更多操作 ' + item.title);
+    more.setAttribute('aria-haspopup', 'menu');
+    more.setAttribute('aria-controls', 'item-menu');
+    more.setAttribute('aria-expanded', 'false');
+    more.append(icon('more'));
+    more.addEventListener('click', event => itemMenu.toggleFor(more, commands, event.detail === 0));
+    more.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowDown' || more.getAttribute('aria-expanded') === 'true') return;
+      event.preventDefault();
+      event.stopPropagation();
+      itemMenu.openFor(more, commands, true);
+    });
+    actions.append(more);
+  }
   cell(row, actions);
   return row;
+}
+
+function catalogLocation(item) {
+  const location = node('div');
+  location.className = 'catalog-location';
+  const badge = node('span', item.space.name);
+  badge.className = 'badge rounded-pill catalog-space';
+  badge.dataset.kind = item.space.kind;
+  location.append(badge);
+  if (item.folderPath.length) {
+    const path = node('span', item.folderPath.join(' / '));
+    path.className = 'catalog-folder-path';
+    path.title = path.textContent;
+    location.append(path);
+  }
+  return location;
 }
 
 function renderSelection() {
   const { movable, batchBusy } = model;
   const { selected, selecting } = viewState();
-  $('selection-tools').hidden = viewState().view !== 'directory' || !movable.size;
+  $('selection-toggle').hidden = viewState().view !== 'directory' || !movable.size;
   $('selection-actions').hidden = !selecting;
   $('selection-toggle').textContent = selecting ? '取消多选' : '多选';
   $('selection-toggle').setAttribute('aria-pressed', String(selecting));
@@ -340,19 +427,23 @@ function adminRow(item) {
   controls.className = 'actions';
   if (item.pendingRelease && allows('publishing')) controls.append(button('发布新版本', () => editPublication(item, item.pendingRelease, true)));
   if (allows('lifecycle') && ['ACTIVE', 'PENDING', 'TRASHED'].includes(item.state)) {
-    const restore = item.state === 'TRASHED';
-    const label = restore ? '恢复' : '下架';
-    controls.append(button(label, () => edit(label, item.title || item.id, [input('操作原因', 'reason', { maxLength: 255 })],
-      async (values) => {
-        const result = await request(`${itemUrl(item.id)}/${restore ? 'restore' : 'trash'}`, {
-          method: 'POST', key: crypto.randomUUID(), revision: item.revision, body: { reason: values.get('reason') },
-        });
-        await loadCollection();
-        notice(`${label}已提交，当前状态为${stateNames[result.data.state]}。追踪号 ${result.traceId}`);
-      })));
+    controls.append(button(item.state === 'TRASHED' ? '恢复' : '下架', () => editItemLifecycle(item)));
   }
   cell(row, controls);
   return row;
+}
+
+function editItemLifecycle(item) {
+  const restore = item.state === 'TRASHED';
+  const label = restore ? '恢复' : '下架';
+  const key = crypto.randomUUID();
+  edit(label, item.title || item.id, [input('操作原因', 'reason', { maxLength: 255 })], async (values) => {
+    const result = await request(`${itemUrl(item.id)}/${restore ? 'restore' : 'trash'}`, {
+      method: 'POST', key, revision: item.revision, body: { reason: values.get('reason') },
+    });
+    await loadCollection({ type: viewState().type });
+    notice(`${label}已提交，当前状态为${stateNames[result.data.state]}。追踪号 ${result.traceId}`);
+  }, label, true);
 }
 
 function statusBadge(label, state) {
@@ -408,6 +499,7 @@ async function loadCollection({ next = false, type = 'all' } = {}) {
   const view = viewState().view;
   const fileHeadings = ['名称', '来源', '更新时间', ''];
   const choices = {
+    all: { headings: ['名称', '所属空间', '来源', '更新时间', ''], render: directoryRow, empty: '暂无可查用的资料。' },
     directory: { path: '/items', headings: fileHeadings, render: directoryRow, empty: '此目录暂无可查用的资料。' },
     starred: { headings: fileHeadings, render: directoryRow, empty: '暂无可访问的收藏。' },
     trash: { path: '/items', headings: ['资料', '状态', '更新时间', '操作'], render: adminRow, empty: '暂无已下架资料。' },
@@ -422,17 +514,19 @@ async function loadCollection({ next = false, type = 'all' } = {}) {
     closeDetails();
     $('list').replaceChildren();
     resetSelection();
+    $('catalog-status').hidden = true;
     $('list-container').hidden = true;
-    $('empty').textContent = model.space || ['search', 'jobs', 'starred'].includes(view) ? '正在加载…' : '你的账号暂无可访问的知识空间。';
+    $('empty').textContent = model.space || ['all', 'search', 'jobs', 'starred'].includes(view) ? '正在加载…' : '你的账号暂无可访问的知识空间。';
     model.cursor = null;
-    $('list-container').classList.toggle('browsing', ['directory', 'starred', 'search'].includes(view));
-    $('list-container').classList.toggle('directory', ['directory', 'starred'].includes(view));
+    $('list-container').classList.toggle('browsing', ['all', 'directory', 'starred', 'search'].includes(view));
+    $('list-container').classList.toggle('directory', ['all', 'directory', 'starred'].includes(view));
+    $('list-container').classList.toggle('all-catalog', view === 'all');
     renderNavigation();
   } else {
     query.set('cursor', model.cursor);
   }
   $('more').hidden = true;
-  if (view === 'directory' && !allows('browse')) {
+  if (['all', 'directory'].includes(view) && !allows('browse')) {
     $('empty').textContent = '当前账号未开通资料浏览。';
     return;
   }
@@ -440,10 +534,10 @@ async function loadCollection({ next = false, type = 'all' } = {}) {
     $('empty').textContent = '';
     return;
   }
-  if (!model.space && !['search', 'jobs', 'starred'].includes(view)) return;
+  if (!model.space && !['all', 'search', 'jobs', 'starred'].includes(view)) return;
   const kinds = Object.keys(fileTypes).filter((kind) => fileTypes[kind] === viewState().type);
-  if (view === 'directory') {
-    if (currentFolder()) query.set('parentId', currentFolder().id);
+  if (['all', 'directory'].includes(view)) {
+    if (view === 'directory' && currentFolder()) query.set('parentId', currentFolder().id);
     for (const kind of kinds) query.append('kinds', kind);
   }
   if (view === 'jobs' && model.space) query.set('spaceId', model.space.id);
@@ -451,14 +545,20 @@ async function loadCollection({ next = false, type = 'all' } = {}) {
   let result;
   try {
     if (view === 'search') result = await request('/api/v1/search', {
-      method: 'POST', query: true, body: { q: viewState().query, kinds, cursor: query.get('cursor'), spaceIds: isPersonal() ? [model.space.id] : [] },
+      method: 'POST', query: true, body: {
+        q: viewState().query, kinds, cursor: query.get('cursor'), spaceIds: model.space ? [model.space.id] : [],
+        includePersonal: localWorkspace && !model.space,
+      },
     });
+    else if (view === 'all') result = await request(`/api/v1/items?${query}`);
     else if (view === 'jobs') result = await request(`/api/v1/admin/runs?${query}`);
     else if (view === 'starred') result = await loadFavoriteItems(next ? Number(model.cursor) : 0, viewState().type);
     else result = await request(`${spaceUrl(view === 'directory' ? '' : view)}${layout.path}?${query}`);
   } catch (error) {
     if (ticket !== model.collection) return;
     $('empty').textContent = '';
+    $('catalog-status').hidden = true;
+    itemMenu.close();
     $('list').replaceChildren();
     resetSelection();
     $('list-container').hidden = true;
@@ -474,11 +574,15 @@ async function loadCollection({ next = false, type = 'all' } = {}) {
   for (const heading of layout.headings) {
     const column = node('th', heading);
     column.scope = 'col';
-    if (!heading) column.setAttribute('aria-label', '收藏');
+    if (!heading) column.setAttribute('aria-label', '行操作');
     headings.append(column);
   }
   $('list-head').replaceChildren(headings);
   $('list').append(...result.data.items.map(layout.render));
+  if (view === 'all' && result.data.partial) {
+    $('catalog-status').textContent = `部分来源暂不可查用。追踪号 ${result.traceId}`;
+    $('catalog-status').hidden = false;
+  }
   renderSelection();
   $('more').hidden = !result.data.nextCursor;
   model.cursor = result.data.nextCursor;
@@ -489,6 +593,7 @@ async function loadCollection({ next = false, type = 'all' } = {}) {
 }
 
 function closeDetails() {
+  itemMenu.close();
   ++model.details;
   ++model.preview;
   if ($('preview-dialog').open) $('preview-dialog').close();
@@ -589,7 +694,7 @@ async function openItem(item, versionId = null, locator = null, focus = true) {
 function showVersion(item, selected, versions, locator = null) {
   ++model.preview;
   $('preview').replaceChildren();
-  const workspace = findSpace(item.spaceId);
+  const workspace = item.space ?? findSpace(item.spaceId);
   const metadata = [
     ['空间', workspace?.name],
     ['来源', sourceName(item)],
@@ -617,6 +722,7 @@ function showVersion(item, selected, versions, locator = null) {
   if (allows('publishing') && workspace?.kind !== 'PERSONAL' && selected.actions.includes('PREVIEW') && model.spaces.some((space) => space.role === 'SPACE_ADMIN' && space.id !== item.spaceId)) {
     fileEntries.push({ label: '跨空间发布', icon: 'file', action: () => editPublication(item, selected) });
   }
+  fileEntries.push(...personalPublicationEntries(item, selected.id));
   const menu = [{ label: '版本', icon: 'history', children: versionEntries }];
   fileEntries.push(...organizeEntries(item));
   if (fileEntries.length) menu.push({ label: '文件操作', icon: 'file', children: fileEntries });
@@ -686,7 +792,7 @@ async function renderPreview(path, asset, ticket, traceId, locator, panel) {
       error.traceId ??= traceId;
       throw error;
     }
-    const text = await response.blob.text();
+    const text = mime === 'application/json' ? decodeJsonPreview(await response.blob.arrayBuffer()) : await response.blob.text();
     preview = node('pre', mime === 'application/json' && locator?.startMs !== undefined ? showTranscript(text, locator.startMs) : text);
     const range = /bytes \d+-(\d+)\/(\d+)/.exec(response.headers.get('Content-Range') || '');
     if (range && Number(range[1]) + 1 < Number(range[2])) preview.append(node('p', '已显示前 256 KiB。'));
@@ -710,6 +816,27 @@ async function renderPreview(path, asset, ticket, traceId, locator, panel) {
     if (ticket === model.preview) panel.textContent = `浏览器无法读取预览文件。追踪号 ${traceId}`;
   }, { once: true });
   if (ticket === model.preview) panel.replaceChildren(preview);
+}
+
+function decodeJsonPreview(buffer) {
+  // JSON uploads also accept UTF-16 and UTF-32. Decode the preview bytes using the same signatures.
+  const bytes = new Uint8Array(buffer);
+  const [a, b, c, d] = bytes;
+  const utf32LE = (a === 0xff && b === 0xfe && c === 0 && d === 0) || (a !== 0 && b === 0 && c === 0 && d === 0);
+  const utf32BE = a === 0 && b === 0 && (c === 0 || (c === 0xfe && d === 0xff));
+  if (utf32LE || utf32BE) {
+    const source = new DataView(buffer);
+    const chars = [];
+    let offset = source.getUint32(0, utf32LE) === 0xfeff ? 4 : 0;
+    for (; offset + 4 <= bytes.length; offset += 4) {
+      const code = source.getUint32(offset, utf32LE);
+      chars.push(String.fromCodePoint(code));
+    }
+    return chars.join('');
+  }
+  if ((a === 0xff && b === 0xfe) || b === 0) return new TextDecoder('utf-16le').decode(bytes);
+  if ((a === 0xfe && b === 0xff) || a === 0) return new TextDecoder('utf-16be').decode(bytes);
+  return new TextDecoder().decode(bytes);
 }
 
 function showTranscript(text, startMs) {
@@ -789,12 +916,41 @@ function organizeEntries(item) {
   return actions;
 }
 
+function personalPublicationEntries(item, versionId = item.defaultVersionId) {
+  if ((item.space ?? findSpace(item.spaceId))?.kind !== 'PERSONAL' || item.kind !== 'DOCUMENT' || !versionId
+    || !item.actions.includes('MOVE') || !PERSONAL_PUBLICATION_MODULES.every(allows)) return [];
+  return [{ label: '发布到企业知识库', icon: 'upload', action: () => editPersonalPublication(item, versionId) }];
+}
+
+async function editPersonalPublication(item, versionId) {
+  const collection = model.collection;
+  const { data } = await request('/api/v1/me');
+  if (collection !== model.collection) return;
+  if (!PERSONAL_PUBLICATION_MODULES.every((module) => data.modules.includes(module))) {
+    throw new RequestFailure('当前账号未开通发布个人文件所需的功能。');
+  }
+  const spaces = data.spaces.filter(({ kind, role }) => ['GROUP', 'PARK'].includes(kind) && ['EDITOR', 'SPACE_ADMIN'].includes(role));
+  if (!spaces.length) throw new RequestFailure('你没有可发布的集团或景区空间。');
+  const select = Object.assign(node('select'), { name: 'space', required: true });
+  select.add(new Option('选择目标空间', ''));
+  for (const space of spaces) select.add(new Option(space.name, space.id));
+  const key = crypto.randomUUID();
+  edit('发布到企业知识库', `将「${item.title}」发布为副本，副本按目标空间权限开放。`, [field('目标空间', select)], async (form) => {
+    const space = spaces.find(({ id }) => id === form.get('space'));
+    if (!space) throw new RequestFailure('请选择可发布的目标空间。');
+    const result = await request(`${itemUrl(item.id)}/personal-publication`, {
+      method: 'POST', key, revision: item.revision, body: { versionId, targetSpaceId: space.id },
+    });
+    notice(`已发布到「${space.name}」。追踪号 ${result.traceId}`);
+  }, '确认发布', true);
+}
+
 async function updateItem(item, body, message) {
   notice('');
   const result = await request(itemUrl(item.id), {
     method: 'PATCH', key: crypto.randomUUID(), revision: item.revision, body,
   });
-  if (viewState().view === 'directory' || viewState().view === 'search') await loadCollection({ type: viewState().type });
+  if (['all', 'directory', 'search'].includes(viewState().view)) await loadCollection({ type: viewState().type });
   notice(message + '追踪号 ' + result.traceId);
 }
 
@@ -830,7 +986,7 @@ async function moveSelected(items, parentId) {
 
 async function editMove(items, submit, batch = false) {
   const [item] = items;
-  const space = findSpace(item.spaceId);
+  const space = item.space ?? findSpace(item.spaceId);
   if (!space) throw new RequestFailure('该空间已不可访问。');
   const blocked = new Set(items.map(({ id }) => id));
   notice('');
@@ -1192,21 +1348,12 @@ async function initialize() {
   if (!itemId) {
     const fromSpace = sameOrigin && (target.pathname === '/kb' || localWorkspace) ? target.searchParams.get('spaceId') : null;
     if (localWorkspace && !fromSpace && target.searchParams.has('action')) throw new RequestFailure('该链接缺少知识空间。');
-    const targetSpace = fromSpace ? findSpace(fromSpace) : model.spaces[0];
-    if (targetSpace) {
-      const items = await switchSpace(targetSpace);
-      if (fromSpace) {
-        history.replaceState(null, '', target.pathname + target.search);
-        await handleEntryAction(target.searchParams.get('action'));
-      }
-      if (localWorkspace && !target.searchParams.has('action') && matchMedia('(min-width: 921px)').matches) {
-        const firstFile = items?.find(({ defaultVersionId }) => defaultVersionId);
-        if (firstFile) await openItem(firstFile, null, null, false);
-      }
-    } else {
-      await loadCollection();
-      if (fromSpace) throw new RequestFailure('该空间已不可访问。');
-    }
+    if (!fromSpace) return showOverview();
+    const targetSpace = findSpace(fromSpace);
+    if (!targetSpace) throw new RequestFailure('该空间已不可访问。');
+    await switchSpace(targetSpace);
+    history.replaceState(null, '', target.pathname + target.search);
+    await handleEntryAction(target.searchParams.get('action'));
     return;
   }
   history.replaceState(null, '', target.pathname + target.search);
@@ -1216,17 +1363,7 @@ async function initialize() {
   const requestedSpace = localWorkspace && target.searchParams.get('spaceId');
   if (requestedSpace && requestedSpace !== item.spaceId) throw new RequestFailure('该资料与指定空间不一致。');
   if (!space) throw new RequestFailure('该资料所在的空间已不可访问。');
-  const folders = [];
-  let parent = item.kind === 'FOLDER' ? item : null;
-  let parentId = parent ? parent.parentId : item.parentId;
-  if (parent) folders.unshift(parent);
-  while (parentId) {
-    parent = (await request(itemUrl(parentId))).data;
-    folders.unshift(parent);
-    parentId = parent.parentId;
-    if (folders.length > 100) throw new RequestFailure('资料目录层级无效。');
-  }
-  await switchSpace(space, folders);
+  await switchSpace(space, await loadFolderTrail(item));
   if (item.kind !== 'FOLDER') {
     const page = target.searchParams.get('page');
     const time = target.searchParams.get('startMs');
@@ -1298,8 +1435,7 @@ $('search-form').addEventListener('submit', (event) => {
 });
 $('clear-search').addEventListener('click', () => run(async () => {
   $('query').value = '';
-  workspaceUi.setState({ query: '' });
-  workspaceUi.setState({ view: 'directory' });
+  workspaceUi.setState({ query: '', view: model.space ? 'directory' : 'all' });
   notice('');
   await loadCollection();
 }));
@@ -1362,7 +1498,7 @@ $('preview-dialog').addEventListener('close', () => {
 });
 for (const tab of document.querySelectorAll('.sidebar [data-view]')) {
   tab.addEventListener('click', () => run(async () => {
-    if (tab.dataset.view === 'directory' && isPersonal()) return switchSpace(model.spaces[0] ?? null);
+    if (['all', 'starred'].includes(tab.dataset.view)) return showOverview(tab.dataset.view);
     workspaceUi.setState({ view: tab.dataset.view });
     notice('');
     await loadCollection();

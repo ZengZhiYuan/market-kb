@@ -27,6 +27,7 @@ class SearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     q: str = Field(min_length=1, max_length=128)
     spaces: list[UUID] = Field(default_factory=list, alias="spaceIds", max_length=100)
+    include_personal: bool = Field(default=False, alias="includePersonal")
     kinds: list[SearchKind] = Field(default_factory=list, max_length=7)
     since: datetime | None = Field(default=None, alias="from")
     until: datetime | None = Field(default=None, alias="to")
@@ -39,10 +40,12 @@ def invalid_search(trace_id: str, reason: str) -> AuthError:
 
 
 def cursor_context(spec: SearchRequest, query: str, access: ItemAccess, agent: bool, *, preview_enabled: bool = True) -> bytes:
-    return json.dumps(["kb-search-v2", access.corp_id, str(access.user_id), agent, preview_enabled, query,
-                       sorted({str(key) for key in spec.spaces}), sorted(set(spec.kinds)),
-                       spec.since.isoformat() if spec.since else None, spec.until.isoformat() if spec.until else None],
-                      ensure_ascii=True, separators=(",", ":")).encode()
+    context = ["kb-search-v2", access.corp_id, str(access.user_id), agent, preview_enabled, query,
+               sorted({str(key) for key in spec.spaces}), sorted(set(spec.kinds)),
+               spec.since.isoformat() if spec.since else None, spec.until.isoformat() if spec.until else None]
+    if spec.include_personal and not agent:
+        context.append("include-personal")
+    return json.dumps(context, ensure_ascii=True, separators=(",", ":")).encode()
 
 
 def encode_cursor(position: SearchPosition, context: bytes, secret: str) -> str:
@@ -204,11 +207,11 @@ def search(access: ItemAccess, spec: SearchRequest, signing_secret: str, *, agen
     context = cursor_context(spec, query, access, agent, preview_enabled=preview_enabled)
     position = cursor_position(spec.cursor, context, signing_secret, access.trace_id) if spec.cursor else None
     accessible = {UUID(space["id"]) for space in list_accessible_spaces(access.connection, access.corp_id, access.user_id)}
+    if not agent and "personal" in modules and (spec.spaces or spec.include_personal):
+        owned = personal_space(access.connection, access.user_id)
+        if owned is not None:
+            accessible.add(UUID(owned["id"]))
     if spec.spaces:
-        if not agent and "personal" in modules:
-            owned = personal_space(access.connection, access.user_id)
-            if owned is not None:
-                accessible.add(UUID(owned["id"]))
         accessible.intersection_update(spec.spaces)
     if not accessible:
         return page([])

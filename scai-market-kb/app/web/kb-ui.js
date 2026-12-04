@@ -21,6 +21,7 @@ export function createCommandMenu(trigger, menu, submenu, run) {
   const closeDelay = 280;
   const entriesByButton = new WeakMap();
   let entries = [];
+  let activeTrigger = null;
   let parentButton = null;
   let aimOrigin = null;
   let hoverTarget = null;
@@ -81,21 +82,26 @@ export function createCommandMenu(trigger, menu, submenu, run) {
     stopHover();
     closeSubmenu();
     menu.hidden = true;
-    trigger.setAttribute('aria-expanded', 'false');
-    if (returnFocus && !trigger.hidden) trigger.focus();
+    const previous = activeTrigger;
+    activeTrigger = null;
+    previous?.setAttribute('aria-expanded', 'false');
+    if (returnFocus && previous?.isConnected && !previous.hidden) previous.focus();
   }
 
-  function open(keyboard) {
-    if (!entries.length) return;
-    menu.replaceChildren(...entries.map(menuButton));
+  function openFor(anchor, commands, keyboard = false) {
+    if (!commands.length) return;
+    close();
+    activeTrigger = anchor;
+    menu.setAttribute('aria-labelledby', anchor.id);
+    menu.replaceChildren(...commands.map(menuButton));
     menu.hidden = false;
-    const anchor = trigger.getBoundingClientRect();
-    place(menu, anchor.right - menu.offsetWidth, anchor.bottom + 8);
+    const bounds = anchor.getBoundingClientRect();
+    place(menu, bounds.right - menu.offsetWidth, bounds.bottom + 8);
     const parent = menu.getBoundingClientRect();
     const width = menu.offsetWidth;
     menu.dataset.side = parent.right + width + 16 <= document.documentElement.clientWidth ? 'right'
       : parent.left >= width + 16 ? 'left' : 'overlap';
-    trigger.setAttribute('aria-expanded', 'true');
+    anchor.setAttribute('aria-expanded', 'true');
     if (keyboard) menu.querySelector('button').focus();
   }
 
@@ -130,10 +136,12 @@ export function createCommandMenu(trigger, menu, submenu, run) {
     return sides.every((value) => value >= 0) || sides.every((value) => value <= 0);
   }
 
-  trigger.addEventListener('click', (event) => {
-    if (menu.hidden) open(event.detail === 0);
-    else close();
-  });
+  function toggleFor(anchor, commands, keyboard) {
+    if (activeTrigger === anchor) close();
+    else openFor(anchor, commands, keyboard);
+  }
+
+  trigger.addEventListener('click', (event) => toggleFor(trigger, entries, event.detail === 0));
 
   function handleChoice(event) {
     const button = event.target.closest('button');
@@ -175,7 +183,7 @@ export function createCommandMenu(trigger, menu, submenu, run) {
       return;
     }
     if (entriesByButton.get(button)?.children) defer(button, openDelay, () => openSubmenu(button, point));
-    else if (menu.contains(event.target) || trigger.contains(event.target)) defer('submenu', closeDelay, closeSubmenu);
+    else if (menu.contains(event.target) || activeTrigger?.contains(event.target)) defer('submenu', closeDelay, closeSubmenu);
     else defer('all', closeDelay, close);
   });
 
@@ -183,7 +191,7 @@ export function createCommandMenu(trigger, menu, submenu, run) {
     if (!menu.hidden && event.pointerType === 'mouse' && event.relatedTarget === null) defer('all', closeDelay, close);
   });
   document.addEventListener('pointerdown', (event) => {
-    if (!menu.hidden && ![trigger, menu, submenu].some((layer) => layer.contains(event.target))) close();
+    if (!menu.hidden && ![activeTrigger, menu, submenu].some((layer) => layer?.contains(event.target))) close();
   });
   window.addEventListener('resize', () => close());
   document.addEventListener('scroll', (event) => {
@@ -194,7 +202,7 @@ export function createCommandMenu(trigger, menu, submenu, run) {
     if (menu.hidden) {
       if (event.key === 'ArrowDown' && event.target === trigger) {
         event.preventDefault();
-        open(true);
+        openFor(trigger, entries, true);
       }
       return;
     }
@@ -227,10 +235,10 @@ export function createCommandMenu(trigger, menu, submenu, run) {
   });
 
   function setEntries(value) {
-    close();
+    if (activeTrigger === trigger) close();
     entries = value;
     trigger.hidden = !entries.length;
   }
 
-  return { close, setEntries };
+  return { close, setEntries, openFor, toggleFor };
 }

@@ -18,16 +18,17 @@ OFFICE_ENTRIES = {
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xl/workbook.xml",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": "ppt/presentation.xml",
 }
-TEXT_TYPES = {"text/plain", "text/markdown", "text/csv", "application/json"}
+TEXT_TYPES = {"text/plain", "text/markdown", "text/csv", "text/tab-separated-values", "application/json"}
 FORMATS = TEXT_TYPES | OFFICE_ENTRIES.keys() | {
-    "application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp", "audio/mpeg",
+    "application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "audio/mpeg",
     "audio/wav", "audio/amr", "video/mp4", "audio/mp4", "video/webm", "audio/webm", "application/zip",
 }
 FILE_CONTENT_TYPES = {
     ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-    ".gif": "image/gif", ".webp": "image/webp", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".amr": "audio/amr",
+    ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".amr": "audio/amr",
     ".m4a": "audio/mp4", ".mp4": "video/mp4", ".webm": "video/webm", ".zip": "application/zip",
-    ".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv", ".json": "application/json",
+    ".txt": "text/plain", ".log": "text/plain", ".md": "text/markdown", ".csv": "text/csv",
+    ".tsv": "text/tab-separated-values", ".json": "application/json",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -92,6 +93,8 @@ def matches_format(file: BinaryIO, content_type: str, size: int) -> bool:
         "image/jpeg": head.startswith(b"\xff\xd8\xff"),
         "image/gif": head.startswith((b"GIF87a", b"GIF89a")),
         "image/webp": head[:4] == b"RIFF" and head[8:12] == b"WEBP",
+        "image/bmp": (head.startswith(b"BM") and int.from_bytes(head[2:6], "little") == size
+                      and 26 <= int.from_bytes(head[10:14], "little") < size),
         "audio/wav": head[:4] == b"RIFF" and head[8:12] == b"WAVE",
         "audio/amr": head.startswith((b"#!AMR\n", b"#!AMR-WB\n")),
         "audio/mpeg": head.startswith(b"ID3") or (len(head) > 1 and head[0] == 255 and head[1] & 224 == 224),

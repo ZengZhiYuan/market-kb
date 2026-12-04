@@ -274,6 +274,27 @@
 .kb-app .directory tbody tr + tr td { border-top: 0; }
 .kb-app .directory :is(th, td) { padding-block: 8px; }
 .kb-app .directory :is(th, td):last-child { padding-inline: 0; }
+.kb-app .all-catalog th:nth-child(2) { width: clamp(120px, 25%, 220px); }
+.kb-app .all-catalog th:nth-child(3) { width: 104px; }
+.kb-app .all-catalog th:nth-child(4) { width: 112px; }
+.catalog-location { display: grid; justify-items: start; gap: 3px; }
+.catalog-space { max-width: 100%; padding: 5px 9px; color: #2c4762; background: #eaf0f6; white-space: normal; overflow-wrap: anywhere; }
+.catalog-space[data-kind="GROUP"] { color: #205978; background: #e4f2f8; }
+.catalog-space[data-kind="PERSONAL"] { color: #534579; background: #f0ecf8; }
+.catalog-folder-path { max-width: 100%; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.catalog-mobile-location { display: none; }
+.catalog-status { margin: 12px 0; padding: 8px 12px; overflow-wrap: anywhere; }
+
+@media (max-width: 1150px) {
+  .columns.has-detail:has(.all-catalog) { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .columns.has-detail:has(.all-catalog) #details { padding: 24px 0 0; border: 0; border-top: 1px solid var(--line); }
+}
+
+@media (max-width: 700px) {
+  .kb-app .all-catalog :is(th, td):nth-child(n+2):nth-child(-n+4) { display: none; }
+  .catalog-mobile-location { display: grid; flex: 1 1 100%; gap: 3px; min-width: 0; padding: 0 0 6px 32px; }
+  .catalog-mobile-meta { font-size: 12px; color: var(--muted); }
+}
 .kb-app .badge[data-state] { background: var(--wash); color: var(--muted); }
 .kb-app .badge:is([data-state="ACTIVE"], [data-state="COMPLETED"]) { background: var(--selected); color: var(--accent-hover); }
 .kb-app .badge:is([data-state="FAILED"], [data-state="NEEDS_ATTENTION"]) { background: #f9eceb; color: #87332e; }
@@ -320,7 +341,7 @@
 .kb-app #editor-fields > .field:first-child { margin-top: 0; }
 .kb-app #editor-fields > .field:last-child { margin-bottom: 0; }
 
-.identity-surface { width: min(100% - 32px, 480px); margin: 64px auto; padding: 24px; border-radius: 16px; background: var(--wash); }
+.identity-surface { width: min(100% - 32px, 480px); margin: clamp(24px, 8vh, 64px) auto; padding: 24px; border-radius: 16px; background: var(--wash); overflow-wrap: anywhere; }
 .identity-surface h1 { font-size: 24px; line-height: 32px; }
 .identity-surface p { margin-top: 12px; }
 .identity-surface .actions { margin-top: 24px; }
@@ -354,5 +375,4 @@
   .kb-app .sidebar-nav .icon { width: 18px; height: 20px; }
   .kb-app .content { padding-top: 24px; }
   .kb-app .directory th:nth-child(2) { width: 64px; }
-  .kb-app .directory th:last-child { width: 36px; }
 }

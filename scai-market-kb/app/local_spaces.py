@@ -102,13 +102,13 @@ def register_local_spaces(app: FastAPI, database_url: str) -> None:
             created = connection.execute(
                 """
                 INSERT INTO kb_space(id,code,name,kind,personal_owner_id)
-                VALUES (%s,%s,'个人资料','PERSONAL',%s) ON CONFLICT (personal_owner_id) DO NOTHING RETURNING id
+                VALUES (%s,%s,'个人空间','PERSONAL',%s) ON CONFLICT (personal_owner_id) DO NOTHING RETURNING id
                 """, (identity, f"personal-{identity.hex}", actor.user_id),
             ).fetchone()
             owned = personal_space(connection, actor.user_id)
             if owned is None:
                 raise AuthError(404, "RESOURCE_NOT_FOUND", "PERSONAL_SPACE_INACTIVE", trace,
-                                public_message="个人资料空间当前不可用。")
+                                public_message="个人空间当前不可用。")
             if created:
                 append_audit(connection, actor_kind="USER", actor_user_id=actor.user_id, space_id=identity,
                              resource_id=identity, action="PERSONAL_SPACE_CREATE", result="SUCCESS", trace_id=trace)

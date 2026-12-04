@@ -124,14 +124,14 @@ def list_accessible_spaces(
 def personal_space(connection: Connection, user: UUID) -> dict[str, str] | None:
     row = connection.execute(
         """
-        SELECT s.id,s.code,s.name FROM kb_space s JOIN kb_user u ON u.id=s.personal_owner_id
+        SELECT s.id,s.code FROM kb_space s JOIN kb_user u ON u.id=s.personal_owner_id
         WHERE s.personal_owner_id=%s AND s.kind='PERSONAL' AND s.active AND u.status='ACTIVE'
         """, (user,),
     ).fetchone()
     if row is None:
         return None
-    identity, code, name = row
-    return {"id": str(identity), "code": code, "name": name, "kind": "PERSONAL", "role": "EDITOR"}
+    identity, code = row
+    return {"id": str(identity), "code": code, "name": "个人空间", "kind": "PERSONAL", "role": "EDITOR"}
 
 
 def local_role_assignments(connection: Connection, user: UUID) -> list[dict]:

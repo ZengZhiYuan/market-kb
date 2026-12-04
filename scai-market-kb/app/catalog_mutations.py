@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.audit import append_audit
 from app.catalog import (
     CatalogRoute, folder_title, inherited_folder_path, invalid_request, lock_folder_destination,
-    require_folder_creation, result,
+    require_available_document_name, require_folder_creation, result,
 )
 from app.dingtalk import DingTalkClient
 from app.idempotency import complete_request, request_key_digest, reserve_request
@@ -64,19 +64,7 @@ def validate_move(access: ItemAccess, item: Item, parent_id: UUID | None) -> Non
 def update_item(access: ItemAccess, item: Item, title: str, name_key: str, parent_id: UUID | None) -> int:
     connection = access.connection
     if item.kind == "DOCUMENT" and item.mode == "INHERIT":
-        # Names of protected and source-managed documents are not disclosed through conflict checks.
-        duplicate, = connection.execute(
-            """
-            SELECT EXISTS (
-                SELECT FROM kb_item WHERE space_id=%s AND parent_id IS NOT DISTINCT FROM %s
-                AND id<>%s AND kind='DOCUMENT' AND state='ACTIVE' AND access_mode='INHERIT'
-                AND source_object_id IS NULL AND message_source_object_id IS NULL AND meeting_id IS NULL AND name_key=%s
-            )
-            """, (item.space_id, parent_id, item.id, name_key),
-        ).fetchone()
-        if duplicate:
-            raise AuthError(409, "FILE_NAME_CONFLICT", "CATALOG_SIBLING_FILE_EXISTS", access.trace_id,
-                            public_message="目标目录已有同名文件。")
+        require_available_document_name(access, item.space_id, parent_id, name_key, exclude=item.id)
     try:
         with connection.transaction():
             revision, = connection.execute(

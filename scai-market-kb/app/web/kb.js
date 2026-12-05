@@ -322,20 +322,23 @@ function directoryRow(item) {
   openButton.title = item.title;
   openButton.append(title);
   entry.append(openButton);
-  if (overview) {
-    const summary = node('div');
-    summary.className = 'catalog-mobile-location';
-    const metadata = node('span', `${sourceName(item)} · ${shortDate.format(new Date(item.updatedAt))}`);
-    metadata.className = 'catalog-mobile-meta';
-    summary.append(catalogLocation(item), metadata);
-    entry.append(summary);
-  }
-  cell(row, entry);
-  if (overview) cell(row, catalogLocation(item));
-  cell(row, sourceName(item));
+  const source = sourceName(item);
   const changedAt = node('time', shortDate.format(new Date(item.updatedAt)));
   changedAt.dateTime = item.updatedAt;
   changedAt.title = readableDate(item.updatedAt);
+
+  const summary = node('div');
+  summary.className = 'catalog-mobile-location';
+  if (overview) summary.append(catalogLocation(item));
+  const metadata = node('div');
+  metadata.className = 'catalog-mobile-meta';
+  metadata.append(node('span', source), changedAt.cloneNode(true));
+  summary.append(metadata);
+  entry.append(summary);
+
+  cell(row, entry);
+  if (overview) cell(row, catalogLocation(item));
+  cell(row, source);
   cell(row, changedAt);
   const actions = node('div');
   actions.className = 'file-row-actions';

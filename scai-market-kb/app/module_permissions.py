@@ -223,11 +223,11 @@ def register_module_permissions(app: FastAPI, url: str) -> None:
                 raise invalid(trace, "MODULE_TEMPLATE_NAME_INVALID", "请填写有效的模板名称。")
             previous = None
             if template_id:
-                row = connection.execute("SELECT revision,built_in FROM kb_permission_template WHERE id=%s FOR UPDATE", (template_id,)).fetchone()
+                row = connection.execute("SELECT revision,built_in,name FROM kb_permission_template WHERE id=%s FOR UPDATE", (template_id,)).fetchone()
                 if row is None or row[0] != revision:
                     raise invalid(trace, "MODULE_TEMPLATE_REVISION_CHANGED", "模板已更新，请刷新后重试。", 409)
-                if row[1]:
-                    raise invalid(trace, "MODULE_TEMPLATE_BUILT_IN", "内置模板可套用，也可另存为自定义模板。")
+                if row[1] and name != row[2]:
+                    raise invalid(trace, "MODULE_TEMPLATE_BUILT_IN", "内置角色的名称不可修改。")
                 previous = templates(connection, template_id)[0]
                 try:
                     connection.execute(

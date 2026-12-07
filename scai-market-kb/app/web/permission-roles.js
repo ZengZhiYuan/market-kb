@@ -73,8 +73,7 @@ export function setupRoles({ api, perform, notice, onChange }) {
       return;
     }
     form.elements.namedItem('name').value = current?.name ?? '';
-    $('role-save').hidden = Boolean(current?.builtIn);
-    $('role-copy').hidden = !current;
+    form.elements.namedItem('name').readOnly = Boolean(current?.builtIn);
     permissionTree($('role-tree'), catalog, current?.modules ?? []);
   }
 
@@ -121,16 +120,13 @@ export function setupRoles({ api, perform, notice, onChange }) {
   $('role-search').addEventListener('input', drawList);
   $('role-back').addEventListener('click', () => { showList(); $('role-search').focus(); });
   $('role-new').addEventListener('click', () => void perform($('role-new'), () => openRole(null)));
-  async function save(copy) {
+  async function save() {
     const role = current;
-    const edit = role && !copy;
-    if (edit && role.builtIn) throw new Error('内置角色可另存为新角色。');
     if (!form.reportValidity()) return;
     const name = form.elements.namedItem('name').value.trim();
-    if (copy && name === role.name) throw new Error('请为新角色填写不同的名称。');
     const body = { name, modules: new FormData(form).getAll('module') };
-    const saved = await api(edit ? rolesPath + '/' + role.id : rolesPath, {
-      body, method: edit ? 'PUT' : 'POST', revision: edit ? role.revision : undefined,
+    const saved = await api(role ? rolesPath + '/' + role.id : rolesPath, {
+      body, method: role ? 'PUT' : 'POST', revision: role?.revision,
     });
     roles = [...roles.filter((r) => r.id !== saved.id), saved];
     onChange();
@@ -142,9 +138,8 @@ export function setupRoles({ api, perform, notice, onChange }) {
   }
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    void perform($('role-save'), () => save(false));
+    void perform($('role-save'), save);
   });
-  $('role-copy').addEventListener('click', (event) => void perform(event.currentTarget, () => save(true)));
   $('member-filter').addEventListener('submit', (event) => {
     event.preventDefault();
     void perform(event.submitter, () => loadMembers());

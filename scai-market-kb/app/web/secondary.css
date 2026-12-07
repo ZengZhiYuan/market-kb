@@ -414,4 +414,6 @@
   .kb-app .content { padding-top: 24px; }
   .kb-app .heading h1 { font-size: 24px; line-height: 32px; }
   .kb-app .heading .btn { min-height: 44px; }
+  .kb-app .folder-navigation > nav { flex-basis: 100%; }
+  .kb-app .folder-navigation .btn { min-height: 44px; }
 }

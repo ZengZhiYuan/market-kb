@@ -103,7 +103,7 @@ function loggedOut() {
   model.batchBusy = false;
   resetSelection();
   closeDetails();
-  for (const id of ['list', 'list-head', 'spaces', 'breadcrumb']) $(id).replaceChildren();
+  for (const id of ['list', 'list-head', 'spaces', 'folder-path']) $(id).replaceChildren();
   for (const id of ['username', 'transfer-title', 'transfer-status']) $(id).textContent = '';
   if ($('editor').open) $('editor').close();
   $('transfer').hidden = true;
@@ -202,14 +202,21 @@ function renderNavigation() {
   const scoped = model.space && ['manage', 'audit', 'trash', 'jobs', 'search'].includes(view);
   $('view-space').textContent = scoped ? model.space.name : '';
   $('view-space').hidden = !scoped;
-  $('breadcrumb').replaceChildren();
-  $('breadcrumb').hidden = !directory || !folder;
-  if (model.space && directory && folder) {
-    $('breadcrumb').append(button(model.space.name, () => navigateFolder([]), 'quiet'));
-    model.folders.slice(0, -1).forEach((entry, index) => {
-      $('breadcrumb').append(icon('right'), button(entry.title, () => navigateFolder(model.folders.slice(0, index + 1)), 'quiet'));
-    });
-  }
+  const inFolder = directory && model.space && folder;
+  $('folder-navigation').hidden = !inFolder;
+  const path = inFolder ? [model.space.name, ...model.folders.map((entry) => entry.title)] : [];
+  $('folder-path').replaceChildren(...path.map((name, depth) => {
+    const crumb = node('li');
+    if (depth) crumb.append(icon('right'));
+    if (depth === path.length - 1) {
+      const current = node('span', name);
+      current.setAttribute('aria-current', 'page');
+      crumb.append(current);
+    } else {
+      crumb.append(button(name, () => navigateFolder(model.folders.slice(0, depth)), 'quiet'));
+    }
+    return crumb;
+  }));
   const write = model.space && directory && ['EDITOR', 'SPACE_ADMIN'].includes(model.space.role)
     && (!folder || folder.actions.includes('CREATE_FOLDER'));
   $('create-folder').hidden = !write || !allows('organize');
@@ -1442,6 +1449,7 @@ $('clear-search').addEventListener('click', () => run(async () => {
   notice('');
   await loadCollection();
 }));
+$('folder-up').addEventListener('click', () => run(() => navigateFolder(model.folders.slice(0, -1))));
 $('query').addEventListener('search', () => {
   if (!$('query').value && viewState().view === 'search') $('clear-search').click();
 });

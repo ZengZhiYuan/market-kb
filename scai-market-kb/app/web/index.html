@@ -58,7 +58,10 @@
     </aside>
 
     <main class="content">
-      <nav id="breadcrumb" class="breadcrumb" aria-label="目录路径" hidden></nav>
+      <div class="folder-navigation" id="folder-navigation" hidden>
+        <button type="button" id="folder-up" class="btn btn-outline-secondary"><span data-icon="left"></span>返回上一级</button>
+        <nav id="breadcrumb" aria-label="目录路径"><ol class="folder-path" id="folder-path"></ol></nav>
+      </div>
       <div class="heading">
         <div class="workspace-title"><h1 id="heading" tabindex="-1">知识空间</h1><p id="view-space" class="muted" hidden></p></div>
         <div class="actions" id="directory-actions">

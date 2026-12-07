@@ -89,8 +89,15 @@ button:not(:disabled):hover, .action:hover { background: var(--selected); }
 .sidebar-nav :is(button, a) { justify-content: start; gap: 8px; min-height: 44px; padding: 8px 12px; text-align: start; background: transparent; color: var(--ink); overflow-wrap: anywhere; }
 .sidebar-nav [aria-current="true"], .sidebar-nav button[aria-pressed="true"] { background: var(--selected); color: var(--accent-hover); font-weight: 650; }
 .content { min-width: 0; padding: 40px 56px 64px; }
-.breadcrumb { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 32px; margin-bottom: 12px; color: var(--muted); }
-.breadcrumb button { min-height: 32px; padding: 4px 8px; }
+.folder-navigation { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
+.folder-navigation > nav { flex: 1 1 224px; min-width: 0; }
+.folder-path { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.folder-path > li { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.folder-path .icon { width: 16px; color: var(--muted); }
+.folder-path :is(button, [aria-current]) { min-width: 0; overflow-wrap: anywhere; text-align: start; }
+.kb-app .folder-path .btn { padding: 4px 8px; border-color: transparent; background: transparent; color: var(--accent); }
+.folder-path .btn:hover { text-decoration: underline; }
+.folder-path [aria-current] { color: var(--ink); font-weight: 600; }
 .heading, .detail-heading { display: flex; justify-content: space-between; align-items: start; gap: 16px; }
 .heading { align-items: center; min-height: 44px; margin-bottom: 24px; flex-wrap: wrap; }
 .heading h1, .detail-heading h2 { overflow-wrap: anywhere; }

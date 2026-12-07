@@ -59,7 +59,7 @@ class ArchiveRequest(BaseModel):
 
 
 def writable_spaces(connection, actor):
-    return [s for s in list_accessible_spaces(connection, None, actor) if s["role"] in ("EDITOR", "SPACE_ADMIN")]
+    return [s for s in list_accessible_spaces(connection, None, actor) if s["role"] == "SPACE_ADMIN"]
 
 
 def destination(connection, actor, owner, requested, trace, *, create=False):
@@ -78,7 +78,7 @@ def destination(connection, actor, owner, requested, trace, *, create=False):
         row = connection.execute(
             """SELECT s.id FROM kb_space s JOIN kb_space_role r ON r.space_id=s.id
                WHERE s.id=%s AND s.active AND s.kind<>'PERSONAL' AND r.user_id=%s AND r.revoked_at IS NULL
-               AND r.role IN ('EDITOR','SPACE_ADMIN') FOR SHARE OF s,r""", (requested, actor)).fetchone()
+               AND r.role='SPACE_ADMIN' FOR SHARE OF s,r""", (requested, actor)).fetchone()
     if not row:
         raise AuthError(403, "ACTION_FORBIDDEN", "DWS_TARGET_SPACE_FORBIDDEN", trace,
                         public_message="目标空间不可用或当前操作人没有写权限。")

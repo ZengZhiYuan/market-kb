@@ -11,9 +11,9 @@ from app.audit import append_audit
 from app.catalog import CatalogRoute, page, result
 from app.dingtalk import DingTalkClient
 from app.idempotency import complete_request, reserve_request
-from app.item_access import ItemAccess
+from app.item_access import Item, ItemAccess
 from app.item_web_access import lock_item_web_actor, read_item_web_actor
-from app.module_access import effective_modules, require_any_module
+from app.module_access import effective_modules, require_any_module, require_module
 from app.outbox import enqueue
 from app.policy_routes import expected_revision, key_digest, replay_response
 from app.publications import manual_draft
@@ -36,10 +36,14 @@ def retention_days() -> int | None:
     return int(raw)
 
 
-def locked_item(access: ItemAccess, item_id: UUID) -> None:
+def item_for_lifecycle(access: ItemAccess, item_id: UUID) -> Item:
+    item = access.item(item_id)
+    if access.space_entry(item.space_id)["kind"] == "PERSONAL":
+        return item  # space_entry verifies the active owner and personal module.
     item = access.item_for_management(item_id)
-    access.connection.execute("SELECT id FROM kb_space WHERE id=%s FOR NO KEY UPDATE", (item.space_id,)).fetchone()
-    access.connection.execute("SELECT id FROM kb_item WHERE id=%s FOR NO KEY UPDATE", (item.id,)).fetchone()
+    if access.local_source_identity:
+        require_module(access.connection, access.user_id, "lifecycle", access.trace_id)
+    return item
 
 
 def trash_item(access: ItemAccess, item, days: int | None):
@@ -49,7 +53,8 @@ def trash_item(access: ItemAccess, item, days: int | None):
     if item.kind == "FOLDER" and connection.execute(
         "SELECT EXISTS (SELECT FROM kb_item WHERE parent_id=%s AND state IN ('ACTIVE','PENDING'))", (item.id,),
     ).fetchone()[0]:
-        raise AuthError(409, "FOLDER_NOT_EMPTY", "TRASH_NONEMPTY_FOLDER", access.trace_id)
+        raise AuthError(409, "FOLDER_NOT_EMPTY", "TRASH_NONEMPTY_FOLDER", access.trace_id,
+                        public_message="请先移走或删除文件夹中的资料，再删除文件夹。")
     return connection.execute(
         """
         UPDATE kb_item SET trashed_from_state=state,state='TRASHED',revision=revision+1,
@@ -102,11 +107,13 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
         action = "ITEM_RESTORE" if restore else "ITEM_TRASH"
         fingerprint = digest_token(json.dumps([str(item_id), revision, body.reason]))
         with auth_connection(database_url, trace, failure_reason="ITEM_LIFECYCLE_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_item_web_actor(connection, oauth, request, trace, module="lifecycle")
-            locked_item(ItemAccess(connection, corp_id, actor.user_id, trace), item_id)
+            actor = lock_item_web_actor(connection, oauth, request, trace, module=None)
+            initial = item_for_lifecycle(ItemAccess(connection, corp_id, actor.user_id, trace), item_id)
+            connection.execute("SELECT id FROM kb_space WHERE id=%s FOR NO KEY UPDATE", (initial.space_id,)).fetchone()
+            connection.execute("SELECT id FROM kb_item WHERE id=%s FOR NO KEY UPDATE", (initial.id,)).fetchone()
             read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
             access = ItemAccess(connection, corp_id, actor.user_id, trace)
-            item = access.item_for_management(item_id)
+            item = item_for_lifecycle(access, item_id)
             slot = (actor.user_id, action, key)
             replay = reserve_request(connection, slot, fingerprint, trace, "ITEM_LIFECYCLE")
             if replay:
@@ -146,15 +153,17 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
         with auth_connection(database_url, trace, failure_reason="ITEM_ADMIN_DATABASE_ERROR") as connection, connection.transaction():
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
+            access = ItemAccess(connection, corp_id, actor.user_id, trace)
+            space = access.space_entry(space_id)
+            personal_trash = space["kind"] == "PERSONAL" and state == "TRASHED"
+            if not personal_trash and space["role"] != "SPACE_ADMIN":
+                raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_SPACE_ADMIN_REQUIRED", trace)
             modules = set()
-            if oauth is None:
+            if oauth is None and not personal_trash:
                 require_any_module(connection, actor.user_id, ("lifecycle",) if state == "TRASHED" else ("lifecycle", "publishing"), trace)
                 modules = set(effective_modules(connection, actor.user_id))
-            lifecycle_enabled = oauth is not None or "lifecycle" in modules
+            lifecycle_enabled = personal_trash or oauth is not None or "lifecycle" in modules
             publishing_enabled = oauth is not None or "publishing" in modules
-            access = ItemAccess(connection, corp_id, actor.user_id, trace)
-            if access.space_role(space_id) != "SPACE_ADMIN":
-                raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_SPACE_ADMIN_REQUIRED", trace)
             rows = connection.execute(
                 """SELECT id FROM kb_item WHERE space_id=%s AND (%s OR state IN ('ACTIVE','PENDING'))
                    AND (%s::text IS NULL OR state=%s)
@@ -164,7 +173,11 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
             ).fetchall()
             items = []
             for (key,) in rows[:limit]:
-                metadata = access.management_metadata(key)
+                metadata = access.management_metadata(key, personal_trash=personal_trash)
+                if personal_trash:
+                    metadata["title"], = connection.execute("SELECT title FROM kb_item WHERE id=%s", (key,)).fetchone()
+                    items.append(metadata)
+                    continue
                 try:
                     access.read(key)
                 except AuthError as error:

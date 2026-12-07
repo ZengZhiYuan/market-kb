@@ -174,6 +174,10 @@ class ItemAccess:
     def space_role(self, space_id: UUID) -> str:
         return self.space_entry(space_id)["role"]
 
+    def can_write_space(self, space_id: UUID) -> bool:
+        space = self.space_entry(space_id)
+        return space["kind"] == "PERSONAL" or space["role"] == "SPACE_ADMIN"
+
     def item_for_management(self, item_id: UUID) -> Item:
         item = self.item(item_id)
         if self.space_role(item.space_id) != "SPACE_ADMIN":
@@ -181,8 +185,10 @@ class ItemAccess:
             raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_SPACE_ADMIN_REQUIRED", self.trace_id)
         return item
 
-    def management_metadata(self, item_id: UUID) -> dict[str, object]:
-        item = self.item_for_management(item_id)
+    def management_metadata(self, item_id: UUID, *, personal_trash: bool = False) -> dict[str, object]:
+        item = self.item(item_id)
+        if not (personal_trash and item.state == "TRASHED" and self.space_entry(item.space_id)["kind"] == "PERSONAL"):
+            item = self.item_for_management(item_id)
         return {
             "id": str(item.id), "spaceId": str(item.space_id), "kind": item.kind, "state": item.state,
             "revision": item.revision, "createdAt": item.created_at.isoformat(), "updatedAt": item.updated_at.isoformat(),
@@ -468,7 +474,7 @@ class ItemAccess:
         decision = self.read(item_id)
         item = self.item(item_id)
         if (
-            self.space_role(item.space_id) not in {"EDITOR", "SPACE_ADMIN"}
+            not self.can_write_space(item.space_id)
             or item.kind not in {"FOLDER", "DOCUMENT"}
             or item.mode == "SOURCE" or item.has_source or self.has_derived_versions(item.id)
             or any(not level.allow_manual_write for level in self._path(item))

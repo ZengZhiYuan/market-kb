@@ -23,11 +23,12 @@ def read_item_web_actor(
 
 
 def lock_item_web_actor(
-    connection: Connection, oauth: DingTalkClient | None, request: Request, trace: str, *, module: str,
+    connection: Connection, oauth: DingTalkClient | None, request: Request, trace: str, *, module: str | None,
 ) -> LocalSession | WebSession:
     if oauth is None:
         actor = lock_local_web_actor(connection, request, trace)
-        require_module(connection, actor.user_id, module, trace)
+        if module is not None:
+            require_module(connection, actor.user_id, module, trace)
         return actor
     return lock_web_actor(connection, oauth.config, request, trace)
 

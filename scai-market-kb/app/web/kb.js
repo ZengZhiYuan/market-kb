@@ -21,8 +21,8 @@ const mimeTypes = {
 };
 const kindNames = { FOLDER: '文件夹', DOCUMENT: '文档', CHAT_MESSAGE: '聊天', CHAT_ATTACHMENT: '聊天附件',
   MEETING_RECORDING: '会议录像', MEETING_TRANSCRIPT: '会议转写', MEETING_MINUTES: '会议纪要', MEETING_ATTACHMENT: '会议附件' };
-const stateNames = { ACTIVE: '已上架', PENDING: '待审核', TRASHED: '已下架', PURGING: '清理中', PURGED: '已清理' };
-const viewTitles = { all: '全部资料', directory: '资料目录', starred: '我的收藏', trash: '已下架', manage: '资料管理', audit: '审计记录', search: '搜索结果', jobs: '采集任务' };
+const stateNames = { ACTIVE: '已上架', PENDING: '待审核', TRASHED: '已删除', PURGING: '清理中', PURGED: '已清理' };
+const viewTitles = { all: '全部资料', directory: '资料目录', starred: '我的收藏', trash: '已删除', manage: '资料管理', audit: '审计记录', search: '搜索结果', jobs: '采集任务' };
 const sourceNames = { DINGTALK: '钉钉', DINGTALK_MEETING: '钉钉会议', WECOM: '企业微信', TENCENT_MEETING: '腾讯会议',
   FEISHU: '飞书', FEISHU_MEETING: '飞书会议' };
 const declaredSourceNames = { ...sourceNames, OTHER: '其他平台' };
@@ -147,6 +147,7 @@ const shortDate = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short' });
 const isAdmin = () => model.space?.role === 'SPACE_ADMIN';
 const isPersonal = () => model.space?.kind === 'PERSONAL';
 const allows = (module) => !localWorkspace || model.modules.has(module);
+const canManageLifecycle = () => isPersonal() ? allows('personal') : isAdmin() && allows('lifecycle');
 const findSpace = (id) => model.personalSpace?.id === id ? model.personalSpace : model.spaces.find((space) => space.id === id);
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 const favoritesKey = () => `kb-favorites:${model.session.userId}`;
@@ -221,14 +222,14 @@ function renderNavigation() {
     }
     return crumb;
   }));
-  const write = model.space && directory && ['EDITOR', 'SPACE_ADMIN'].includes(model.space.role)
+  const write = directory && (isPersonal() || isAdmin())
     && (!folder || folder.actions.includes('CREATE_FOLDER'));
   $('create-folder').hidden = !write || !allows('organize');
   $('upload').hidden = !write || !allows('upload');
   $('upload').disabled = model.uploadBusy;
   $('source-settings').hidden = !localWorkspace || view !== 'jobs' || !(model.systemAdmin || isAdmin())
     || !(allows('source_config') || allows('source_tasks') || allows('source_acl'));
-  $('tabs').querySelector('[data-view="trash"]').hidden = !isAdmin() || !allows('lifecycle');
+  $('tabs').querySelector('[data-view="trash"]').hidden = !canManageLifecycle();
   $('tabs').querySelector('[data-view="starred"]').hidden = !allows('favorites') || !allows('browse');
   const management = isAdmin();
   $('admin-tabs').querySelector('[data-view="manage"]').hidden = !management || !(allows('lifecycle') || allows('publishing'));
@@ -370,9 +371,7 @@ function directoryRow(item) {
     actions.append(favorite);
   }
   const commands = ['all', 'directory'].includes(view) ? [...organizeEntries(item), ...personalPublicationEntries(item)] : [];
-  if (['all', 'directory'].includes(view) && (item.space ?? findSpace(item.spaceId))?.role === 'SPACE_ADMIN' && allows('lifecycle')) {
-    commands.push({ label: '下架', icon: 'archive', action: () => editItemLifecycle(item) });
-  }
+  if (item.actions.includes('TRASH')) commands.push(deleteCommand(item));
   if (commands.length) {
     const more = node('button');
     more.type = 'button';
@@ -444,18 +443,24 @@ function adminRow(item) {
   const controls = node('div');
   controls.className = 'actions';
   if (item.pendingRelease && allows('publishing')) controls.append(button('发布新版本', () => editPublication(item, item.pendingRelease, true)));
-  if (allows('lifecycle') && ['ACTIVE', 'PENDING', 'TRASHED'].includes(item.state)) {
-    controls.append(button(item.state === 'TRASHED' ? '恢复' : '下架', () => editItemLifecycle(item)));
+  if (canManageLifecycle() && ['ACTIVE', 'PENDING', 'TRASHED'].includes(item.state)) {
+    controls.append(button(item.state === 'TRASHED' ? '恢复' : '删除', () => editItemLifecycle(item)));
   }
   cell(row, controls);
   return row;
 }
 
+function deleteCommand(item) {
+  return { label: '删除', action: () => editItemLifecycle(item) };
+}
+
 function editItemLifecycle(item) {
   const restore = item.state === 'TRASHED';
-  const label = restore ? '恢复' : '下架';
+  const label = restore ? '恢复' : '删除';
+  const title = item.title || item.id;
+  const description = restore ? `恢复「${title}」？` : `删除「${title}」？删除后可在该空间的「已删除」中查看，保留期内可恢复。`;
   const key = crypto.randomUUID();
-  edit(label, item.title || item.id, [input('操作原因', 'reason', { maxLength: 255 })], async (values) => {
+  edit(label, description, [input('操作原因', 'reason', { maxLength: 255 })], async (values) => {
     const result = await request(`${itemUrl(item.id)}/${restore ? 'restore' : 'trash'}`, {
       method: 'POST', key, revision: item.revision, body: { reason: values.get('reason') },
     });
@@ -547,7 +552,7 @@ async function loadCollection({ next = false, type = 'all', target } = {}) {
     all: { headings: ['名称', '所属空间', '来源', '更新时间', ''], render: directoryRow, empty: '暂无可查用的资料。' },
     directory: { path: '/items', headings: fileHeadings, render: directoryRow, empty: '此目录暂无可查用的资料。' },
     starred: { headings: fileHeadings, render: directoryRow, empty: '暂无可访问的收藏。' },
-    trash: { path: '/items', headings: ['资料', '状态', '更新时间', '操作'], render: adminRow, empty: '暂无已下架资料。' },
+    trash: { path: '/items', headings: ['资料', '状态', '更新时间', '操作'], render: adminRow, empty: '暂无已删除资料。' },
     manage: { path: '/items', headings: ['资料', '状态', '更新时间', '操作'], render: adminRow, empty: '暂无资料。' },
     audit: { path: '/audit', headings: ['时间', '操作', '结果', '资料 ID', '追踪号'], render: auditRow, empty: '暂无审计记录。' },
     search: { headings: ['资料', '空间', '类型'], render: searchRow, empty: '没有匹配且可查用的资料。' },
@@ -777,12 +782,13 @@ function showVersion(item, selected, versions, locator = null) {
   if (allows('upload') && item.actions.includes('APPEND_VERSION') && selected.id === item.defaultVersionId) {
     versionEntries.push({ label: '上传新版本', icon: 'upload', action: () => editUpload(item) });
   }
-  if (allows('publishing') && workspace?.kind !== 'PERSONAL' && selected.actions.includes('PREVIEW') && model.spaces.some((space) => space.role === 'SPACE_ADMIN' && space.id !== item.spaceId)) {
+  if (allows('publishing') && workspace?.role === 'SPACE_ADMIN' && workspace.kind !== 'PERSONAL' && selected.actions.includes('PREVIEW') && model.spaces.some((space) => space.role === 'SPACE_ADMIN' && space.id !== item.spaceId)) {
     fileEntries.push({ label: '跨空间发布', icon: 'file', action: () => editPublication(item, selected) });
   }
   fileEntries.push(...personalPublicationEntries(item, selected.id));
   const menu = [{ label: '版本', icon: 'history', children: versionEntries }];
   fileEntries.push(...organizeEntries(item));
+  if (item.actions.includes('TRASH')) fileEntries.push(deleteCommand(item));
   if (fileEntries.length) menu.push({ label: '文件操作', icon: 'file', children: fileEntries });
   itemMenu.setEntries(menu);
 }
@@ -987,7 +993,7 @@ async function editPersonalPublication(item, versionId) {
   if (!PERSONAL_PUBLICATION_MODULES.every((module) => data.modules.includes(module))) {
     throw new RequestFailure('当前账号未开通发布个人文件所需的功能。');
   }
-  const spaces = data.spaces.filter(({ kind, role }) => ['GROUP', 'PARK'].includes(kind) && ['EDITOR', 'SPACE_ADMIN'].includes(role));
+  const spaces = data.spaces.filter(({ kind, role }) => ['GROUP', 'PARK'].includes(kind) && role === 'SPACE_ADMIN');
   if (!spaces.length) throw new RequestFailure('你没有可发布的集团或景区空间。');
   const select = Object.assign(node('select'), { name: 'space', required: true });
   select.add(new Option('选择目标空间', ''));

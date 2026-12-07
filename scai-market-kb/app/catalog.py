@@ -125,6 +125,7 @@ def item_metadata(access: ItemAccess, decisions: list[ItemRead]) -> list[dict]:
         ([decision.item_id for decision in decisions], [decision.version_id for decision in decisions]),
     ).fetchall()
     metadata = {row[0]: row[1:] for row in rows}
+    lifecycle_enabled = not access.local_source_identity or "lifecycle" in effective_modules(access.connection, access.user_id)
     items = []
     for decision in decisions:
         item = access.item(decision.item_id)
@@ -132,6 +133,8 @@ def item_metadata(access: ItemAccess, decisions: list[ItemRead]) -> list[dict]:
         actions = list(decision.actions)
         if item.kind == "FOLDER":
             actions = ["VIEW"]
+        if access.can_write_space(item.space_id) and (lifecycle_enabled or access.space_entry(item.space_id)["kind"] == "PERSONAL"):
+            actions.append("TRASH")
         if item.kind in {"FOLDER", "DOCUMENT"}:
             try:
                 access.require_manual_write(item.id)
@@ -276,11 +279,11 @@ def add_catalog_locations(access: ItemAccess, items: list[dict], spaces: dict[st
 
 
 def require_folder_creation(access: ItemAccess, space_id: UUID, parent_id: UUID | None) -> None:
-    role = access.space_role(space_id)
     if parent_id is not None:
+        access.space_role(space_id)
         folder_in_space(access, space_id, parent_id)
         access.require_manual_write(parent_id)
-    elif role not in {"EDITOR", "SPACE_ADMIN"}:
+    elif not access.can_write_space(space_id):
         raise AuthError(403, "ACTION_FORBIDDEN", "CATALOG_ROOT_WRITE_FORBIDDEN", access.trace_id)
 
 

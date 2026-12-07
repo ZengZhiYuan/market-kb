@@ -140,9 +140,12 @@ def release_manual_draft(access: ItemAccess, item_id: UUID, version: UUID, body:
 
 def check_publication(access: ItemAccess, item_id: UUID, data: Publication) -> None:
     access.read(item_id, "PREVIEW", data.version)
-    if access.space_entry(access.item(item_id).space_id)["kind"] == "PERSONAL":
+    origin = access.space_entry(access.item(item_id).space_id)
+    if origin["kind"] == "PERSONAL":
         raise AuthError(403, "ACTION_FORBIDDEN", "PERSONAL_SPACE_PUBLICATION_FORBIDDEN", access.trace_id,
                         public_message="发布个人空间中自行上传的文件，请使用「发布到企业知识库」入口。")
+    if origin["role"] != "SPACE_ADMIN":
+        raise AuthError(403, "ACTION_FORBIDDEN", "PUBLICATION_SOURCE_ADMIN_REQUIRED", access.trace_id)
     if access.space_role(data.space) != "SPACE_ADMIN":
         raise AuthError(403, "ACTION_FORBIDDEN", "PUBLICATION_TARGET_ADMIN_REQUIRED", access.trace_id)
     if data.parent is not None:

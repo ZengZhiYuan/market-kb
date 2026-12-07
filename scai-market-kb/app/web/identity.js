@@ -20,7 +20,7 @@ const agentContinue = location.pathname === '/kb/login' && /^[A-Za-z0-9_-]{43}$/
 const states = { ACTIVE: '有效', PENDING: '待激活', DISABLED: '已停用' };
 const providers = { DINGTALK: '钉钉', DINGTALK_MEETING: '钉钉会议', FEISHU: '飞书', FEISHU_MEETING: '飞书会议', WECOM: '企业微信', TENCENT_MEETING: '腾讯会议' };
 const linkStates = { VERIFIED: '已核验', PENDING: '待核验', REVOKED: '已撤销' };
-const roles = { VIEWER: '查看者', EDITOR: '编辑者', SPACE_ADMIN: '空间管理员' };
+const roles = { VIEWER: '查看者', SPACE_ADMIN: '空间管理员' };
 const accountUi = createStore(() => ({ employeeId: null, selectionRequest: 0 }));
 let sources = [];
 let adminSpaces = [];
@@ -369,7 +369,8 @@ function renderSpaceRoles() {
     select.dataset.spaceId = space.id;
     select.add(new Option('无权限', ''));
     for (const [role, label] of Object.entries(roles)) select.add(new Option(label, role));
-    select.value = existing.get(space.id) || '';
+    const role = existing.get(space.id);
+    select.value = role === 'EDITOR' ? 'VIEWER' : role || '';
     field.append(space.name, select);
     fields.append(field);
   }

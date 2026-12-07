@@ -27,7 +27,6 @@ from app.web_auth import (
 )
 
 LOGGER = logging.getLogger(__name__)
-SPACE_ROLES = ("VIEWER", "EDITOR", "SPACE_ADMIN")
 SPACE_ROLE_PATH = "/api/v1/admin/spaces/{space_id}/roles"
 
 
@@ -90,7 +89,8 @@ def list_accessible_spaces(
 ) -> list[dict[str, str]]:
     if corp_id is None:
         return [
-            {"id": str(identity), "code": code, "name": name, "kind": kind, "role": role}
+            {"id": str(identity), "code": code, "name": name, "kind": kind,
+             "role": "SPACE_ADMIN" if role == "SPACE_ADMIN" else "VIEWER"}
             for identity, code, name, kind, role in connection.execute(
                 """
                 SELECT s.id,s.code,s.name,s.kind,r.role FROM kb_space_role r
@@ -116,7 +116,8 @@ def list_accessible_spaces(
         {"corp_id": corp_id, "user_id": user_id, "space_id": space_id},
     )
     return [
-        {"id": str(space_id), "code": code, "name": name, "kind": kind, "role": SPACE_ROLES[rank - 1]}
+        {"id": str(space_id), "code": code, "name": name, "kind": kind,
+         "role": "SPACE_ADMIN" if rank == 3 else "VIEWER"}
         for space_id, code, name, kind, rank in rows
     ]
 

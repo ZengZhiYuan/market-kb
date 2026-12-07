@@ -992,15 +992,45 @@ async function editPersonalPublication(item, versionId) {
   const select = Object.assign(node('select'), { name: 'space', required: true });
   select.add(new Option('选择目标空间', ''));
   for (const space of spaces) select.add(new Option(space.name, space.id));
-  const key = crypto.randomUUID();
-  edit('发布到企业知识库', `将「${item.title}」发布为副本，副本按目标空间权限开放。`, [field('目标空间', select)], async (form) => {
+
+  const keys = new Map();
+  let destination = [];
+  const picker = createFolderPicker((folder) => folder.actions.includes('CREATE_FOLDER'), (space, trail) => {
+    destination = trail;
+    $('confirm').disabled = !space || select.disabled;
+    $('confirm').textContent = trail.length ? '发布到此文件夹' : space ? '直接发布到此空间' : '确认发布';
+  });
+  const location = node('fieldset');
+  location.className = 'publication-location';
+  location.hidden = true;
+  location.append(node('legend', '发布位置'), picker.element);
+  select.addEventListener('change', () => run(() => {
+    const space = spaces.find(({ id }) => id === select.value);
+    location.hidden = !space;
+    return picker.browse(space);
+  }));
+
+  const fields = [field('目标空间', select), location];
+  edit('发布到企业知识库', `将「${item.title}」发布为副本，副本按目标位置的权限开放。`, fields, async (form) => {
     const space = spaces.find(({ id }) => id === form.get('space'));
     if (!space) throw new RequestFailure('请选择可发布的目标空间。');
-    const result = await request(`${itemUrl(item.id)}/personal-publication`, {
-      method: 'POST', key, revision: item.revision, body: { versionId, targetSpaceId: space.id },
-    });
-    notice(`已发布到「${space.name}」。追踪号 ${result.traceId}`);
+    const targetParentId = destination.at(-1)?.id ?? null;
+    const keyScope = JSON.stringify([space.id, targetParentId]);
+    if (!keys.has(keyScope)) keys.set(keyScope, crypto.randomUUID());
+    const path = [space.name, ...destination.map((folder) => folder.title)].join(' / ');
+    select.disabled = true;
+    location.disabled = true;
+    try {
+      const result = await request(`${itemUrl(item.id)}/personal-publication`, {
+        method: 'POST', key: keys.get(keyScope), revision: item.revision, body: { versionId, targetSpaceId: space.id, targetParentId },
+      });
+      notice(`已发布到「${path}」。追踪号 ${result.traceId}`);
+    } finally {
+      select.disabled = false;
+      location.disabled = false;
+    }
   }, '确认发布', true);
+  $('confirm').disabled = true;
 }
 
 async function updateItem(item, body, message) {
@@ -1042,12 +1072,7 @@ async function moveSelected(items, parentId) {
   }
 }
 
-async function editMove(items, submit, batch = false) {
-  const [item] = items;
-  const space = item.space ?? findSpace(item.spaceId);
-  if (!space) throw new RequestFailure('该空间已不可访问。');
-  const blocked = new Set(items.map(({ id }) => id));
-  notice('');
+function createFolderPicker(accepts, onLocationChange) {
   const directory = node('div');
   directory.className = 'move-picker';
   const path = node('div');
@@ -1056,28 +1081,31 @@ async function editMove(items, submit, batch = false) {
   folders.className = 'move-folders';
   const status = node('p');
   status.setAttribute('role', 'status');
-  const more = button('加载更多文件夹', () => browse(trail, cursor), 'quiet');
+  const more = button('加载更多文件夹', () => browse(currentSpace, trail, cursor), 'quiet');
   more.hidden = true;
   directory.append(path, folders, status, more);
   let trail = [];
   let cursor = null;
   let ticket = 0;
+  let currentSpace;
 
-  async function browse(destination, next = null) {
+  async function browse(space, destination = [], next = null) {
     const latest = ++ticket;
+    currentSpace = space;
     trail = destination;
+    onLocationChange(space, trail, false);
+    if (!space) return;
     const parentId = trail.at(-1)?.id ?? null;
     if (!next) {
       folders.replaceChildren();
-      path.replaceChildren(button(space.name, () => browse([]), 'quiet'));
+      path.replaceChildren(button(space.name, () => browse(space), 'quiet'));
       trail.forEach((folder, index) => {
         const segment = node('div');
         segment.className = 'move-segment';
-        segment.append(icon('right'), button(folder.title, () => browse(destination.slice(0, index + 1)), 'quiet'));
+        segment.append(icon('right'), button(folder.title, () => browse(space, destination.slice(0, index + 1)), 'quiet'));
         path.append(segment);
       });
     }
-    $('confirm').disabled = true;
     more.hidden = true;
     status.textContent = '正在加载文件夹…';
     const params = new URLSearchParams({ kinds: 'FOLDER' });
@@ -1093,17 +1121,30 @@ async function editMove(items, submit, batch = false) {
       return;
     }
     if (latest !== ticket || !directory.isConnected || !$('editor').open) return;
-    const choices = result.data.items.filter((folder) => !blocked.has(folder.id) && folder.actions.includes('MOVE'));
-    folders.append(...choices.map((folder) => button(folder.title, () => browse([...destination, folder]), 'link-button', 'folder')));
+    const choices = result.data.items.filter(accepts);
+    folders.append(...choices.map((folder) => button(folder.title, () => browse(space, [...destination, folder]), 'link-button', 'folder')));
     cursor = result.data.nextCursor;
     more.hidden = !cursor;
     status.textContent = folders.childElementCount || cursor ? '' : '暂无可进入的子文件夹。';
-    $('confirm').disabled = parentId === item.parentId;
+    onLocationChange(space, trail, true);
   }
+  return { element: directory, browse };
+}
 
-  edit(batch ? '批量移动' : '移动', batch ? '已选 ' + items.length + ' 项' : item.title, [directory],
-    () => submit(trail.at(-1)?.id ?? null), '移动到这里');
-  await browse([]);
+async function editMove(items, submit, batch = false) {
+  const [item] = items;
+  const space = item.space ?? findSpace(item.spaceId);
+  if (!space) throw new RequestFailure('该空间已不可访问。');
+  const blocked = new Set(items.map(({ id }) => id));
+  notice('');
+  let parentId = null;
+  const picker = createFolderPicker((folder) => !blocked.has(folder.id) && folder.actions.includes('MOVE'), (_, trail, loaded) => {
+    parentId = trail.at(-1)?.id ?? null;
+    $('confirm').disabled = !loaded || parentId === item.parentId;
+  });
+  edit(batch ? '批量移动' : '移动', batch ? '已选 ' + items.length + ' 项' : item.title, [picker.element],
+    () => submit(parentId), '移动到这里');
+  await picker.browse(space);
 }
 
 function editFolder() {

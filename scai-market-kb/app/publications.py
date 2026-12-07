@@ -38,6 +38,7 @@ class PersonalPublication(BaseModel):
 
     version: UUID = Field(alias="versionId")
     space: UUID = Field(alias="targetSpaceId")
+    parent: UUID | None = Field(default=None, alias="targetParentId")
 
 
 def personal_publication_source(access: ItemAccess, item_id: UUID, version_id: UUID) -> Item:
@@ -53,20 +54,20 @@ def personal_publication_source(access: ItemAccess, item_id: UUID, version_id: U
     return item
 
 
-def require_personal_destination(access: ItemAccess, space: UUID) -> None:
-    if access.space_entry(space)["kind"] not in {"GROUP", "PARK"}:
+def require_personal_destination(access: ItemAccess, body: PersonalPublication) -> None:
+    if access.space_entry(body.space)["kind"] not in {"GROUP", "PARK"}:
         raise AuthError(403, "ACTION_FORBIDDEN", "PERSONAL_PUBLICATION_TARGET_INVALID", access.trace_id)
-    require_folder_creation(access, space, None)
+    require_folder_creation(access, body.space, body.parent)
 
 
 def store_personal_publication(access: ItemAccess, origin: Item, body: PersonalPublication) -> dict:
     connection = access.connection
     title, name_key = connection.execute("SELECT title,name_key FROM kb_item WHERE id=%s", (origin.id,)).fetchone()
-    require_available_document_name(access, body.space, None, name_key)
+    require_available_document_name(access, body.space, body.parent, name_key)
     item_id, = connection.execute(
-        """INSERT INTO kb_item (space_id,kind,title,name_key,allow_manual_write,created_by)
-           VALUES (%s,'DOCUMENT',%s,%s,true,%s) RETURNING id""",
-        (body.space, title, name_key, access.user_id),
+        """INSERT INTO kb_item (space_id,parent_id,kind,title,name_key,allow_manual_write,created_by)
+           VALUES (%s,%s,'DOCUMENT',%s,%s,true,%s) RETURNING id""",
+        (body.space, body.parent, title, name_key, access.user_id),
     ).fetchone()
     target = connection.execute(
         """INSERT INTO kb_version (item_id,version_no,blob_id,declared_source_platform,content_at,released_at,created_by)
@@ -222,21 +223,24 @@ def register_publications(app: FastAPI, url: str, oauth: DingTalkClient | None) 
             trace = uuid4().hex
             key = key_digest(request, trace)
             revision = expected_revision(request, trace)
-            fingerprint = digest_token(json.dumps([str(item_id), revision, body.model_dump(mode="json")], sort_keys=True))
+            fingerprint = digest_token(json.dumps([str(item_id), revision, body.model_dump(mode="json", exclude_none=True)],
+                                                  sort_keys=True))
             with auth_connection(url, trace, failure_reason="PERSONAL_PUBLICATION_DATABASE_ERROR") as connection, connection.transaction():
                 actor = lock_item_web_actor(connection, None, request, trace, module="publishing")
                 for module in ("preview", "upload"):
                     require_module(connection, actor.user_id, module, trace)
                 initial = ItemAccess(connection, None, actor.user_id, trace)
                 origin = personal_publication_source(initial, item_id, body.version)
-                require_personal_destination(initial, body.space)
+                require_personal_destination(initial, body)
                 connection.execute("SELECT id FROM kb_space WHERE id=ANY(%s::uuid[]) ORDER BY id FOR NO KEY UPDATE",
                                    ([origin.space_id, body.space],)).fetchall()
-                connection.execute("SELECT id FROM kb_item WHERE id=%s FOR NO KEY UPDATE", (item_id,)).fetchone()
+                item_locks = [item_id] if body.parent is None else [item_id, body.parent]
+                connection.execute("SELECT id FROM kb_item WHERE id=ANY(%s::uuid[]) ORDER BY id FOR NO KEY UPDATE",
+                                   (item_locks,)).fetchall()
                 read_item_web_actor(connection, None, request.cookies.get(SESSION_COOKIE), trace, module="publishing")
                 access = ItemAccess(connection, None, actor.user_id, trace)
                 origin = personal_publication_source(access, item_id, body.version)
-                require_personal_destination(access, body.space)
+                require_personal_destination(access, body)
                 slot = (actor.user_id, "ITEM_PERSONAL_PUBLICATION", key)
                 replay = reserve_request(connection, slot, fingerprint, trace, "PERSONAL_PUBLICATION", status_code=201)
                 if replay:
@@ -248,7 +252,9 @@ def register_publications(app: FastAPI, url: str, oauth: DingTalkClient | None) 
                 target_id = UUID(data["itemId"])
                 append_audit(connection, actor_kind="USER", actor_user_id=actor.user_id, space_id=body.space,
                              resource_id=target_id, version_id=UUID(data["versionId"]), action=slot[1], result="SUCCESS",
-                             trace_id=trace, details={"sourceVersionId": str(body.version), "response": data})
+                             trace_id=trace, details={"sourceVersionId": str(body.version),
+                                                      "targetParentId": str(body.parent) if body.parent else None,
+                                                      "response": data})
                 enqueue(connection, event_type="ITEM_VERSION_STORED", aggregate_id=target_id,
                         dedupe_key=f"version:{data['versionId']}", payload={**data, "released": True}, trace_id=trace)
                 complete_request(connection, slot, trace, status_code=201)

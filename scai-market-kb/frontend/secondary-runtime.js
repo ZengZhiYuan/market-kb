@@ -3,6 +3,17 @@ import { QueryClient } from '@tanstack/query-core';
 export { createStore } from 'zustand/vanilla';
 export { default as Tab } from 'bootstrap/js/dist/tab.js';
 
+// This bundle is served from <prefix>/kb/assets/vendor/.
+const prefix = new URL('../../../', import.meta.url).pathname.slice(0, -1);
+
+export function publicPath(path) {
+  return prefix + path;
+}
+
+export function internalPath(path) {
+  return path.startsWith(prefix + '/') ? path.slice(prefix.length) : '';
+}
+
 const http = axios.create({
   adapter: 'fetch',
   responseType: 'text',
@@ -48,7 +59,9 @@ const queries = new QueryClient({
 let requestNumber = 0;
 
 async function send(path, { method, headers, body, signal, file }) {
-  if (!path.startsWith('/api/v1/') || new URL(path, location.origin).origin !== location.origin) {
+  const url = new URL(path, location.origin);
+  const apiRoot = publicPath('/api/v1/');
+  if (!path.startsWith(apiRoot) || !url.pathname.startsWith(apiRoot) || url.origin !== location.origin) {
     throw new ApiError('接口地址无效。', { code: 'INVALID_API_PATH' });
   }
   signal?.throwIfAborted();

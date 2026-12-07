@@ -182,7 +182,8 @@ def register_file_gateway(app: FastAPI, database_url: str, oauth: DingTalkClient
                 return result(trace, {"state": "UNSUPPORTED", "errorCode": "PREVIEW_FORMAT_UNSUPPORTED"})
             data = {"state": state, "contentType": mime, "errorCode": code}
             if state == "READY":
-                data["path"] = f"/api/v1/items/{item_id}/versions/{version_id}/preview-assets/{preview_id}"
+                data["path"] = (f"{request.app.state.public_prefix}/api/v1/items/{item_id}"
+                                f"/versions/{version_id}/preview-assets/{preview_id}")
             return result(trace, data, status_code=202 if state == "PENDING" else 200)
 
     @router.api_route(base + "/preview-assets/{preview_id}", methods=["GET", "HEAD"])

@@ -9,7 +9,7 @@ export function icon(name) {
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('focusable', 'false');
   const shape = document.createElementNS(svgNamespace, 'use');
-  shape.setAttribute('href', `/kb/assets/kb-icons.svg#reicon-${name}`);
+  shape.setAttribute('href', new URL(`./kb-icons.svg#reicon-${name}`, import.meta.url).href);
   svg.append(shape);
   frame.append(svg);
   return frame;

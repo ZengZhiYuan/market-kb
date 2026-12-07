@@ -325,7 +325,7 @@ def register_local_auth(app: FastAPI, database_url: str) -> None:
                     raise invalid
                 token, active = issue_local_web_session(connection, request, user, "PASSWORD", trace)
         response = auth_result(active.data(token), trace)
-        response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL_SECONDS, path="/", httponly=True,
+        response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL_SECONDS, path=f"{app.state.public_prefix}/", httponly=True,
                             secure=secure_cookie(request), samesite="lax")
         return response
 
@@ -362,7 +362,8 @@ def register_local_auth(app: FastAPI, database_url: str) -> None:
             append_audit(connection, actor_kind="USER", actor_user_id=current.user_id, action="WEB_LOGOUT",
                          result="SUCCESS", trace_id=trace, details={"sessionId": str(current.id)})
         response = Response(status_code=204, headers={**PRIVATE_HEADERS, "X-Trace-Id": trace})
-        response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, secure=secure_cookie(request), samesite="lax")
+        response.delete_cookie(SESSION_COOKIE, path=f"{app.state.public_prefix}/", httponly=True,
+                               secure=secure_cookie(request), samesite="lax")
         return response
 
     app.include_router(router)

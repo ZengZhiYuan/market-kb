@@ -58,6 +58,7 @@ class WorkBuddyConfig:
     redirect_uri: str
     issuer: str
     require_pkce: bool = True
+    mount_path: str = ""
     path_prefix: ClassVar[str] = ""
     display_name: ClassVar[str] = "WorkBuddy"
     permission_module: ClassVar[str] = "workbuddy"
@@ -72,8 +73,12 @@ class WorkBuddyConfig:
             raise ValueError(f"Invalid {self.display_name} OAuth configuration")
 
     @property
+    def public_base(self) -> str:
+        return self.issuer + self.mount_path
+
+    @property
     def authorization_issuer(self) -> str:
-        return self.issuer + self.path_prefix
+        return self.public_base + self.path_prefix
 
     @property
     def mcp_path(self) -> str:
@@ -85,7 +90,7 @@ class WorkBuddyConfig:
 
     @property
     def audience(self) -> str:
-        return self.issuer + self.mcp_path
+        return self.public_base + self.mcp_path
 
     @classmethod
     def from_env(cls):
@@ -151,7 +156,7 @@ def required(config: WorkBuddyConfig | None, trace: str) -> WorkBuddyConfig:
 
 
 def bearer_challenge(config: WorkBuddyConfig, error: str | None = None) -> str:
-    challenge = f'Bearer resource_metadata="{config.issuer}{config.resource_metadata}", scope="{SCOPE}"'
+    challenge = f'Bearer resource_metadata="{config.public_base}{config.resource_metadata}", scope="{SCOPE}"'
     return challenge if error is None else f'{challenge}, error="{error}"'
 
 
@@ -255,12 +260,12 @@ def load_intent(connection: Connection, config: WorkBuddyConfig, resume: str, br
 def consent_page(resume: str, csrf: str, employee: str, config: WorkBuddyConfig) -> HTMLResponse:
     title = f"授权 {config.display_name}"
     form = f"""<p>当前员工 {escape(employee)}。授权后，{escape(config.display_name)} 可查找和引用你有权通过 Agent 使用的知识。</p>
-    <form class="actions" method="post" action="{escape(config.path_prefix)}/oauth/continue">
+    <form class="actions" method="post" action="{escape(config.mount_path + config.path_prefix)}/oauth/continue">
       <input type="hidden" name="resume" value="{escape(resume)}">
       <input type="hidden" name="csrf" value="{escape(csrf)}">
       <button class="btn btn-primary" type="submit">确认授权</button>
     </form>"""
-    return HTMLResponse(identity_panel(title, title, form), headers={**PRIVATE_HEADERS, "Referrer-Policy": "strict-origin", "Content-Security-Policy":
+    return HTMLResponse(identity_panel(title, title, form, prefix=config.mount_path), headers={**PRIVATE_HEADERS, "Referrer-Policy": "strict-origin", "Content-Security-Policy":
                         "default-src 'none'; style-src 'self'; font-src 'self'; form-action 'self'; "
                         "frame-ancestors 'none'; base-uri 'none'"})
 
@@ -414,10 +419,10 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
     @router.get("/.well-known/oauth-authorization-server" + prefix)
     def authorization_metadata():
         config = required(configured, uuid4().hex)
-        return JSONResponse({"issuer": config.authorization_issuer, "authorization_endpoint": config.issuer + oauth_path + "/authorize",
-                             "token_endpoint": config.issuer + oauth_path + "/token",
-                             "revocation_endpoint": config.issuer + oauth_path + "/revoke",
-                             "userinfo_endpoint": config.issuer + oauth_path + "/userinfo", "scopes_supported": [SCOPE],
+        return JSONResponse({"issuer": config.authorization_issuer, "authorization_endpoint": config.public_base + oauth_path + "/authorize",
+                             "token_endpoint": config.public_base + oauth_path + "/token",
+                             "revocation_endpoint": config.public_base + oauth_path + "/revoke",
+                             "userinfo_endpoint": config.public_base + oauth_path + "/userinfo", "scopes_supported": [SCOPE],
                              "response_types_supported": ["code"], "grant_types_supported": ["authorization_code", "refresh_token"],
                              "token_endpoint_auth_methods_supported": list(config.client_auth_methods),
                              "revocation_endpoint_auth_methods_supported": list(config.client_auth_methods),
@@ -449,9 +454,9 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
                     VALUES (%s,'MCP_LOGIN',%s,%s,%s,%s,%s,clock_timestamp()+make_interval(secs=>%s){identity_value})""",
                 (request_id, digest_token(resume), config.client_id, config.redirect_uri, challenge, Jsonb(context), FLOW_TTL),
             )
-        response = RedirectResponse(f"{continue_path}?resume={resume}", status_code=303, headers=PRIVATE_HEADERS)
+        response = RedirectResponse(f"{config.mount_path}{continue_path}?resume={resume}", status_code=303, headers=PRIVATE_HEADERS)
         secure = secure_cookie(request) if oauth is None else oauth.config.secure_cookies
-        response.set_cookie(FLOW_COOKIE, browser, max_age=FLOW_TTL, path=oauth_path, secure=secure,
+        response.set_cookie(FLOW_COOKIE, browser, max_age=FLOW_TTL, path=config.mount_path + oauth_path, secure=secure,
                             httponly=True, samesite="lax")
         LOGGER.info("agent_oauth_started trace_id=%s host=%s", trace, config.display_name)
         return response
@@ -473,7 +478,8 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
                 require_agent_module(connection, employee.user_id, config, corp, trace)
                 return consent_page(resume, csrf_token(credential), employee.display_name, config)
         if local_identity:
-            return RedirectResponse(f"{KB_WEB_PATH}/login?{config.resume_parameter}={resume}", status_code=303, headers=PRIVATE_HEADERS)
+            return RedirectResponse(f"{config.mount_path}{KB_WEB_PATH}/login?{config.resume_parameter}={resume}",
+                                    status_code=303, headers=PRIVATE_HEADERS)
         return begin_dingtalk(request, database_url, oauth, f"/oauth/continue?resume={resume}")
 
     @router.post(continue_path)

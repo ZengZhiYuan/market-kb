@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import psycopg
@@ -79,7 +80,7 @@ class CallbackAccessLogFilter(logging.Filter):
         args = record.args
         if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
             path = args[2].split("?", 1)[0]
-            if "/auth/dingtalk/" in path or "/oauth/" in path or path == f"{KB_WEB_PATH}/login":
+            if "/auth/dingtalk/" in path or "/oauth/" in path or path.endswith(f"{KB_WEB_PATH}/login"):
                 record.args = (args[0], args[1], path, args[3], args[4])
         return True
 
@@ -383,7 +384,7 @@ def begin_dingtalk(request: Request, database_url: str, oauth: DingTalkClient | 
         )
     response = RedirectResponse(provider.authorization_url(state), status_code=302, headers=PRIVATE_HEADERS)
     response.set_cookie(
-        STATE_COOKIE, browser_token, max_age=STATE_TTL_SECONDS, path="/auth/dingtalk",
+        STATE_COOKIE, browser_token, max_age=STATE_TTL_SECONDS, path=f"{request.app.state.public_prefix}/auth/dingtalk",
         secure=config.secure_cookies, httponly=True, samesite="lax",
     )
     LOGGER.info("web_oauth_started trace_id=%s", trace_id)
@@ -394,6 +395,9 @@ def register_web_auth(app: FastAPI, database_url: str, oauth: DingTalkClient | N
     protect_auth_access_logs()
     app.add_exception_handler(AuthError, auth_error_response)
     router = APIRouter()
+    prefix = app.state.public_prefix
+    if oauth is not None and urlsplit(oauth.config.redirect_uri).path != prefix + CALLBACK_PATH:
+        raise ValueError("DINGTALK_REDIRECT_URI must use the mounted DingTalk callback path")
 
     @router.get("/auth/dingtalk/login")
     def login(request: Request) -> RedirectResponse:
@@ -427,10 +431,10 @@ def register_web_auth(app: FastAPI, database_url: str, oauth: DingTalkClient | N
         if identity.corp_id != config.corp_id:
             raise AuthError(403, "ACTION_FORBIDDEN", "DINGTALK_CORP_MISMATCH", trace_id)
         token = issue_session(database_url, config, identity, request.cookies.get(SESSION_COOKIE), trace_id)
-        response = RedirectResponse(return_to, status_code=303, headers=PRIVATE_HEADERS)
+        response = RedirectResponse(prefix + return_to, status_code=303, headers=PRIVATE_HEADERS)
         response.set_cookie(
             SESSION_COOKIE, token, max_age=SESSION_TTL_SECONDS,
-            path="/", secure=config.secure_cookies, httponly=True, samesite="lax",
+            path=f"{prefix}/", secure=config.secure_cookies, httponly=True, samesite="lax",
         )
         return response
 
@@ -476,7 +480,7 @@ def register_web_auth(app: FastAPI, database_url: str, oauth: DingTalkClient | N
                 result="SUCCESS", trace_id=trace_id, details={"sessionId": str(current.id)},
             )
         response = Response(status_code=204, headers=PRIVATE_HEADERS)
-        response.delete_cookie(SESSION_COOKIE, path="/", secure=config.secure_cookies, httponly=True, samesite="lax")
+        response.delete_cookie(SESSION_COOKIE, path=f"{prefix}/", secure=config.secure_cookies, httponly=True, samesite="lax")
         LOGGER.info("web_logout_completed trace_id=%s user_id=%s session_id=%s", trace_id, current.user_id, current.id)
         return response
 

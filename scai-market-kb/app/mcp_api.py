@@ -89,7 +89,9 @@ def search_tool(access: ItemAccess, arguments: SearchInput, config: WorkBuddyCon
                                            "limit": arguments.limit, "cursor": arguments.cursor})
     result = search(access, request, config.client_secret, agent=True)
     for item in result["items"]:
-        item["citation"]["url"] = config.issuer + item["citation"]["path"]
+        citation = item["citation"]
+        citation["path"] = config.mount_path + citation["path"]
+        citation["url"] = config.issuer + citation["path"]
     return result
 
 
@@ -112,6 +114,7 @@ def excerpt_tool(access: ItemAccess, arguments: ExcerptInput, config: WorkBuddyC
             raise access.denied("SEARCH_EXCERPT_UNAVAILABLE")
         ordinal = row[0]
     data = excerpt(access, arguments.item_id, decision.version_id, ordinal, agent=True)
+    data["path"] = config.mount_path + data["path"]
     data["url"] = config.issuer + data["path"]
     return data
 
@@ -159,6 +162,7 @@ def open_tool(access: ItemAccess, arguments: OpenInput, config: WorkBuddyConfig)
             require_folder_creation(access, space, arguments.parent_id)
         base = f"/kb/items/{arguments.parent_id}" if arguments.parent_id is not None else "/kb"
         path = base + "?" + urlencode({"spaceId": str(space), "action": action})
+    path = config.mount_path + path
     return {"url": config.issuer + path, "path": path, "action": action}
 
 

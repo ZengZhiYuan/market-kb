@@ -1,5 +1,5 @@
 /** 钉钉工作台消息正文中的文档分享卡。只采用服务端正文已有的钉钉网页地址。 */
-import { icon } from '/kb/assets/kb-ui.js';
+import { icon } from '../kb-ui.js';
 
 function shareToken(lines, index) {
   const line = lines[index].trim();

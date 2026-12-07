@@ -3,13 +3,14 @@ from urllib.parse import urlencode
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
 from app.web_auth import KB_WEB_PATH, PRIVATE_HEADERS
 
 
 WEB_DIRECTORY = Path(__file__).with_name("web")
 WEB_ASSETS = {
+    "favicon.svg": "image/svg+xml",
     "kb.css": "text/css",
     "kb.js": "text/javascript",
     "kb-ui.js": "text/javascript",
@@ -56,38 +57,45 @@ DINGTALK_WEB_HEADERS = _web_headers("'self' blob:")
 
 
 def register_web(app: FastAPI, *, local_identity: bool = False) -> None:
+    prefix = app.state.public_prefix
+
+    def web_page(name: str, headers: dict[str, str] = WEB_HEADERS) -> HTMLResponse:
+        template = (WEB_DIRECTORY / name).read_text(encoding="utf-8")
+        return HTMLResponse(template.replace("{{KB_URL_PREFIX}}", prefix), headers=headers)
+
     @app.get("/")
     def home() -> RedirectResponse:
-        return RedirectResponse(KB_WEB_PATH, headers=PRIVATE_HEADERS)
+        return RedirectResponse(prefix + KB_WEB_PATH, headers=PRIVATE_HEADERS)
 
     @app.get(KB_WEB_PATH)
     @app.get(f"{KB_WEB_PATH}/items/{{item_id}}")
     def library(request: Request, item_id: UUID | None = None):
         action = request.query_params.get("action")
-        if local_identity and (item_id is not None or request.url.path == KB_WEB_PATH) and action in {"upload", "manage"}:
+        at_library = request.url.path == prefix + KB_WEB_PATH
+        if local_identity and (item_id is not None or at_library) and action in {"upload", "manage"}:
             target = {"action": action}
             if item_id is not None:
                 target["itemId"] = str(item_id)
             for key in ("spaceId", "versionId"):
                 if value := request.query_params.get(key):
                     target[key] = value
-            return RedirectResponse(f"{KB_WEB_PATH}/workspace?{urlencode(target)}", status_code=303, headers=PRIVATE_HEADERS)
-        if local_identity and request.url.path == KB_WEB_PATH:
+            return RedirectResponse(f"{prefix}{KB_WEB_PATH}/workspace?{urlencode(target)}", status_code=303, headers=PRIVATE_HEADERS)
+        if local_identity and at_library:
             query = str(request.query_params)
-            target = f"{KB_WEB_PATH}/workspace"
+            target = f"{prefix}{KB_WEB_PATH}/workspace"
             return RedirectResponse(f"{target}?{query}" if query else target, status_code=303, headers=PRIVATE_HEADERS)
         page = "identity.html" if local_identity else "index.html"
-        return FileResponse(WEB_DIRECTORY / page, media_type="text/html", headers=WEB_HEADERS)
+        return web_page(page)
 
     if local_identity:
         @app.get(f"{KB_WEB_PATH}/dingtalk")
-        def employee_dingtalk_workspace() -> FileResponse:
+        def employee_dingtalk_workspace() -> HTMLResponse:
             # 页面资源可先加载，员工和代办操作的实际权限由各业务接口逐次校验。
-            return FileResponse(WEB_DIRECTORY / "dingtalk/workspace.html", media_type="text/html", headers=DINGTALK_WEB_HEADERS)
+            return web_page("dingtalk/workspace.html", DINGTALK_WEB_HEADERS)
 
         @app.get(f"{KB_WEB_PATH}/workspace")
-        def workspace() -> FileResponse:
-            return FileResponse(WEB_DIRECTORY / "index.html", media_type="text/html", headers=WEB_HEADERS)
+        def workspace() -> HTMLResponse:
+            return web_page("index.html")
 
         app.add_api_route(f"{KB_WEB_PATH}/login", library, methods=["GET"])
         app.add_api_route(f"{KB_WEB_PATH}/account", library, methods=["GET"])

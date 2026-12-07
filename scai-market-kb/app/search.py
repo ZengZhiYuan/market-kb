@@ -246,6 +246,9 @@ def register_search(app: FastAPI, database_url: str, oauth: DingTalkClient | Non
         trace_id = uuid4().hex
         with item_web_access(request, database_url, oauth, trace_id, failure_reason="SEARCH_DATABASE_ERROR", module="search") as (access, cursor_key):
             payload = search(access, spec, cursor_key)
+        prefix = request.app.state.public_prefix
+        for match in payload["items"]:
+            match["citation"]["path"] = prefix + match["citation"]["path"]
         return result(trace_id, payload)
 
     @router.get("/api/v1/items/{item}/versions/{version}/excerpts/{ordinal}")
@@ -253,6 +256,7 @@ def register_search(app: FastAPI, database_url: str, oauth: DingTalkClient | Non
         trace_id = uuid4().hex
         with item_web_access(request, database_url, oauth, trace_id, failure_reason="SEARCH_EXCERPT_DATABASE_ERROR", module="preview") as (access, _):
             payload = excerpt(access, item, version, ordinal)
+        payload["path"] = request.app.state.public_prefix + payload["path"]
         return result(trace_id, payload)
 
     app.include_router(router)

@@ -11,6 +11,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from app.dingtalk.settings import setting
+from app.public_paths import public_prefix
 
 LOGGER = logging.getLogger("uvicorn.error")
 AUTHORIZATION_URL = "https://login.dingtalk.com/oauth2/auth"
@@ -27,6 +28,7 @@ class DingTalkConfig:
     client_id: str
     client_secret: str = field(repr=False)
     redirect_uri: str
+    callback_path: str = CALLBACK_PATH
 
     def __post_init__(self) -> None:
         try:
@@ -39,7 +41,7 @@ class DingTalkConfig:
             not parts.hostname
             or port == 0
             or any(character.isspace() for character in self.redirect_uri)
-            or parts.path != CALLBACK_PATH
+            or parts.path != self.callback_path
             or parts.username is not None
             or parts.password is not None
             or parts.query
@@ -63,7 +65,7 @@ class DingTalkConfig:
         missing = [name for name, value in zip(names, values, strict=True) if not value]
         if missing:
             raise ValueError(f"Missing DingTalk OAuth configuration: {', '.join(missing)}")
-        return cls(*values)
+        return cls(*values, callback_path=public_prefix() + CALLBACK_PATH)
 
 
 @dataclass(frozen=True)

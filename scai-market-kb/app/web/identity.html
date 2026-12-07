@@ -4,16 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>账号 · 宋城企业知识库</title>
-  <link rel="stylesheet" href="/kb/assets/vendor/secondary-bootstrap.css">
-  <link rel="stylesheet" href="/kb/assets/kb.css">
-  <link rel="stylesheet" href="/kb/assets/identity.css">
-  <link rel="stylesheet" href="/kb/assets/secondary.css">
-  <script type="module" src="/kb/assets/identity.js"></script>
+  <link rel="icon" href="{{KB_URL_PREFIX}}/kb/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/vendor/secondary-bootstrap.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/kb.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/identity.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/secondary.css">
+  <script type="module" src="{{KB_URL_PREFIX}}/kb/assets/identity.js"></script>
 </head>
 <body class="kb-secondary kb-identity">
   <header class="secondary-header">
     <div class="secondary-header-inner">
-      <a class="brand" href="/kb/workspace"><span data-icon="book"></span>宋城企业知识库</a>
+      <a class="brand" href="{{KB_URL_PREFIX}}/kb/workspace"><span data-icon="book"></span>宋城企业知识库</a>
       <button type="button" class="btn btn-outline-secondary" id="sign-out" hidden>退出</button>
     </div>
   </header>
@@ -25,8 +26,8 @@
         <p id="guest-subtitle" class="identity-note">登录宋城企业知识库，浏览空间资料或进入钉钉工作台。</p>
       </div>
       <div class="scan-login-box" id="scan-login" hidden>
-        <a class="primary action scan-login-button btn btn-primary" id="scan-login-link" href="/auth/dingtalk/start" aria-describedby="scan-login-hint">钉钉扫码登录</a>
-        <a id="scan-login-current" href="/auth/dingtalk/start" hidden>在当前窗口扫码</a>
+        <a class="primary action scan-login-button btn btn-primary" id="scan-login-link" href="{{KB_URL_PREFIX}}/auth/dingtalk/start" aria-describedby="scan-login-hint">钉钉扫码登录</a>
+        <a id="scan-login-current" href="{{KB_URL_PREFIX}}/auth/dingtalk/start" hidden>在当前窗口扫码</a>
         <p id="scan-login-hint" class="identity-note scan-login-hint">使用已开通的企业钉钉账号扫码登录知识库，进入钉钉工作台后可按需完成 DWS 资料读取授权。</p>
       </div>
       <div id="login-divider" class="login-divider" hidden><span>或使用本地账号密码</span></div>
@@ -44,7 +45,7 @@
     <section id="profile" hidden>
       <header class="secondary-page-heading">
         <h1>我的账号</h1>
-        <a class="btn btn-outline-secondary" href="/kb/workspace"><span data-icon="left"></span>返回知识库</a>
+        <a class="btn btn-outline-secondary" href="{{KB_URL_PREFIX}}/kb/workspace"><span data-icon="left"></span>返回知识库</a>
       </header>
       <div class="profile-identity">
         <div class="profile-avatar" id="profile-avatar" aria-hidden="true"></div>
@@ -81,10 +82,10 @@
         <section class="profile-panel" aria-labelledby="profile-links-heading">
           <header class="profile-panel-heading"><h2 id="profile-links-heading">常用入口</h2></header>
           <nav class="list-group list-group-flush profile-links" aria-labelledby="profile-links-heading">
-            <a class="list-group-item list-group-item-action" id="profile-personal" href="/kb/workspace?view=personal" hidden><span data-icon="folder"></span><span><strong>个人空间</strong><small>查看和整理我的资料</small></span><span data-icon="right"></span></a>
-            <a class="list-group-item list-group-item-action" href="/kb/dingtalk"><span data-icon="chat"></span><span><strong>钉钉工作台</strong><small>查看钉钉资料与授权状态</small></span><span data-icon="right"></span></a>
-            <a class="list-group-item list-group-item-action" id="manage-users" href="/kb/admin/users" hidden><span data-icon="building"></span><span><strong>员工账号管理</strong><small>管理员工账号与权限</small></span><span data-icon="right"></span></a>
-            <a class="list-group-item list-group-item-action" id="profile-operations" href="/kb/workspace?view=jobs" hidden><span data-icon="archive"></span><span><strong>采集工作台</strong><small>查看采集与导入任务</small></span><span data-icon="right"></span></a>
+            <a class="list-group-item list-group-item-action" id="profile-personal" href="{{KB_URL_PREFIX}}/kb/workspace?view=personal" hidden><span data-icon="folder"></span><span><strong>个人空间</strong><small>查看和整理我的资料</small></span><span data-icon="right"></span></a>
+            <a class="list-group-item list-group-item-action" href="{{KB_URL_PREFIX}}/kb/dingtalk"><span data-icon="chat"></span><span><strong>钉钉工作台</strong><small>查看钉钉资料与授权状态</small></span><span data-icon="right"></span></a>
+            <a class="list-group-item list-group-item-action" id="manage-users" href="{{KB_URL_PREFIX}}/kb/admin/users" hidden><span data-icon="building"></span><span><strong>员工账号管理</strong><small>管理员工账号与权限</small></span><span data-icon="right"></span></a>
+            <a class="list-group-item list-group-item-action" id="profile-operations" href="{{KB_URL_PREFIX}}/kb/workspace?view=jobs" hidden><span data-icon="archive"></span><span><strong>采集工作台</strong><small>查看采集与导入任务</small></span><span data-icon="right"></span></a>
           </nav>
         </section>
       </div>
@@ -92,7 +93,7 @@
     <section id="citation" class="identity-section citation-view" hidden>
       <header class="secondary-page-heading">
         <h1 id="citation-title"></h1>
-        <a class="btn btn-outline-secondary" href="/kb/workspace"><span data-icon="left"></span>返回知识库</a>
+        <a class="btn btn-outline-secondary" href="{{KB_URL_PREFIX}}/kb/workspace"><span data-icon="left"></span>返回知识库</a>
       </header>
       <p id="citation-version" class="identity-note" hidden></p>
       <p id="citation-excerpt" hidden></p>
@@ -105,7 +106,7 @@
     <section id="admin-users" class="identity-admin" hidden>
       <header class="secondary-page-heading account-page-heading">
         <h1>员工账号管理</h1>
-        <a class="btn btn-outline-secondary" href="/kb/account"><span data-icon="left"></span>我的账号</a>
+        <a class="btn btn-outline-secondary" href="{{KB_URL_PREFIX}}/kb/account"><span data-icon="left"></span>我的账号</a>
       </header>
       <div class="account-workspace">
         <div class="nav nav-tabs" role="tablist" aria-label="账号管理操作">

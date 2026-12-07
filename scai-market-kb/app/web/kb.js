@@ -1,12 +1,12 @@
 import { createCommandMenu, icon } from './kb-ui.js';
 import { createIngestWorkspace } from './kb-ingest.js';
-import { createStore, requestApi, requestApiEnvelope } from './vendor/secondary-runtime.js';
+import { createStore, internalPath, publicPath, requestApi, requestApiEnvelope } from './vendor/secondary-runtime.js';
 
 const $ = (id) => document.getElementById(id);
 const sessionPath = '/api/v1/session';
 const resourcePattern = /^\/kb\/items\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
 const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const localWorkspace = location.pathname === '/kb/workspace';
+const localWorkspace = internalPath(location.pathname) === '/kb/workspace';
 const returnKey = 'kb-after-login';
 const BATCH_MOVE_LIMIT = 50;
 const FAVORITES_PAGE_SIZE = 24;
@@ -136,7 +136,7 @@ async function request(path, { method = 'GET', body, key, revision, connectionRe
   if (key) headers.set('Idempotency-Key', key);
   if (revision !== undefined) headers.set('If-Match', `"${revision}"`);
   if (connectionRevision !== undefined) headers.set('X-Source-Connection-Revision', String(connectionRevision));
-  return (await requestApiEnvelope(path, { method, headers, body, query })) ?? {};
+  return (await requestApiEnvelope(publicPath(path), { method, headers, body, query })) ?? {};
 }
 
 const itemUrl = (id) => `/api/v1/items/${id}`;
@@ -488,7 +488,9 @@ function searchRow(hit) {
   const row = node('tr');
   const details = node('div');
   const target = new URL(hit.citation.path, location.origin);
-  if (target.origin !== location.origin || !resourcePattern.test(target.pathname)) throw new RequestFailure('搜索结果的资料地址无效。');
+  if (target.origin !== location.origin || !resourcePattern.test(internalPath(target.pathname))) {
+    throw new RequestFailure('搜索结果的资料地址无效。');
+  }
   const action = allows('preview') ? 'preview' : allows('download') ? 'download' : null;
   if (!allows('browse') && action) target.searchParams.set('action', action);
   const title = allows('browse') || action ? link(hit.title, target.pathname + target.search) : node('span', hit.title);
@@ -527,7 +529,7 @@ function commitCollectionView({ space, folders, view, searchQuery, type, url }) 
   model.space = space;
   model.folders = folders;
   workspaceUi.setState({ view, query: searchQuery, type });
-  if (url) history.replaceState(null, '', url);
+  if (url) history.replaceState(null, '', publicPath(url));
   closeDetails();
   $('list').replaceChildren();
   resetSelection();
@@ -795,8 +797,9 @@ function showVersion(item, selected, versions, locator = null) {
 }
 
 async function download(path) {
-  await requestApi(`${path}/download`, { method: 'HEAD' });
-  const anchor = link('下载原件', `${path}/download`);
+  const url = publicPath(`${path}/download`);
+  await requestApi(url, { method: 'HEAD' });
+  const anchor = link('下载原件', url);
   anchor.download = '';
   anchor.click();
 }
@@ -842,7 +845,7 @@ async function showPreview(path, locator = null, panel = $('preview')) {
 }
 
 async function renderPreview(path, asset, ticket, traceId, locator, panel) {
-  const prefix = `${path}/preview-assets/`;
+  const prefix = publicPath(`${path}/preview-assets/`);
   if (!asset.path.startsWith(prefix) || !resourcePattern.test(`/kb/items/${asset.path.slice(prefix.length)}`)) {
     throw new RequestFailure('预览地址无效。');
   }
@@ -1428,11 +1431,12 @@ async function initialize() {
   const stored = sessionStorage.getItem(returnKey);
   sessionStorage.removeItem(returnKey);
   const current = new URL(location.href);
-  const target = stored && current.pathname === '/kb' ? new URL(stored, location.origin) : current;
-  const sameOrigin = target.origin === location.origin;
+  const target = stored && internalPath(current.pathname) === '/kb' ? new URL(publicPath(stored), location.origin) : current;
+  const targetPath = target.origin === location.origin ? internalPath(target.pathname) : '';
+  const targetUrl = targetPath + target.search;
   // 钉钉页沿用登录流程已允许的工作台回跳地址。
   if (localWorkspace && target.searchParams.get('view') === 'dingtalk') {
-    location.replace('/kb/dingtalk');
+    location.replace(publicPath('/kb/dingtalk'));
     return;
   }
   if (localWorkspace && target.searchParams.get('view') === 'personal') {
@@ -1443,14 +1447,14 @@ async function initialize() {
     if (!model.systemAdmin && !managed) throw new RequestFailure('当前账号没有采集运维权限。');
     return loadCollection({ target: { view: 'jobs', space: model.systemAdmin ? null : managed } });
   }
-  const itemId = sameOrigin && (localWorkspace ? target.searchParams.get('itemId') : resourcePattern.exec(target.pathname)?.[1]);
+  const itemId = targetPath && (localWorkspace ? target.searchParams.get('itemId') : resourcePattern.exec(targetPath)?.[1]);
   if (!itemId) {
-    const fromSpace = sameOrigin && (target.pathname === '/kb' || localWorkspace) ? target.searchParams.get('spaceId') : null;
+    const fromSpace = targetPath && (targetPath === '/kb' || localWorkspace) ? target.searchParams.get('spaceId') : null;
     if (localWorkspace && !fromSpace && target.searchParams.has('action')) throw new RequestFailure('该链接缺少知识空间。');
     if (!fromSpace) return showOverview();
     const targetSpace = findSpace(fromSpace);
     if (!targetSpace) throw new RequestFailure('该空间已不可访问。');
-    if (!await switchSpace(targetSpace, [], target.pathname + target.search)) return;
+    if (!await switchSpace(targetSpace, [], targetUrl)) return;
     await handleEntryAction(target.searchParams.get('action'));
     return;
   }
@@ -1463,7 +1467,7 @@ async function initialize() {
   if (!space) throw new RequestFailure('该资料所在的空间已不可访问。');
   const collection = model.collection;
   const folders = await loadFolderTrail(item);
-  if (collection !== model.collection || !await switchSpace(space, folders, target.pathname + target.search)) return;
+  if (collection !== model.collection || !await switchSpace(space, folders, targetUrl)) return;
   if (item.kind !== 'FOLDER') {
     const page = target.searchParams.get('page');
     const time = target.searchParams.get('startMs');
@@ -1494,29 +1498,30 @@ async function handleEntryAction(action, item = null, versionId = null) {
 }
 
 if (localWorkspace) {
-  $('login').href = '/kb/login';
+  $('login').href = publicPath('/kb/login');
   $('login').textContent = '使用知识库账号登录';
   window.addEventListener('pagehide', () => { $('workspace').hidden = true; });
   window.addEventListener('pageshow', (event) => { if (event.persisted) location.reload(); });
 }
 
 $('login').addEventListener('click', () => {
+  const path = internalPath(location.pathname);
   if (localWorkspace) {
-    if (location.search) sessionStorage.setItem('kb-workspace-return', location.pathname + location.search);
+    if (location.search) sessionStorage.setItem('kb-workspace-return', path + location.search);
     return;
   }
-  if (resourcePattern.test(location.pathname) || (location.pathname === '/kb' && location.search)) {
-    sessionStorage.setItem(returnKey, location.pathname + location.search);
+  if (resourcePattern.test(path) || (path === '/kb' && location.search)) {
+    sessionStorage.setItem(returnKey, path + location.search);
   }
 });
 $('logout').addEventListener('click', () => run(async () => {
   await request(`${sessionPath}/logout`, { method: 'POST' });
   if (localWorkspace) {
     sessionStorage.removeItem('kb-workspace-return');
-    location.replace('/kb/login');
+    location.replace(publicPath('/kb/login'));
     return;
   }
-  history.replaceState(null, '', '/kb');
+  history.replaceState(null, '', publicPath('/kb'));
   sessionStorage.removeItem(returnKey);
   notice('');
   loggedOut();

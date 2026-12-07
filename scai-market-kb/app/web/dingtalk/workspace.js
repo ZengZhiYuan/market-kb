@@ -2,10 +2,10 @@
  * /kb/dingtalk 可从知识库侧栏或员工扫码登录回调进入。会话、听记、归档选择都属于当前授权员工；
  * 切换员工时同步清理界面并取消旧请求，异步结果不可覆盖新的代办上下文。
  */
-import { icon } from '/kb/assets/kb-ui.js';
-import { renderDocumentShare } from '/kb/assets/dingtalk/document-share.js';
-import { setupMessageRange } from '/kb/assets/dingtalk/range-filter.js';
-import { createStore, requestApi } from '/kb/assets/vendor/secondary-runtime.js';
+import { icon } from '../kb-ui.js';
+import { renderDocumentShare } from './document-share.js';
+import { setupMessageRange } from './range-filter.js';
+import { createStore, publicPath, requestApi } from '../vendor/secondary-runtime.js';
 
 const $ = (id) => document.getElementById(id);
 const authUrl = '/api/v1/dws/me/authorization';
@@ -109,7 +109,7 @@ function login() {
   resetRequests();
   $('workspace').hidden = true;
   sessionStorage.setItem('kb-workspace-return', '/kb/dingtalk');
-  location.replace('/kb/login');
+  location.replace(publicPath('/kb/login'));
 }
 
 async function request(url, signal, { method = 'GET', body, key, file = false } = {}) {
@@ -118,7 +118,7 @@ async function request(url, signal, { method = 'GET', body, key, file = false } 
   if (body !== undefined) headers.set('Content-Type', 'application/json');
   if (key) headers.set('Idempotency-Key', key);
   try {
-    const result = await requestApi(url, { method, headers, body, signal, file });
+    const result = await requestApi(publicPath(url), { method, headers, body, signal, file });
     if (!file) return result;
     if (file === 'download') return { blob: result.blob, filename: responseFilename(result.headers.get('Content-Disposition')) };
     return result.blob;
@@ -429,7 +429,7 @@ async function staffPage(next) {
         }
       } else if (person.loginMethod === 'DINGTALK') {
         const link = element('a', '到账号管理维护扫码登录身份', 'action quiet');
-        link.href = '/kb/admin/users';
+        link.href = publicPath('/kb/admin/users');
         cell.append(link);
       }
       row.append(cell);
@@ -1049,7 +1049,9 @@ async function archiveStatus(id) {
     if (item.errorCode) row.append(element('span', item.errorCode, 'dws-mono muted'));
     if (item.itemId && item.versionId) {
       const link = element('a', '查看资料', 'action quiet');
-      link.href = '/kb/workspace?' + new URLSearchParams({ itemId: item.itemId, versionId: item.versionId, spaceId: receipt.spaceId });
+      link.href = publicPath('/kb/workspace?' + new URLSearchParams({
+        itemId: item.itemId, versionId: item.versionId, spaceId: receipt.spaceId,
+      }));
       row.append(link);
     }
     list.append(row);

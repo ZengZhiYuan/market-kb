@@ -4,23 +4,24 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>钉钉工作台 · 宋城企业知识库</title>
-  <link rel="stylesheet" href="/kb/assets/vendor/secondary-bootstrap.css">
-  <link rel="stylesheet" href="/kb/assets/kb.css">
-  <link rel="stylesheet" href="/kb/assets/dingtalk/workspace.css">
-  <link rel="stylesheet" href="/kb/assets/secondary.css">
-  <script type="module" src="/kb/assets/dingtalk/workspace.js"></script>
+  <link rel="icon" href="{{KB_URL_PREFIX}}/kb/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/vendor/secondary-bootstrap.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/kb.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/dingtalk/workspace.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/secondary.css">
+  <script type="module" src="{{KB_URL_PREFIX}}/kb/assets/dingtalk/workspace.js"></script>
 </head>
 <body class="kb-secondary kb-dingtalk">
   <!-- /kb/workspace 侧栏进入 /kb/dingtalk，独立页面承载员工本人和管理员代办两种上下文。 -->
   <header class="secondary-header">
     <div class="secondary-header-inner">
-      <a class="brand" href="/kb/workspace"><span data-icon="book"></span>宋城企业知识库</a>
-      <a id="actor" class="btn btn-outline-secondary" href="/kb/account">我的账号</a>
+      <a class="brand" href="{{KB_URL_PREFIX}}/kb/workspace"><span data-icon="book"></span>宋城企业知识库</a>
+      <a id="actor" class="btn btn-outline-secondary" href="{{KB_URL_PREFIX}}/kb/account">我的账号</a>
     </div>
   </header>
   <div id="workspace" class="workspace secondary-workspace">
     <aside class="sidebar" aria-label="工作台导航">
-      <a href="/kb/workspace" class="secondary-return"><span data-icon="left"></span>返回知识库</a>
+      <a href="{{KB_URL_PREFIX}}/kb/workspace" class="secondary-return"><span data-icon="left"></span>返回知识库</a>
       <nav class="list-group list-group-flush sidebar-nav" aria-label="钉钉工作台">
         <button id="my-content" class="list-group-item list-group-item-action" type="button" disabled><span data-icon="chat"></span>钉钉资料</button>
         <button id="my-auth" class="list-group-item list-group-item-action" type="button" disabled><span data-icon="eye"></span>我的授权</button>

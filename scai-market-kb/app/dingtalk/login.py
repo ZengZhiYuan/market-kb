@@ -165,10 +165,11 @@ def scan_error(request: Request, error: AuthError) -> Response:
     api = auth_error_response(request, error)
     if "text/html" not in request.headers.get("Accept", ""):
         return api
+    prefix = request.app.state.public_prefix
     message = escape(error.public_message or "钉钉扫码登录未完成，请重新发起或联系管理员。")
     body = (f'<p>{message}</p><p class="muted">追踪号 {escape(error.trace_id)}</p>'
-            '<div class="actions"><a class="btn btn-primary" href="/kb/login">返回登录</a></div>')
-    return HTMLResponse(identity_panel("钉钉扫码登录", "登录未完成", body), status_code=api.status_code, headers={
+            f'<div class="actions"><a class="btn btn-primary" href="{prefix}/kb/login">返回登录</a></div>')
+    return HTMLResponse(identity_panel("钉钉扫码登录", "登录未完成", body, prefix=prefix), status_code=api.status_code, headers={
                             **PRIVATE_HEADERS, "X-Trace-Id": error.trace_id,
                             "Content-Security-Policy": "default-src 'none'; style-src 'self'; font-src 'self'; "
                                                        "frame-ancestors 'none'; base-uri 'none'",
@@ -188,7 +189,8 @@ def register_dingtalk_login(app: FastAPI, database_url: str, client: DingTalkCli
         return
     config = client.config
     origin = app.state.local_public_origin
-    if (origin or config.secure_cookies) and config.redirect_uri != f"{origin}{CALLBACK_PATH}":
+    prefix = app.state.public_prefix
+    if (origin or config.secure_cookies or prefix) and config.redirect_uri != f"{origin}{prefix}{CALLBACK_PATH}":
         raise ValueError("DINGTALK_REDIRECT_URI must match KB_PUBLIC_ORIGIN and the DingTalk callback path")
     protect_auth_access_logs()
     router = APIRouter(route_class=LocalAuthRoute)
@@ -237,8 +239,8 @@ def register_dingtalk_login(app: FastAPI, database_url: str, client: DingTalkCli
                                                  upstream_step=error.step, upstream_status=error.status))
         except AuthError as error:
             return scan_error(request, error)
-        response = RedirectResponse(target, status_code=303, headers={**PRIVATE_HEADERS, "X-Trace-Id": trace})
-        response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL_SECONDS, path="/", httponly=True,
+        response = RedirectResponse(prefix + target, status_code=303, headers={**PRIVATE_HEADERS, "X-Trace-Id": trace})
+        response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL_SECONDS, path=f"{prefix}/", httponly=True,
                             secure=config.secure_cookies, samesite="lax")
         return response
 

@@ -1,4 +1,4 @@
-import { permissionTree } from '/kb/assets/permission-tree.js';
+import { permissionTree } from './permission-tree.js';
 
 const $ = (id) => document.getElementById(id);
 const rolesPath = '/api/v1/admin/module-templates';

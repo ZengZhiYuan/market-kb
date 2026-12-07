@@ -1,4 +1,5 @@
 import logging
+from dataclasses import replace
 from uuid import uuid4
 
 import psycopg
@@ -27,6 +28,7 @@ from app.module_permissions import register_module_permissions
 from app.object_storage import OSSStorage, ObjectStore
 from app.policy_routes import register_policy_routes
 from app.publications import register_publications
+from app.public_paths import public_prefix
 from app.search import register_search
 from app.source_acl import register_source_acl
 from app.source_scopes import register_source_scopes
@@ -49,10 +51,12 @@ def create_app(
     codex: CodexConfig | None = None,
 ) -> FastAPI:
     validate_settings()
+    prefix = public_prefix()
     if database_url is None:
         database_url = require_database_url()
     migrations = load_migrations()
     app = FastAPI(title="宋城企业知识库", docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.public_prefix = prefix
     objects = storage if storage is not None else OSSStorage.from_env()
     scan_client = None
     if dingtalk is None:
@@ -73,11 +77,15 @@ def create_app(
     register_source_scopes(app, database_url, dingtalk)
     register_ingest(app, database_url, dingtalk)
     connector = workbuddy if workbuddy is not None else WorkBuddyConfig.from_env()
+    if connector is not None:
+        connector = replace(connector, mount_path=prefix)
     register_workbuddy_auth(app, database_url, dingtalk, connector)
     register_mcp(app, database_url, dingtalk, connector)
     if dingtalk is None:
         codex_connector = codex if codex is not None else CodexConfig.from_env()
         if codex_connector is not None:
+            if prefix:
+                raise ValueError("Codex OAuth discovery requires root well-known routes; use a dedicated origin for Codex")
             register_workbuddy_auth(app, database_url, None, codex_connector)
             register_mcp(app, database_url, None, codex_connector)
     register_policy_routes(app, database_url, dingtalk)
@@ -124,4 +132,8 @@ def create_app(
             content={"status": "ok", "database": "ready", "schemaVersion": migrations[-1].version},
         )
 
-    return app
+    if not prefix:
+        return app
+    gateway_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
+    gateway_app.mount(prefix, app)
+    return gateway_app

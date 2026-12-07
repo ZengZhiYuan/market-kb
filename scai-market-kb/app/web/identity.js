@@ -1,7 +1,7 @@
-import { icon } from '/kb/assets/kb-ui.js';
-import { createStore, requestApi, Tab } from '/kb/assets/vendor/secondary-runtime.js';
-import { permissionTree } from '/kb/assets/permission-tree.js';
-import { setupRoles } from '/kb/assets/permission-roles.js';
+import { icon } from './kb-ui.js';
+import { createStore, internalPath, publicPath, requestApi, Tab } from './vendor/secondary-runtime.js';
+import { permissionTree } from './permission-tree.js';
+import { setupRoles } from './permission-roles.js';
 
 const $ = (id) => document.getElementById(id);
 const sessionPath = '/api/v1/session';
@@ -10,13 +10,14 @@ const sourcesPath = '/api/v1/admin/sources';
 const adminSpacesPath = '/api/v1/admin/spaces';
 const moduleChoicesPath = '/api/v1/admin/module-permissions';
 const moduleTemplatesPath = '/api/v1/admin/module-templates';
-const adminPage = location.pathname === '/kb/admin/users';
+const pagePath = internalPath(location.pathname);
+const adminPage = pagePath === '/kb/admin/users';
 const query = new URLSearchParams(location.search);
-const citationItem = /^\/kb\/items\/([a-f0-9-]{36})$/i.exec(location.pathname)?.[1];
+const citationItem = /^\/kb\/items\/([a-f0-9-]{36})$/i.exec(pagePath)?.[1];
 const workbuddyResume = query.get('workbuddyResume');
 const codexResume = query.get('codexResume');
 const agentResume = codexResume ?? workbuddyResume;
-const agentContinue = location.pathname === '/kb/login' && /^[A-Za-z0-9_-]{43}$/.test(agentResume)
+const agentContinue = pagePath === '/kb/login' && /^[A-Za-z0-9_-]{43}$/.test(agentResume)
   ? `${codexResume === null ? '/oauth' : '/codex/oauth'}/continue?resume=${agentResume}`
   : null;
 const states = { ACTIVE: '有效', PENDING: '待激活', DISABLED: '已停用' };
@@ -67,7 +68,7 @@ async function api(path, { method = 'GET', body, revision, idempotencyKey } = {}
     headers.set('Idempotency-Key', idempotencyKey ?? crypto.randomUUID());
   }
   if (revision !== undefined) headers.set('If-Match', String(revision));
-  return requestApi(path, { method, headers, body });
+  return requestApi(publicPath(path), { method, headers, body });
 }
 
 function showFailure(error) {
@@ -125,14 +126,14 @@ function savedWorkspace() {
 
 function scanReturnPath() {
   if (agentContinue) return agentContinue;
-  if (location.pathname !== '/kb/login') return location.pathname + location.search;
+  if (pagePath !== '/kb/login') return pagePath + location.search;
   // 从资料、钉钉工作台或第三方应用发起的登录沿用原目的地；直接扫码登录默认进入知识库首页。
   return savedWorkspace() || '/kb';
 }
 
 function configureScanLogin() {
   const target = scanReturnPath();
-  const start = new URL('/auth/dingtalk/start', location.origin);
+  const start = new URL(publicPath('/auth/dingtalk/start'), location.origin);
   start.searchParams.set('returnTo', target);
   const link = $('scan-login-link');
   const current = $('scan-login-current');
@@ -161,13 +162,13 @@ function configureScanLogin() {
 
 function continueLogin() {
   if (agentContinue) {
-    location.replace(agentContinue);
+    location.replace(publicPath(agentContinue));
     return true;
   }
-  if (location.pathname !== '/kb/login') return false;
+  if (pagePath !== '/kb/login') return false;
   const workspace = savedWorkspace();
   sessionStorage.removeItem('kb-workspace-return');
-  location.replace(workspace || '/kb');
+  location.replace(publicPath(workspace || '/kb'));
   return true;
 }
 
@@ -528,8 +529,8 @@ async function showCitation() {
     if (preview) await refreshCitationPreview();
     else {
       const path = `${citationVersionPath}/download`;
-      await requestApi(path, { method: 'HEAD' });
-      download.href = path;
+      await requestApi(publicPath(path), { method: 'HEAD' });
+      download.href = publicPath(path);
     }
     $('citation').hidden = false;
     return;
@@ -550,7 +551,7 @@ async function showCitation() {
   $('citation-preview').hidden = !canPreview;
   const download = $('citation-download');
   download.hidden = !activeModules.has('download') || !version?.actions.includes('DOWNLOAD');
-  if (!download.hidden) download.href = `${citationVersionPath}/download`;
+  if (!download.hidden) download.href = publicPath(`${citationVersionPath}/download`);
   $('citation').hidden = false;
 }
 
@@ -628,7 +629,7 @@ async function loadDirectory(space, trail, cursor = null) {
   heading.textContent = parent?.title || space.name;
   const workspaceQuery = new URLSearchParams({ spaceId: space.id });
   if (parent) workspaceQuery.set('itemId', parent.id);
-  $('directory-workspace').href = `/kb/workspace?${workspaceQuery}`;
+  $('directory-workspace').href = publicPath(`/kb/workspace?${workspaceQuery}`);
   $('directory-back-label').textContent = trail.length ? '返回上级' : '空间权限';
   $('my-spaces').hidden = true;
   $('space-directory').hidden = false;
@@ -674,7 +675,7 @@ $('sign-out').addEventListener('click', (event) => {
     await api(`${sessionPath}/logout`, { method: 'POST' });
     clearCredential();
     clearDirectoryCredential();
-    location.replace('/kb/login');
+    location.replace(publicPath('/kb/login'));
   });
 });
 $('more-users').addEventListener('click', (event) => void perform(event.currentTarget, () => loadUsers(true)));

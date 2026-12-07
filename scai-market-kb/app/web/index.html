@@ -5,14 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="搜索、浏览和管理宋城企业知识库中你有权访问的资料。">
   <title>宋城企业知识库</title>
-  <link rel="stylesheet" href="/kb/assets/vendor/secondary-bootstrap.css">
-  <link rel="stylesheet" href="/kb/assets/kb.css">
-  <link rel="stylesheet" href="/kb/assets/secondary.css">
-  <script type="module" src="/kb/assets/kb.js"></script>
+  <link rel="icon" href="{{KB_URL_PREFIX}}/kb/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/vendor/secondary-bootstrap.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/kb.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/secondary.css">
+  <script type="module" src="{{KB_URL_PREFIX}}/kb/assets/kb.js"></script>
 </head>
 <body class="kb-secondary kb-app">
   <header class="site-header">
-    <a class="brand" href="/kb"><span data-icon="book"></span>宋城企业知识库</a>
+    <a class="brand" href="{{KB_URL_PREFIX}}/kb"><span data-icon="book"></span>宋城企业知识库</a>
     <form class="search" id="search-form" role="search" hidden>
       <span data-icon="search"></span>
       <input type="search" id="query" name="q" maxlength="128" required aria-label="搜索知识库" placeholder="搜索资料">
@@ -20,9 +21,9 @@
     <details class="account" id="account" hidden>
       <summary class="profile" aria-label="账号菜单"><span id="avatar" class="avatar" aria-hidden="true"></span><span id="username"></span><span data-icon="down"></span></summary>
       <div class="dropdown-menu show account-actions">
-        <a id="account-link" class="dropdown-item" href="/kb/account" hidden>我的账号</a>
-        <a id="dingtalk-workspace" class="dropdown-item" href="/kb/dingtalk" hidden>钉钉工作台</a>
-        <a id="user-admin-link" class="dropdown-item" href="/kb/admin/users" hidden>账号管理</a>
+        <a id="account-link" class="dropdown-item" href="{{KB_URL_PREFIX}}/kb/account" hidden>我的账号</a>
+        <a id="dingtalk-workspace" class="dropdown-item" href="{{KB_URL_PREFIX}}/kb/dingtalk" hidden>钉钉工作台</a>
+        <a id="user-admin-link" class="dropdown-item" href="{{KB_URL_PREFIX}}/kb/admin/users" hidden>账号管理</a>
         <button id="global-jobs" type="button" class="dropdown-item" hidden>采集运维</button>
         <button id="logout" type="button" class="dropdown-item">退出</button>
       </div>
@@ -33,7 +34,7 @@
   <main class="entry" id="entry">
     <div>
       <h1>登录知识库</h1>
-      <a class="primary action btn btn-primary" id="login" href="/auth/dingtalk/login?returnTo=%2Fkb" hidden>使用钉钉登录</a>
+      <a class="primary action btn btn-primary" id="login" href="{{KB_URL_PREFIX}}/auth/dingtalk/login?returnTo=%2Fkb" hidden>使用钉钉登录</a>
       <p id="loading" role="status">正在检查登录状态…</p>
     </div>
   </main>
@@ -42,7 +43,7 @@
     <aside class="sidebar" aria-label="导航">
       <nav class="sidebar-nav list-group list-group-flush" id="tabs" aria-label="工作台">
         <button type="button" class="list-group-item list-group-item-action" data-view="all" aria-pressed="true"><span data-icon="layers"></span>全部资料</button>
-        <a id="personal-files" class="action list-group-item list-group-item-action" href="/kb/workspace?view=personal" hidden><span data-icon="folder"></span>个人空间</a>
+        <a id="personal-files" class="action list-group-item list-group-item-action" href="{{KB_URL_PREFIX}}/kb/workspace?view=personal" hidden><span data-icon="folder"></span>个人空间</a>
         <button type="button" class="list-group-item list-group-item-action" data-view="starred" aria-pressed="false"><span data-icon="star"></span>我的收藏</button>
         <button type="button" class="list-group-item list-group-item-action" data-view="trash" aria-pressed="false" hidden><span data-icon="archive"></span>已删除</button>
       </nav>

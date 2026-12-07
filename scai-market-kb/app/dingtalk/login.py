@@ -20,10 +20,10 @@ from app.dingtalk.employee.binding_state import (
 )
 from app.dingtalk.settings import setting
 from app.local_accounts import (
-    ADMIN_USERS_PATH, Reason, account_conflict, admin_write, get_user, require_admin, require_alternate_admin,
+    ADMIN_USERS_PATH, AdminChangeInput, account_conflict, admin_write, get_user, require_admin, require_alternate_admin,
     require_revision, revision_header, revoke_enrollment, revoke_sessions_and_codes, user_data,
 )
-from app.local_auth import AuthInput, LocalAuthRoute, auth_result, issue_local_web_session, limit_attempts, scan_only
+from app.local_auth import LocalAuthRoute, auth_result, issue_local_web_session, limit_attempts, scan_only
 from app.web_shell import identity_panel
 from app.web_auth import (
     PRIVATE_HEADERS, SESSION_COOKIE, SESSION_PATH, SESSION_TTL_SECONDS, STATE_COOKIE, AuthError, auth_connection,
@@ -32,16 +32,15 @@ from app.web_auth import (
 )
 
 
-class DingTalkBindingChange(AuthInput):
+class DingTalkBindingChange(AdminChangeInput):
     action: Literal["BIND", "REVOKE"]
     external_user_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)] | None = Field(
         None, alias="externalUserId",
     )
-    reason: Reason
 
     @model_validator(mode="after")
     def valid_change(self):
-        if (self.action == "BIND") != (self.external_user_id is not None) or not self.reason.isprintable():
+        if (self.action == "BIND") != (self.external_user_id is not None):
             raise ValueError("Invalid DingTalk login binding")
         if self.external_user_id is not None and not self.external_user_id.isprintable():
             raise ValueError("Invalid DingTalk employee ID")
@@ -301,7 +300,7 @@ def register_dingtalk_login(app: FastAPI, database_url: str, client: DingTalkCli
             if not scan_only():
                 transient["initialPassword"] = set_initial_password(connection, user, body.initial_password, trace)
             try:
-                selected = DingTalkBindingChange(action="BIND", externalUserId=employee.id, reason="管理员从企业通讯录选人开户")
+                selected = DingTalkBindingChange(action="BIND", externalUserId=employee.id)
             except ValidationError:
                 raise account_conflict(trace, "DINGTALK_DIRECTORY_ID_INVALID", "通讯录中的钉钉员工标识不符合绑定要求，请核对。") from None
             # 使用与账号管理相同的绑定规则和审计事务，绑定失败会一并回滚本次开户与密码写入。

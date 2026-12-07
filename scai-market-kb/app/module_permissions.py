@@ -8,8 +8,8 @@ from pydantic import Field, StringConstraints, model_validator
 
 from app.audit import append_audit
 from app.idempotency import complete_request, reserve_request
-from app.local_accounts import Reason, get_user, require_admin, revision_header
-from app.local_auth import AuthInput, LocalAuthRoute, auth_result
+from app.local_accounts import AdminChangeInput, get_user, require_admin, revision_header
+from app.local_auth import LocalAuthRoute, auth_result
 from app.module_access import effective_modules
 from app.policy_routes import key_digest, replay_response
 from app.web_auth import AuthError, auth_connection, digest_token
@@ -18,18 +18,16 @@ from app.web_auth import AuthError, auth_connection, digest_token
 ModuleCode = Annotated[str, StringConstraints(min_length=1, max_length=48, pattern=r"^[a-z][a-z_]*$")]
 
 
-class TemplateInput(AuthInput):
+class TemplateInput(AdminChangeInput):
     name: str = Field(min_length=1, max_length=80)
     modules: list[ModuleCode] = Field(max_length=100)
-    reason: Reason
 
 
-class AssignmentInput(AuthInput):
+class AssignmentInput(AdminChangeInput):
     mode: Literal["PERSONAL", "ROLE", "EXTEND"] = "PERSONAL"
     modules: list[ModuleCode] | None = Field(default=None, max_length=100)
     template_id: UUID | None = Field(default=None, alias="templateId", strict=False)
     template_revision: int | None = Field(default=None, alias="templateRevision", ge=1, le=2**63 - 1)
-    reason: Reason
 
     @model_validator(mode="after")
     def selection(self):
@@ -38,11 +36,10 @@ class AssignmentInput(AuthInput):
         return self
 
 
-class MembershipInput(AuthInput):
+class MembershipInput(AdminChangeInput):
     role_id: UUID = Field(alias="roleId", strict=False)
     role_revision: int = Field(alias="roleRevision", ge=1)
     member: bool
-    reason: Reason
 
 
 def invalid(trace, reason, message, status=400):
@@ -117,8 +114,6 @@ def register_module_permissions(app: FastAPI, url: str) -> None:
 
     def mutate(request, body, action, target, status, change, *, user_target=None):
         trace = request.state.trace_id
-        if not body.reason.isprintable():
-            raise invalid(trace, "MODULE_CHANGE_REASON_INVALID", "请填写有效的变更原因。")
         revision = revision_header(request, trace) if target else None
         key = key_digest(request, trace)
         fingerprint = digest_token(json.dumps([str(target), revision, body.model_dump(mode="json")], sort_keys=True))
@@ -129,9 +124,12 @@ def register_module_permissions(app: FastAPI, url: str) -> None:
             if replay:
                 return auth_result(replay_response(connection, slot, replay, trace), replay, status)
             before, data = change(connection, actor.user_id, revision, trace)
+            details = {"before": before, "response": data}
+            if body.reason is not None:
+                details["reason"] = body.reason
             append_audit(connection, actor_kind="USER", actor_user_id=actor.user_id, action=action, result="SUCCESS",
                          resource_id=UUID(data.get("userId") or data["id"]), trace_id=trace,
-                         details={"before": before, "reason": body.reason, "response": data})
+                         details=details)
             complete_request(connection, slot, trace, status_code=status)
         return auth_result(data, trace, status)
 
@@ -221,8 +219,8 @@ def register_module_permissions(app: FastAPI, url: str) -> None:
         def change(connection, _actor, revision, trace):
             modules = validated_modules(connection, body.modules, trace)
             name = body.name.strip()
-            if not name or not name.isprintable() or not body.reason.isprintable():
-                raise invalid(trace, "MODULE_TEMPLATE_NAME_INVALID", "请填写有效的模板名称及变更原因。")
+            if not name or not name.isprintable():
+                raise invalid(trace, "MODULE_TEMPLATE_NAME_INVALID", "请填写有效的模板名称。")
             previous = None
             if template_id:
                 row = connection.execute("SELECT revision,built_in FROM kb_permission_template WHERE id=%s FOR UPDATE", (template_id,)).fetchone()

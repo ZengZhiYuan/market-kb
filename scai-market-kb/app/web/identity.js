@@ -236,10 +236,9 @@ $('module-form').addEventListener('submit', (event) => {
   const modules = mode === 'ROLE' ? personalDraft : selectedModules();
   const template = moduleChoices.templates.find(({ id }) => id === $('module-template').value);
   const matches = template && [...modules].sort().join(',') === [...template.modules].sort().join(',');
-  const reason = event.currentTarget.elements.reason.value.trim();
   const assignment = matches ? { templateId: template.id, templateRevision: template.revision } : { modules };
   void perform(event.submitter, async () => {
-    const saved = await api(`${usersPath}/${userId}/module-permissions`, { method: 'PUT', body: { ...assignment, mode, reason }, revision });
+    const saved = await api(`${usersPath}/${userId}/module-permissions`, { method: 'PUT', body: { ...assignment, mode }, revision });
     if (selected?.userId === userId) {
       selectedPermission = saved;
       drawModuleTemplates(saved.templateId ?? '');
@@ -267,19 +266,14 @@ $('module-form').addEventListener('submit', (event) => {
 
 setupRoles({ api, perform, notice, onChange: () => { $('module-form').hidden = true; } });
 
-function updateRosterSelection() {
-  const { employeeId } = accountUi.getState();
-  for (const button of $('user-rows').querySelectorAll('[data-user-id]')) {
-    const active = button.dataset.userId === employeeId;
-    button.classList.toggle('active', active);
-    if (active) button.setAttribute('aria-current', 'true');
-    else button.removeAttribute('aria-current');
-  }
-  $('account-detail-empty').hidden = Boolean(employeeId);
+function showEmployeeList() {
+  clearCredential();
+  $('employee-list').hidden = false;
+  $('employee-detail').hidden = true;
+  $('employee-filter').elements.q.focus();
 }
 
-accountUi.subscribe(updateRosterSelection);
-
+$('employee-back').addEventListener('click', showEmployeeList);
 function selectUser(user) {
   clearCredential();
   const previous = selected?.userId === user.userId ? selected : null;
@@ -287,9 +281,12 @@ function selectUser(user) {
     spaceRoles: user.spaceRoles ?? previous?.spaceRoles ?? [],
     dingTalkLogin: Object.hasOwn(user, 'dingTalkLogin') ? user.dingTalkLogin : previous?.dingTalkLogin };
   accountUi.setState({ employeeId: user.userId });
+  $('employee-list').hidden = true;
+  $('employee-detail').hidden = false;
+  $('employee-detail-name').textContent = user.displayName + '的账号设置';
   $('edit-user').reset();
   $('edit-user').hidden = !activeModules.has('accounts');
-  $('edit-heading').textContent = `${user.displayName} · ${states[user.status]}`;
+  $('edit-heading').textContent = '基本信息 · ' + states[user.status];
   $('edit-user').elements.displayName.value = user.displayName;
   const issue = $('issue-token');
   issue.hidden = user.status === 'DISABLED' || user.loginMethod === 'DINGTALK' || !loginOptions.password;
@@ -413,29 +410,40 @@ async function saveSourceLink(userId, link, state) {
   if (selected?.userId === userId) selectUser(user);
 }
 
+let listRequest = 0;
+let employeeQuery = new URLSearchParams();
+
 async function loadUsers(append = false) {
-  const params = new URLSearchParams({ limit: '24' });
+  const version = ++listRequest;
+  const params = new URLSearchParams(employeeQuery);
+  params.set('limit', '24');
   if (append && nextCursor) params.set('cursor', nextCursor);
-  const data = await api(`${usersPath}?${params}`);
+  if (!append) {
+    nextCursor = null;
+    $('more-users').hidden = true;
+    $('employee-empty').hidden = true;
+  }
+  const data = await api(usersPath + '?' + params);
+  if (version !== listRequest) return;
   nextCursor = data.nextCursor;
   if (!append) $('user-rows').replaceChildren();
   for (const user of data.items) {
-    const row = document.createElement('li');
-    const button = document.createElement('button');
-    const name = document.createElement('span');
-    const status = document.createElement('small');
-    button.type = 'button';
-    button.className = 'list-group-item list-group-item-action';
-    button.dataset.userId = user.userId;
-    name.textContent = user.displayName;
-    if (user.loginName && user.loginName !== user.displayName) {
-      const login = document.createElement('small');
-      login.textContent = user.loginName;
-      name.append(login);
-    }
+    const row = $('user-rows').insertRow();
+    row.insertCell().textContent = user.displayName;
+    row.insertCell().textContent = user.loginName || '—';
+    row.insertCell().textContent = user.loginName ? (user.loginMethod === 'DINGTALK' ? '钉钉扫码' : '账号密码') : '—';
+    row.insertCell().textContent = user.roleNames.join('、') || '—';
+    const status = document.createElement('span');
+    status.className = 'identity-badge';
+    status.dataset.tone = user.status === 'ACTIVE' ? 'ok' : 'muted';
     status.textContent = states[user.status];
-    status.className = 'badge rounded-pill text-bg-light';
-    button.append(name, status);
+    row.insertCell().append(status);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'admin-row-action';
+    button.textContent = '账号设置';
+    button.setAttribute('aria-label', '设置账号 ' + user.displayName);
+    button.dataset.userId = user.userId;
     button.addEventListener('click', () => perform(button, async () => {
       const path = `${usersPath}/${user.userId}`;
       const request = accountUi.getState().selectionRequest + 1;
@@ -445,14 +453,34 @@ async function loadUsers(append = false) {
       ]);
       if (accountUi.getState().selectionRequest !== request) return;
       selectUser({ ...account, ...identity });
-      Tab.getOrCreateInstance($('account-detail-tab')).show();
+      $('employee-back').focus();
     }));
-    row.append(button);
-    $('user-rows').append(row);
+    row.insertCell().append(button);
   }
-  updateRosterSelection();
+  $('employee-empty').hidden = $('user-rows').rows.length > 0;
   $('more-users').hidden = !nextCursor;
 }
+
+function filterEmployees() {
+  const form = $('employee-filter');
+  employeeQuery = new URLSearchParams();
+  if (form.elements.q.value.trim()) employeeQuery.set('q', form.elements.q.value.trim());
+  if (form.elements.status.value) employeeQuery.set('status', form.elements.status.value);
+  return loadUsers();
+}
+
+$('employee-filter').addEventListener('submit', (event) => {
+  event.preventDefault();
+  void perform(event.submitter, filterEmployees);
+});
+$('employee-filter').addEventListener('reset', () => queueMicrotask(() =>
+  void perform($('employee-filter').querySelector('[type="reset"]'), filterEmployees)));
+$('account-detail-tab').addEventListener('shown.bs.tab', () => {
+  if (!$('employee-list').hidden) void perform($('account-detail-tab'), () => loadUsers());
+});
+$('account-detail-tab').addEventListener('hidden.bs.tab', () => {
+  accountUi.setState(({ selectionRequest }) => ({ selectionRequest: selectionRequest + 1 }));
+});
 
 async function showSession() {
   $('guest').hidden = true;
@@ -720,18 +748,25 @@ function resetDepartment(trail) {
   employeeStatus();
 }
 
+function chooseOnboarding(manual) {
+  $('manual-onboarding').hidden = !manual;
+  $('dingtalk-onboarding').hidden = manual;
+  $('onboard-manual').setAttribute('aria-pressed', String(manual));
+  $('onboard-directory').setAttribute('aria-pressed', String(!manual));
+}
+$('onboard-manual').addEventListener('click', () => chooseOnboarding(true));
+$('onboard-directory').addEventListener('click', () => chooseOnboarding(false));
+
 function updateAccountOnboarding() {
   const canCreate = adminPage && session?.systemAdmin && activeModules.has('accounts');
-  // 仅在首次显示或切换到只支持手动开户时展开，保留管理员之后的折叠选择。
-  if (canCreate && !loginOptions.dingtalkScan && ($('account-onboarding').hidden || !$('dingtalk-onboarding').hidden)) {
-    $('manual-onboarding').open = true;
-  }
+  const manual = !loginOptions.dingtalkScan || (!$('account-onboarding').hidden && !$('manual-onboarding').hidden);
   $('account-onboarding').hidden = !canCreate;
   $('account-onboarding-tab').hidden = !canCreate;
+  $('onboarding-methods').hidden = !loginOptions.dingtalkScan;
   if (!canCreate && $('account-onboarding-tab').classList.contains('active')) {
     Tab.getOrCreateInstance($('account-detail-tab')).show();
   }
-  $('dingtalk-onboarding').hidden = !(canCreate && loginOptions.dingtalkScan);
+  chooseOnboarding(manual);
   if ($('dingtalk-onboarding').hidden) {
     resetEmployeeSearch();
     $('dingtalk-search-name').value = '';
@@ -1093,13 +1128,12 @@ $('edit-user').addEventListener('submit', (event) => {
   event.preventDefault();
   const { value } = event.submitter;
   const form = new FormData(event.currentTarget);
-  const reason = form.get('reason');
   void perform(event.submitter, async () => {
     clearCredential();
     const path = `${usersPath}/${selected.userId}`;
     const revision = selected.revision;
     if (value === 'ACTIVATE' || value === 'RESET') {
-      const data = await api(`${path}/enrollment`, { method: 'POST', body: { kind: value, reason }, revision });
+      const data = await api(`${path}/enrollment`, { method: 'POST', body: { kind: value }, revision });
       selectUser(data);
       if (data.token) {
         $('issued-token').value = data.token;
@@ -1107,7 +1141,7 @@ $('edit-user').addEventListener('submit', (event) => {
         $('issued-credential').hidden = false;
       }
     } else {
-      const body = value === 'SAVE' ? { displayName: form.get('displayName'), reason } : { status: value, reason };
+      const body = value === 'SAVE' ? { displayName: form.get('displayName') } : { status: value };
       const user = await api(path, { method: 'PATCH', body, revision });
       selectUser(user);
     }
@@ -1126,10 +1160,10 @@ $('bind-source').addEventListener('submit', (event) => {
 $('bind-dingtalk-login').addEventListener('submit', (event) => {
   event.preventDefault();
   const { userId, revision } = selected;
-  const { externalUserId, reason } = Object.fromEntries(new FormData(event.currentTarget));
+  const { externalUserId } = Object.fromEntries(new FormData(event.currentTarget));
   const action = event.submitter.value;
   if (action === 'BIND' && !externalUserId.trim()) return notice('请填写钉钉企业员工 ID。');
-  const body = action === 'BIND' ? { action, externalUserId, reason } : { action, reason };
+  const body = action === 'BIND' ? { action, externalUserId } : { action };
   void perform(event.submitter, async () => {
     const account = await api(`${usersPath}/${userId}/dingtalk-login`, { method: 'POST', body, revision });
     if (selected?.userId === userId) selectUser(account);
@@ -1143,9 +1177,8 @@ $('configure-spaces').addEventListener('submit', (event) => {
   const { userId, revision } = selected;
   const chosen = Array.from(form.querySelectorAll('[data-space-id]')).filter(({ value }) => value)
     .map((field) => ({ spaceId: field.dataset.spaceId, role: field.value }));
-  const reason = form.elements.reason.value;
   void perform(event.submitter, async () => {
-    const data = await api(`${usersPath}/${userId}/space-roles`, { method: 'PUT', body: { roles: chosen, reason }, revision });
+    const data = await api(`${usersPath}/${userId}/space-roles`, { method: 'PUT', body: { roles: chosen }, revision });
     if (selected?.userId === userId) selectUser({ ...selected, revision: data.revision, spaceRoles: data.roles });
     notice('空间角色已保存。');
   });

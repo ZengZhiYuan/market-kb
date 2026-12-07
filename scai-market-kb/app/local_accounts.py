@@ -47,29 +47,31 @@ class UserCreate(NamedLoginInput):
         return value
 
 
-class UserUpdate(AuthInput):
+class AdminChangeInput(AuthInput):
+    reason: Reason | None = None
+
+    @field_validator("reason")
+    @classmethod
+    def printable_reason(cls, value: str | None) -> str | None:
+        if value is not None and not value.isprintable():
+            raise ValueError("Invalid change reason")
+        return value
+
+
+class UserUpdate(AdminChangeInput):
     display_name: DisplayName | None = Field(None, alias="displayName")
     status: Literal["ACTIVE", "DISABLED"] | None = None
-    reason: Reason
 
     @model_validator(mode="after")
     def valid_change(self):
-        if ((self.display_name is None and self.status is None) or not self.reason.isprintable()
+        if ((self.display_name is None and self.status is None)
                 or (self.display_name is not None and not self.display_name.isprintable())):
             raise ValueError("Invalid account change")
         return self
 
 
-class EnrollmentIssue(AuthInput):
+class EnrollmentIssue(AdminChangeInput):
     kind: Literal["ACTIVATE", "RESET"]
-    reason: Reason
-
-    @field_validator("reason")
-    @classmethod
-    def validate_reason(cls, value: str) -> str:
-        if not value.isprintable():
-            raise ValueError("Invalid enrollment reason")
-        return value
 
 
 def account_conflict(trace: str, reason: str, message: str) -> AuthError:
@@ -261,7 +263,7 @@ def admin_write(request: Request, database_url: str, action: str, body: AuthInpu
             return auth_result(recorded[0], replay, status)
         data, transient = change(connection, actor.user_id, trace)
         details = {"response": data}
-        if "reason" in inputs:
+        if inputs.get("reason") is not None:
             details["reason"] = inputs["reason"]
         append_audit(connection, actor_kind="USER", actor_user_id=actor.user_id, action=action, result="SUCCESS",
                      resource_id=UUID(data["userId"]), trace_id=trace, details=details)
@@ -273,14 +275,23 @@ def register_local_accounts(app: FastAPI, database_url: str) -> None:
     router = APIRouter(prefix=ADMIN_USERS_PATH, route_class=LocalAuthRoute)
 
     @router.get("")
-    def list_users(request: Request, cursor: UUID | None = None, limit: int = Query(50, ge=1, le=100)) -> JSONResponse:
+    def list_users(request: Request, cursor: UUID | None = None, limit: int = Query(50, ge=1, le=100),
+                   q: str = Query("", max_length=128), status: Literal["ACTIVE", "PENDING", "DISABLED"] | None = None) -> JSONResponse:
         trace = request.state.trace_id
         with auth_connection(database_url, trace) as connection:
             require_admin(connection, request, trace)
             with connection.cursor(row_factory=dict_row) as rows:
-                data = rows.execute(f"SELECT {USER_FIELDS} FROM kb_user WHERE (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT %s",
-                                    (cursor, cursor, limit + 1)).fetchall()
-        return auth_result({"items": [user_data(row) for row in data[:limit]],
+                data = rows.execute(f"""
+                    SELECT {USER_FIELDS}, ARRAY(
+                        SELECT t.name FROM kb_permission_role_member m
+                        JOIN kb_permission_template t ON t.id=m.template_id
+                        WHERE m.user_id=u.id ORDER BY t.name,t.id
+                    ) AS roles FROM kb_user u
+                    WHERE (%s::uuid IS NULL OR id>%s) AND (%s::text IS NULL OR status=%s)
+                      AND (%s='' OR strpos(lower(display_name),lower(%s))>0 OR strpos(lower(login_name),lower(%s))>0)
+                    ORDER BY id LIMIT %s
+                """, (cursor, cursor, status, status, q.strip(), q.strip(), q.strip(), limit + 1)).fetchall()
+        return auth_result({"items": [{**user_data(row), "roleNames": row["roles"]} for row in data[:limit]],
                             "nextCursor": str(data[limit - 1]["id"]) if len(data) > limit else None}, trace)
 
     @router.get("/{user_id}")

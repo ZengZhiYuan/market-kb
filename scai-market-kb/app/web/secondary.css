@@ -106,12 +106,8 @@
 .identity-main:has(#guest:not([hidden])) { margin-top: 64px; }
 #notice { margin-bottom: 24px; overflow-wrap: anywhere; }
 .identity-main:has(#guest:not([hidden])) #notice { max-width: 440px; margin-inline: auto; }
-.identity-admin {
-  display: grid;
-  grid-template-columns: minmax(224px, 272px) minmax(0, 1fr);
-  align-items: start;
-  column-gap: 40px;
-}
+.identity-main:has(#admin-users:not([hidden])) { max-width: var(--secondary-width); }
+.identity-admin { min-width: 0; }
 #profile { max-width: 1060px; margin-inline: auto; }
 .profile-identity {
   display: flex;
@@ -189,36 +185,39 @@
 .profile-directory-empty, .profile-directory-footer { padding: 14px 20px; }
 .kb-secondary .identity-users .badge { color: var(--muted) !important; font-size: 12px; }
 
-.account-page-heading { grid-column: 1 / -1; }
-.account-roster {
-  background: var(--wash);
-  border-radius: 12px;
-  padding: 20px;
-}
-.account-roster .identity-users { max-height: min(60vh, 660px); overflow-y: auto; }
-.account-roster .list-group-item {
-  align-items: center;
-  min-height: 52px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  padding: 8px;
-}
-.account-roster button span small { display: block; font-size: 12px; }
 .account-workspace { min-width: 0; }
 .account-workspace .nav-tabs { gap: 4px; }
-.account-workspace .nav-link { border-radius: 8px 8px 0 0; color: var(--muted); }
-.account-workspace .nav-link.active { color: var(--ink); font-weight: 600; }
-.account-workspace .tab-pane { padding-top: 24px; }
-.account-detail-fields { display: grid; gap: 24px; }
-.account-detail-fields > :not(:first-child) { max-width: 760px; }
-.account-detail-fields > :is(form, section) + :is(form, section) { padding-top: 24px; border-top: 1px solid var(--line); }
-#account-detail-empty {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 56px;
-  color: var(--muted);
-}
+.account-workspace .nav-link { border: 0; border-radius: 0; padding: 10px 16px; color: var(--muted); }
+.account-workspace .nav-link.active { color: var(--accent); box-shadow: inset 0 -2px var(--accent); font-weight: 600; }
+.account-workspace .tab-pane { padding-top: 20px; }
+.admin-surface, #account-onboarding { min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--white); }
+.admin-section-head, .admin-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 14px 20px; }
+.admin-section-head { justify-content: space-between; min-height: 62px; border-bottom: 1px solid var(--line); }
+.admin-section-head h2 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
+.admin-toolbar { background: var(--wash); border-bottom: 1px solid var(--line); }
+.admin-toolbar .form-control { width: min(100%, 300px); }
+.admin-toolbar .form-select { width: auto; }
+.admin-table-wrap { overflow-x: auto; border-radius: 0 0 12px 12px; }
+.admin-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.admin-table :is(th, td) { text-align: center; padding: 12px 14px; border-bottom: 1px solid var(--line-soft); }
+.admin-table th { color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.admin-table :is(th, td):first-child { text-align: left; padding-left: 20px; }
+.admin-table tbody tr:last-child td { border-bottom: 0; }
+.admin-table tbody tr:hover { background: var(--wash); }
+.admin-table td { overflow-wrap: anywhere; }
+.admin-table td:last-child { white-space: nowrap; }
+.admin-table .admin-row-action { border: 0; border-radius: 5px; padding: 5px 8px; color: var(--accent); background: transparent; font-weight: 550; }
+.admin-row-action:hover { text-decoration: underline; }
+.admin-empty, #more-users { margin: 14px 20px; }
+.account-detail-fields { display: grid; }
+.account-detail-fields > :is(form, section), #role-detail > :is(form,section) { padding: 20px; min-width: 0; }
+.account-detail-fields > :is(form, section) + :is(form, section) { border-top: 1px solid var(--line); }
+#role-detail .identity-form, .account-detail-fields .identity-form { max-width: 840px; }
+#account-onboarding { gap: 0; }
+.onboarding-methods { display: flex; gap: 8px; flex-wrap: wrap; padding: 16px 20px; }
+.onboarding-methods [aria-pressed="true"] { background: var(--selected); border-color: var(--accent); color: var(--accent); }
+#manual-onboarding { padding: 16px 20px 24px; }
+#manual-onboarding .identity-form { max-width: 620px; margin-top: 16px; }
 #space-role-rows { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
 #module-options .form-check-input { flex: none; }
 
@@ -420,7 +419,6 @@
 
 @media (max-width: 900px) {
   .kb-secondary { --secondary-gutter: 20px; }
-  .identity-admin { column-gap: 24px; }
   .kb-dingtalk .secondary-workspace { grid-template-columns: minmax(0, 1fr); }
   .kb-dingtalk .sidebar { gap: 4px; }
   .kb-dingtalk .sidebar-nav { flex-flow: row wrap; overflow: visible; }
@@ -431,11 +429,14 @@
 @media (max-width: 700px) {
   .kb-secondary { --secondary-gutter: 16px; }
   .identity-main { margin-top: 24px; }
-  .profile-layout, .identity-admin { grid-template-columns: minmax(0, 1fr); row-gap: 20px; }
+  .profile-layout { grid-template-columns: minmax(0, 1fr); row-gap: 20px; }
   .profile-identity { padding: 16px; margin-bottom: 20px; }
   .profile-panel-heading { padding-inline: 16px; }
   .account-page-heading { margin-bottom: 0; }
-  .account-roster .identity-users { max-height: 232px; }
+  .admin-table th, .admin-table td { padding: 10px 8px; }
+  #employee-list .admin-table { min-width: 560px; }
+  .admin-toolbar, .admin-section-head { padding: 12px; }
+  .admin-toolbar .form-control { width: 100%; }
   .kb-dingtalk #categories { padding-inline: 4px; }
   .kb-app .workspace { display: block; }
   .kb-app .site-header { gap: 8px 12px; }

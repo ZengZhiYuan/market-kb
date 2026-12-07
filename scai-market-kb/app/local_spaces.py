@@ -9,7 +9,7 @@ from pydantic import Field, model_validator
 
 from app.audit import append_audit
 from app.idempotency import complete_request, reserve_request
-from app.local_accounts import Reason, require_admin, require_revision, revision_header
+from app.local_accounts import AdminChangeInput, require_admin, require_revision, revision_header
 from app.local_auth import AuthInput, LocalAuthRoute, auth_result, lock_local_web_actor, read_local_session
 from app.policy_routes import key_digest, replay_response
 from app.module_access import effective_modules, require_any_module, require_module
@@ -30,14 +30,13 @@ class SpaceRole(AuthInput):
     role: Role
 
 
-class ReplaceSpaceRoles(AuthInput):
+class ReplaceSpaceRoles(AdminChangeInput):
     roles: list[SpaceRole] = Field(max_length=1000)
-    reason: Reason
 
     @model_validator(mode="after")
     def validate_roles(self):
-        if len({role.space_id for role in self.roles}) != len(self.roles) or not self.reason.isprintable():
-            raise ValueError("Space IDs must be unique and the reason printable")
+        if len({role.space_id for role in self.roles}) != len(self.roles):
+            raise ValueError("Space IDs must be unique")
         return self
 
 
@@ -185,8 +184,9 @@ def register_local_spaces(app: FastAPI, database_url: str) -> None:
             after = local_role_assignments(connection, user)
             details = {"before": before, "after": after, "response": data}
             if isinstance(body, ReplaceSpaceRoles):
-                details["reason"] = body.reason
                 data["roles"] = after
+                if body.reason is not None:
+                    details["reason"] = body.reason
             append_audit(connection, actor_kind="USER", actor_user_id=actor.user_id, action=action, result="SUCCESS",
                          space_id=space, resource_id=resource, trace_id=trace, details=details)
             complete_request(connection, slot, trace)

@@ -107,11 +107,6 @@
         <h1>员工账号管理</h1>
         <a class="btn btn-outline-secondary" href="/kb/account"><span data-icon="left"></span>我的账号</a>
       </header>
-      <aside class="account-roster identity-section" aria-labelledby="account-roster-heading">
-        <h2 id="account-roster-heading">已有账号</h2>
-        <ul id="user-rows" class="identity-users list-group list-group-flush"></ul>
-        <button type="button" id="more-users" hidden class="btn btn-outline-secondary">加载更多</button>
-      </aside>
       <div class="account-workspace">
         <div class="nav nav-tabs" role="tablist" aria-label="账号管理操作">
           <button class="nav-link active" id="account-detail-tab" type="button" data-bs-toggle="tab" data-bs-target="#account-detail-panel" role="tab" aria-controls="account-detail-panel" aria-selected="true">账号设置</button>
@@ -120,12 +115,23 @@
         </div>
         <div class="tab-content">
           <div class="tab-pane active" id="account-detail-panel" role="tabpanel" aria-labelledby="account-detail-tab" tabindex="0">
-            <div class="account-detail-fields">
-              <p id="account-detail-empty" class="identity-note"><span data-icon="building"></span>选择一个员工账号以查看设置。</p>
+            <section id="employee-list" class="admin-surface" aria-labelledby="employee-list-title">
+              <header class="admin-section-head"><h2 id="employee-list-title">员工列表</h2></header>
+              <form id="employee-filter" class="admin-toolbar" role="search" aria-label="筛选员工">
+                <input type="search" name="q" maxlength="128" placeholder="搜索员工姓名或登录名" aria-label="员工姓名或登录名" class="form-control">
+                <select name="status" class="form-select" aria-label="账号状态"><option value="">全部状态</option><option value="ACTIVE">有效</option><option value="PENDING">待激活</option><option value="DISABLED">已停用</option></select>
+                <button type="submit" class="btn btn-primary">查询</button>
+                <button type="reset" class="btn btn-outline-secondary">重置</button>
+              </form>
+              <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>员工姓名</th><th>登录名</th><th>主登录方式</th><th>所属角色</th><th>状态</th><th>操作</th></tr></thead><tbody id="user-rows"></tbody></table></div>
+              <p id="employee-empty" class="admin-empty" role="status" hidden>没有匹配的员工。</p>
+              <button type="button" id="more-users" hidden class="btn btn-outline-secondary">加载更多员工</button>
+            </section>
+            <div id="employee-detail" class="account-detail-fields admin-surface" hidden>
+              <header class="admin-section-head"><h2 id="employee-detail-name">账号设置</h2><button id="employee-back" class="btn btn-outline-secondary" type="button">返回员工列表</button></header>
                 <form id="edit-user" class="identity-form" method="post" hidden>
                   <h2 id="edit-heading">管理账号</h2>
                   <label>员工姓名<input name="displayName" maxlength="128" required class="form-control"></label>
-                  <label>变更原因<input name="reason" maxlength="500" required class="form-control"></label>
                   <div class="identity-actions">
                     <button type="submit" value="SAVE" class="btn btn-outline-secondary">保存姓名</button>
                     <button type="submit" class="primary btn btn-primary" id="issue-token" value="ACTIVATE">签发激活凭据</button>
@@ -144,7 +150,6 @@
                   <p id="dingtalk-login-verified" class="identity-note" hidden></p>
                   <p class="identity-note">绑定后员工可通过钉钉扫码登录知识库；撤销或更换身份时会同步撤销该员工已有的 DWS 工作台授权。</p>
                   <label>钉钉企业员工 ID<input name="externalUserId" autocomplete="off" maxlength="256" class="form-control"></label>
-                  <label>核验依据或变更原因<input name="reason" autocomplete="off" maxlength="500" required class="form-control"></label>
                   <div class="identity-actions"><button class="primary btn btn-primary" type="submit" value="BIND">保存绑定</button><button type="submit" value="REVOKE" id="revoke-dingtalk-login" hidden class="btn btn-outline-secondary">撤销绑定</button></div>
                 </form>
                 <section id="source-links" class="identity-section" hidden>
@@ -164,7 +169,6 @@
                   <p id="space-config-empty" class="identity-note" hidden></p>
                   <form id="configure-spaces" class="identity-form" method="post" hidden>
                     <div id="space-role-rows" class="identity-section"></div>
-                    <label>变更原因<input name="reason" autocomplete="off" maxlength="500" required class="form-control"></label>
                     <div class="identity-actions"><button class="primary btn btn-primary" type="submit">保存空间角色</button></div>
                   </form>
                 </section>
@@ -179,40 +183,48 @@
                     </select></label>
                     <label>个人权限模板<select id="module-template" class="form-select"></select></label>
                     <div id="module-options" class="module-options" role="group" aria-label="功能模块"></div>
-                    <label>变更原因<input name="reason" maxlength="500" required class="form-control"></label>
                     <div class="identity-actions"><button type="submit" class="primary btn btn-primary">保存员工权限</button></div>
                   </form>
                 </section>
             </div>
           </div>
           <div class="tab-pane" id="roles-panel" role="tabpanel" aria-labelledby="roles-tab" tabindex="0">
+            <section id="role-list" class="admin-surface">
+              <header class="admin-section-head"><h2>角色列表</h2><button id="role-new" type="button" class="btn btn-primary" disabled>新增角色</button></header>
+              <div class="admin-toolbar"><input id="role-search" type="search" class="form-control" placeholder="搜索角色名称" aria-label="搜索角色名称"></div>
+              <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>角色名称</th><th>类型</th><th>权限项数</th><th>操作</th></tr></thead><tbody id="role-rows"></tbody></table></div>
+              <p id="role-empty" class="admin-empty" role="status" hidden>没有匹配的角色。</p>
+            </section>
+            <section id="role-detail" class="admin-surface" hidden>
+              <header class="admin-section-head"><h2 id="role-detail-title">角色权限</h2><button id="role-back" type="button" class="btn btn-outline-secondary">返回角色列表</button></header>
             <form id="role-form" class="identity-form account-card" hidden>
-              <h2>角色权限</h2>
-              <label>选择角色<select id="role-choice" class="form-select"></select></label>
               <label>角色名称<input name="name" maxlength="80" required class="form-control"></label>
               <div id="role-tree" class="module-options" role="group" aria-label="角色权限"></div>
-              <label>变更原因<input name="reason" maxlength="500" required class="form-control"></label>
               <div class="identity-actions">
                 <button id="role-save" type="submit" class="btn btn-primary">保存角色</button>
                 <button id="role-copy" type="button" class="btn btn-outline-secondary">另存为新角色</button>
               </div>
             </form>
             <section id="role-members" class="identity-section account-card" hidden>
-              <h2>角色成员</h2>
               <p class="identity-note">员工可加入多个角色，权限取并集。加入时，使用个人设置的员工会切换为跟随角色。移除最后一个角色后，跟随角色的员工将没有角色权限。</p>
               <form id="member-filter" class="identity-actions">
                 <select id="member-scope" class="form-select" aria-label="人员范围"><option value="true">已加入成员</option><option value="false">查找员工并添加</option></select>
                 <input id="member-search" type="search" class="form-control" aria-label="搜索员工" placeholder="员工姓名或登录名">
                 <button type="submit" class="btn btn-outline-secondary">查询</button>
               </form>
-              <label>成员变更原因<input id="member-reason" class="form-control" maxlength="500"></label>
               <ul id="role-member-rows" class="list-group"></ul>
               <p id="member-empty" class="identity-note" hidden>没有符合条件的员工。</p>
               <button id="member-more" type="button" class="btn btn-outline-secondary" hidden>加载更多</button>
             </section>
+            </section>
           </div>
           <div class="tab-pane" id="account-onboarding-panel" role="tabpanel" aria-labelledby="account-onboarding-tab" tabindex="0">
             <div id="account-onboarding" class="identity-section" hidden>
+              <header class="admin-section-head"><h2>开通员工账号</h2></header>
+              <div id="onboarding-methods" class="onboarding-methods" role="group" aria-label="开户方式">
+                <button type="button" class="btn btn-outline-secondary" id="onboard-directory" aria-pressed="true">钉钉通讯录开户</button>
+                <button type="button" class="btn btn-outline-secondary" id="onboard-manual" aria-pressed="false">手动开户</button>
+              </div>
               <section id="dingtalk-onboarding" class="account-card picker-card" hidden>
                 <fieldset id="dingtalk-employee-controls" aria-labelledby="dingtalk-onboarding-heading">
                   <div class="picker-heading">
@@ -272,14 +284,14 @@
                   <p class="identity-note">该账号同时支持「账号密码」和「钉钉扫码」两种方式登录，后续也可在账号详情中重置密码。</p>
                 </div>
               </section>
-              <details id="manual-onboarding" class="account-card"><summary>手动开户</summary>
+              <section id="manual-onboarding" class="account-card" hidden><h2>手动开户</h2>
               <form id="create-user" class="identity-form" method="post">
                 <label>登录名<input name="loginName" autocomplete="off" maxlength="128" required class="form-control"></label>
                 <label>员工姓名<input name="displayName" autocomplete="off" maxlength="128" required class="form-control"></label>
                 <label>历史用户 ID（选填）<input name="existingUserId" autocomplete="off" maxlength="36" class="form-control"></label>
                 <div class="identity-actions"><button class="primary btn btn-primary" type="submit">创建账号</button></div>
               </form>
-              </details>
+              </section>
             </div>
           </div>
         </div>

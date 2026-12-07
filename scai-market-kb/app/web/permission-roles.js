@@ -5,8 +5,7 @@ const rolesPath = '/api/v1/admin/module-templates';
 
 export function setupRoles({ api, perform, notice, onChange }) {
   const form = $('role-form');
-  const choice = $('role-choice');
-  let catalog, roles, current;
+  let catalog, roles = [], current;
   let requestId = 0;
   let nextCursor, filter;
 
@@ -42,11 +41,9 @@ export function setupRoles({ api, perform, notice, onChange }) {
       action.className = 'btn btn-outline-secondary';
       action.textContent = person.member ? '移出角色' : '加入角色';
       action.addEventListener('click', () => void perform(action, async () => {
-        const reason = $('member-reason').value.trim();
-        if (!reason) throw new Error('请填写成员变更原因。');
         await api(`/api/v1/admin/users/${person.userId}/role-membership`, {
           method: 'PUT', revision: person.revision,
-          body: { roleId: role.id, roleRevision: role.revision, member: !person.member, reason },
+          body: { roleId: role.id, roleRevision: role.revision, member: !person.member },
         });
         onChange();
         notice(person.name + (person.member ? '已移出' : '已加入') + '「' + role.name + '」。');
@@ -60,35 +57,70 @@ export function setupRoles({ api, perform, notice, onChange }) {
     $('member-empty').hidden = !!$('role-member-rows').childElementCount;
   }
 
-  async function selectRole() {
+  async function openRole(role, members = false) {
     ++requestId;
-    current = roles.find((role) => role.id === choice.value);
+    current = role;
+    $('role-list').hidden = true;
+    $('role-detail').hidden = false;
+    $('role-detail-title').textContent = role ? role.name + (members ? ' · 成员管理' : ' · 角色权限') : '新增角色';
+    form.hidden = members;
+    $('role-members').hidden = !members;
+    $('role-back').focus();
+    if (members) {
+      $('member-search').value = '';
+      $('member-scope').value = 'true';
+      await loadMembers();
+      return;
+    }
     form.elements.namedItem('name').value = current?.name ?? '';
-    form.elements.reason.value = '';
     $('role-save').hidden = Boolean(current?.builtIn);
     $('role-copy').hidden = !current;
     permissionTree($('role-tree'), catalog, current?.modules ?? []);
-    $('role-members').hidden = !current;
-    $('member-search').value = $('member-reason').value = '';
-    $('member-scope').value = 'true';
-    if (current) await loadMembers();
   }
 
-  function showChoices(id) {
-    choice.replaceChildren(new Option('新建角色', ''), ...roles.map((r) => new Option(r.name + (r.builtIn ? '（内置）' : ''), r.id)));
-    choice.value = id;
+  function drawList() {
+    const rows = $('role-rows');
+    const search = $('role-search').value.trim().toLocaleLowerCase();
+    rows.replaceChildren();
+    for (const role of roles.filter((r) => r.name.toLocaleLowerCase().includes(search))) {
+      const row = rows.insertRow();
+      row.insertCell().textContent = role.name;
+      row.insertCell().textContent = role.builtIn ? '内置角色' : '自定义角色';
+      row.insertCell().textContent = role.modules.length + ' 项';
+      const actions = row.insertCell();
+      for (const [label, members] of [['配置权限', false], ['管理成员', true]]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'admin-row-action';
+        button.textContent = label;
+        button.setAttribute('aria-label', label + ' ' + role.name);
+        button.addEventListener('click', () => void perform(button, () => openRole(role, members)));
+        actions.append(button);
+      }
+    }
+    $('role-empty').hidden = rows.rows.length > 0;
+  }
+  function showList() {
+    ++requestId;
+    current = null;
+    $('role-list').hidden = false;
+    $('role-detail').hidden = form.hidden = $('role-members').hidden = true;
+    drawList();
   }
   $('roles-tab').addEventListener('shown.bs.tab', () => void perform($('roles-tab'), async () => {
-    form.hidden = $('role-members').hidden = true;
-    ++requestId;
+    roles = [];
+    showList();
+    $('role-empty').hidden = true;
+    $('role-new').disabled = true;
     const data = await api('/api/v1/admin/module-permissions');
     catalog = data.modules;
     roles = data.templates;
-    showChoices(current?.id ?? roles[0]?.id ?? '');
-    form.hidden = false;
-    await selectRole();
+    drawList();
+    $('role-new').disabled = false;
   }));
-  choice.addEventListener('change', () => void perform(choice, selectRole));
+  $('role-search').addEventListener('input', drawList);
+  $('role-back').addEventListener('click', () => { showList(); $('role-search').focus(); });
+  $('role-new').addEventListener('click', () => void perform($('role-new'), () => openRole(null)));
   async function save(copy) {
     const role = current;
     const edit = role && !copy;
@@ -96,16 +128,17 @@ export function setupRoles({ api, perform, notice, onChange }) {
     if (!form.reportValidity()) return;
     const name = form.elements.namedItem('name').value.trim();
     if (copy && name === role.name) throw new Error('请为新角色填写不同的名称。');
-    const body = { name, modules: new FormData(form).getAll('module'), reason: form.elements.reason.value.trim() };
+    const body = { name, modules: new FormData(form).getAll('module') };
     const saved = await api(edit ? rolesPath + '/' + role.id : rolesPath, {
       body, method: edit ? 'PUT' : 'POST', revision: edit ? role.revision : undefined,
     });
     roles = [...roles.filter((r) => r.id !== saved.id), saved];
     onChange();
     notice('角色「' + saved.name + '」已保存。');
-    if (current !== role) return;
-    showChoices(saved.id);
-    await selectRole();
+    if (current !== role || $('role-detail').hidden) return;
+    $('role-search').value = '';
+    showList();
+    $('role-search').focus();
   }
   form.addEventListener('submit', (event) => {
     event.preventDefault();

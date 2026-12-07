@@ -21,7 +21,7 @@
       <summary class="profile" aria-label="账号菜单"><span id="avatar" class="avatar" aria-hidden="true"></span><span id="username"></span><span data-icon="down"></span></summary>
       <div class="dropdown-menu show account-actions">
         <a id="account-link" class="dropdown-item" href="/kb/account" hidden>我的账号</a>
-        <a id="dingtalk-workspace" class="dropdown-item" href="/kb/dingtalk" hidden><span data-icon="chat"></span>钉钉工作台</a>
+        <a id="dingtalk-workspace" class="dropdown-item" href="/kb/dingtalk" hidden>钉钉工作台</a>
         <a id="user-admin-link" class="dropdown-item" href="/kb/admin/users" hidden>账号管理</a>
         <button id="global-jobs" type="button" class="dropdown-item" hidden>采集运维</button>
         <button id="logout" type="button" class="dropdown-item">退出</button>
@@ -57,7 +57,8 @@
       </nav>
     </aside>
 
-    <main class="content">
+    <div id="collection-progress" class="collection-progress" role="status" hidden><span class="visually-hidden">正在加载资料…</span></div>
+    <main class="content" id="workspace-content" aria-busy="false">
       <div class="folder-navigation" id="folder-navigation" hidden>
         <button type="button" id="folder-up" class="btn btn-outline-secondary"><span data-icon="left"></span>返回上一级</button>
         <nav id="breadcrumb" aria-label="目录路径"><ol class="folder-path" id="folder-path"></ol></nav>

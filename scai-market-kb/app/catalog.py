@@ -111,20 +111,24 @@ def inherited_folder_path(access: ItemAccess, parent_id: UUID | None) -> bool:
 def item_metadata(access: ItemAccess, decisions: list[ItemRead]) -> list[dict]:
     if not decisions:
         return []
-    metadata = {key: (title, platform) for key, title, platform in access.connection.execute(
-        """
-        SELECT i.id, i.title, c.provider FROM kb_item i
+    source_column = "v.declared_source_platform" if access.local_source_identity else "NULL"
+    rows = access.connection.execute(
+        f"""
+        SELECT i.id, i.title, c.provider, {source_column}
+        FROM unnest(%s::uuid[], %s::uuid[]) AS allowed(item_id, version_id)
+        JOIN kb_item i ON i.id = allowed.item_id
+        LEFT JOIN kb_version v ON v.id = allowed.version_id AND v.item_id = i.id
         LEFT JOIN source_object s ON s.id = coalesce(i.source_object_id, i.message_source_object_id)
         LEFT JOIN kb_meeting m ON m.id = i.meeting_id
         LEFT JOIN source_connection c ON c.id = coalesce(s.connection_id, m.connection_id)
-        WHERE i.id = ANY(%s)
         """,
-        ([decision.item_id for decision in decisions],),
-    ).fetchall()}
+        ([decision.item_id for decision in decisions], [decision.version_id for decision in decisions]),
+    ).fetchall()
+    metadata = {row[0]: row[1:] for row in rows}
     items = []
     for decision in decisions:
         item = access.item(decision.item_id)
-        title, platform = metadata[item.id]
+        title, platform, declared_source = metadata[item.id]
         actions = list(decision.actions)
         if item.kind == "FOLDER":
             actions = ["VIEW"]
@@ -145,6 +149,7 @@ def item_metadata(access: ItemAccess, decisions: list[ItemRead]) -> list[dict]:
         items.append({
             "id": str(item.id), "spaceId": str(item.space_id), "parentId": str(item.parent_id) if item.parent_id else None,
             "kind": item.kind, "title": title, "sourcePlatform": platform, "revision": item.revision, "actions": actions,
+            "declaredSourcePlatform": declared_source,
             "defaultVersionId": str(decision.version_id) if decision.version_id else None,
             "createdAt": item.created_at.isoformat(), "updatedAt": item.updated_at.isoformat(),
         })

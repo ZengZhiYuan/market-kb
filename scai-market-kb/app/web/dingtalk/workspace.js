@@ -212,51 +212,37 @@ function updateDeviceCountdown(expiresAt) {
   countdownTimer = setInterval(tick, 1000);
 }
 
-function renderAuthSteps(grant) {
-  const bound = Boolean(grant.bindingId);
-  const authorized = grant.state === 'AUTHORIZED';
-  const pending = grant.state === 'PENDING';
-  const reauth = grant.state === 'REAUTH_REQUIRED' || grant.state === 'REVOKED';
-
-  $('step-bind').dataset.status = bound ? 'done' : 'current';
-  $('step-bind-desc').textContent = bound
-    ? `已核验：${grant.externalUserId}`
-    : (grant.loginMethod === 'PASSWORD' ? '首次确认 DWS 授权时将自动绑定本人企业钉钉身份' : '待管理员在账号管理中核实扫码登录身份');
-
-  $('step-dws').dataset.status = authorized ? 'done' : reauth ? 'warn' : (bound || pending) ? 'current' : 'pending';
-  $('step-dws-desc').textContent = authorized
-    ? `已完成第 ${grant.version} 版授权，由隔离凭证槽持有`
-    : pending ? '设备授权进行中，请在钉钉页面核对设备码确认'
-    : reauth ? '原 DWS 授权已失效或已解除，需重新确认'
-    : '在钉钉端确认设备码并授予只读访问权限';
-
-  $('step-ready').dataset.status = authorized ? 'done' : 'pending';
-  $('step-ready-desc').textContent = authorized
-    ? '可查看本人群聊、单聊与听记，并选择归档到知识库'
-    : '完成前两步后自动进入你的钉钉资料工作台';
+function renderAuthStatus(id, label, tone) {
+  const status = $(id);
+  if (status.textContent === label && status.dataset.tone === tone) return;
+  status.dataset.tone = tone;
+  status.replaceChildren(document.createTextNode(label));
+  if (tone === 'ok') {
+    const check = element('span', null, 'dws-status-check');
+    check.setAttribute('aria-hidden', 'true');
+    status.prepend(check);
+  }
 }
 
 function renderAuth(grant) {
   me = grant;
-  const firstBinding = grant.state === 'UNBOUND' && grant.loginMethod === 'PASSWORD';
-  const needsLoginBinding = grant.state === 'UNBOUND' && !firstBinding;
+  const bound = Boolean(grant.bindingId);
+  const passwordLogin = grant.loginMethod === 'PASSWORD';
+  const firstBinding = grant.state === 'UNBOUND' && passwordLogin;
+  const needsLoginBinding = grant.state === 'UNBOUND' && !passwordLogin;
+  const authorized = grant.state === 'AUTHORIZED';
+  renderAuthStatus('binding-state', bound ? '已绑定' : '未绑定', bound ? 'ok' : 'muted');
+  renderAuthStatus('auth-state', grant.state === 'UNBOUND' ? '未授权' : (states[grant.state] || grant.state), stateTones[grant.state] || 'muted');
+  $('binding-info').textContent = bound ? '授权时请使用已绑定的企业钉钉账号。'
+    : passwordLogin ? '首次在钉钉确认授权时，会绑定本人的企业钉钉账号。'
+    : '请联系管理员核验你的企业钉钉账号。';
   const authNotes = {
-    UNBOUND: firstBinding
-      ? '用本人的企业钉钉账号确认一次，即可将该身份绑定到当前知识库账号，并开通钉钉工作台。'
-      : '请联系管理员在账号管理中核实你的钉钉扫码登录身份。',
-    UNAUTHORIZED: '已绑定企业钉钉身份。请用同一账号确认 DWS 授权，完成后会自动进入你的钉钉资料。',
-    PENDING: grant.verificationUrl ? '请在钉钉确认授权，完成后此页会自动进入你的钉钉资料。' : '正在向 DWS 申请设备授权链接，请稍候…',
-    REAUTH_REQUIRED: '原有 DWS 登录凭证已过期或被撤销，请点击下方按钮重新在钉钉端确认授权。',
-    REVOKED: '你已解除知识库的 DWS 资料读取授权。如需继续浏览或归档，可随时重新授权。',
-    AUTHORIZED: 'DWS 资料读取授权有效，可直接进入「我的钉钉资料」浏览聊天记录、会议听记并按需归档。',
+    PENDING: grant.verificationUrl && grant.userCode ? '' : '正在申请设备授权链接，请稍候…',
+    REAUTH_REQUIRED: '已有授权不可用，请重新在钉钉确认授权。',
+    REVOKED: '如需继续查看或归档钉钉资料，可重新授权。',
   };
-  const badgeEl = $('auth-state');
-  badgeEl.textContent = states[grant.state] || grant.state;
-  badgeEl.dataset.tone = stateTones[grant.state] || 'muted';
 
-  renderAuthSteps(grant);
-
-  // 填充结构化授权元数据概览
+  $('auth-details').hidden = false;
   const loginText = grant.loginMethod === 'DINGTALK'
     ? '钉钉扫码登录'
     : (grant.scanLoginEnabled ? '本地密码（已开通钉钉扫码）' : '本地密码登录');
@@ -275,13 +261,17 @@ function renderAuth(grant) {
   $('meta-verified-at').textContent = timeParts.length ? timeParts.join(' · ') : '—';
 
   const infoEl = $('auth-info');
-  infoEl.textContent = grant.message || authNotes[grant.state] || '';
+  const info = grant.message || authNotes[grant.state] || '';
+  if (infoEl.textContent !== info) infoEl.textContent = info;
   infoEl.dataset.tone = grant.message ? 'danger' : (stateTones[grant.state] || 'muted');
 
-  $('authorize').textContent = firstBinding ? '绑定并授权钉钉' : grant.state === 'AUTHORIZED' ? '重新授权' : '同意并前往授权';
-  $('authorize').hidden = needsLoginBinding || grant.state === 'PENDING';
+  const authorize = $('authorize');
+  authorize.textContent = firstBinding ? '同意绑定并授权' : (authorized || grant.state === 'REAUTH_REQUIRED' || grant.state === 'REVOKED') ? '重新授权' : '同意并前往授权';
+  authorize.hidden = needsLoginBinding || grant.state === 'PENDING';
+  for (const className of ['primary', 'btn-primary']) authorize.classList.toggle(className, !authorized);
+  authorize.classList.toggle('btn-outline-secondary', authorized);
   $('revoke').hidden = !['AUTHORIZED', 'PENDING', 'REAUTH_REQUIRED'].includes(grant.state);
-  $('open-mine').hidden = grant.state !== 'AUTHORIZED';
+  $('open-mine').hidden = !authorized;
   clearDevice();
   if (grant.state === 'PENDING' && grant.verificationUrl && grant.userCode) {
     const url = new URL(grant.verificationUrl);

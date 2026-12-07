@@ -45,56 +45,62 @@
       <p id="initial" role="status">正在检查登录状态…</p>
       <section id="auth" aria-labelledby="auth-title" hidden>
         <div class="dws-auth-head">
-          <h2 id="auth-title"><span data-icon="eye"></span>我的钉钉授权</h2>
-          <span id="auth-state" class="dws-badge" role="status"></span>
-        </div>
-        <ol id="auth-steps" class="dws-steps" aria-label="授权步骤">
-          <li id="step-bind" data-status="pending">
-            <span class="dws-step-num">1</span>
-            <span class="dws-step-copy"><strong>企业钉钉身份</strong><small id="step-bind-desc">确认知识库账号绑定的企业钉钉身份</small></span>
-          </li>
-          <li id="step-dws" data-status="pending">
-            <span class="dws-step-num">2</span>
-            <span class="dws-step-copy"><strong>DWS 资料读取授权</strong><small id="step-dws-desc">在钉钉端确认设备授权码并建立隔离凭证</small></span>
-          </li>
-          <li id="step-ready" data-status="pending">
-            <span class="dws-step-num">3</span>
-            <span class="dws-step-copy"><strong>浏览与归档资料</strong><small id="step-ready-desc">读取本人群聊、单聊、听记并按需归档</small></span>
-          </li>
-        </ol>
-        <dl id="auth-meta" class="dws-meta-grid">
-          <div class="dws-meta-item"><dt>知识库登录方式</dt><dd id="meta-login-method">—</dd></div>
-          <div class="dws-meta-item"><dt>已绑定钉钉身份</dt><dd id="meta-dingtalk-identity">—</dd></div>
-          <div class="dws-meta-item"><dt>DWS 授权版本</dt><dd id="meta-grant-version">—</dd></div>
-          <div class="dws-meta-item"><dt>最近核验 / 确认</dt><dd id="meta-verified-at">—</dd></div>
-        </dl>
-        <p id="auth-info" class="dws-auth-note" role="status"></p>
-        <div id="device" hidden>
-          <div class="device-head">
-            <span class="device-waiting"><span class="dws-pulse" aria-hidden="true"></span>正在等待你在钉钉页面确认授权</span>
-            <span id="device-countdown" class="dws-countdown" role="status"></span>
-          </div>
-          <p>请使用本人的企业钉钉账号打开确认页并核对设备码。如已绑定，请使用原绑定账号。</p>
-          <div class="device-confirmation">
-            <div class="device-credential">
-              <span>设备码</span>
-              <strong id="device-code"></strong>
-            </div>
-            <div class="device-actions">
-              <button type="button" id="device-copy" class="quiet btn btn-outline-secondary">复制设备码</button>
-              <a id="device-link" target="_blank" rel="noopener noreferrer" class="action primary btn btn-primary">前往钉钉确认</a>
-            </div>
-          </div>
-        </div>
-        <div class="dws-scope-card">
-          <p>授权后，可在知识库读取本人可见的群聊、单聊及会议听记，下载语音和文件。系统管理员也可以在此范围内代你查看、下载和归档，操作记录会保留实际操作人。</p>
-        </div>
-        <div class="actions">
-          <button id="authorize" class="primary btn btn-primary" type="button" hidden>同意并前往授权</button>
+          <h2 id="auth-title">我的授权</h2>
           <button id="auth-refresh" type="button" class="btn btn-outline-secondary">刷新状态</button>
-          <button id="revoke" type="button" hidden class="btn btn-outline-secondary">解除授权</button>
-          <button id="open-mine" type="button" hidden class="btn btn-outline-secondary">查看我的资料</button>
         </div>
+        <div class="dws-auth-items">
+          <div class="dws-auth-item">
+            <div class="dws-auth-item-heading">
+              <span class="dws-auth-icon"><span data-icon="building"></span></span>
+              <h3>企业钉钉账号</h3>
+              <span id="binding-state" class="dws-badge" role="status">待查询</span>
+            </div>
+            <p id="binding-info" class="dws-auth-description">用于识别你在企业钉钉中的身份。</p>
+          </div>
+          <div class="dws-auth-item">
+            <div class="dws-auth-item-heading">
+              <span class="dws-auth-icon"><span data-icon="eye"></span></span>
+              <h3>钉钉资料读取</h3>
+              <span id="auth-state" class="dws-badge" role="status">待查询</span>
+            </div>
+            <div class="dws-auth-body">
+              <p class="dws-auth-description">授权后，可在知识库查看你在钉钉中可见的群聊、单聊及会议听记，下载语音和文件，并按需归档。</p>
+              <p class="dws-auth-scope">系统管理员可在同一范围内代你查看、下载和归档。操作记录会保留实际操作人。</p>
+              <p id="auth-info" class="dws-auth-note" role="status"></p>
+              <div id="device" hidden>
+                <div class="device-head">
+                  <span class="device-waiting"><span class="dws-pulse" aria-hidden="true"></span>在钉钉确认授权</span>
+                  <span id="device-countdown" class="dws-countdown" role="status"></span>
+                </div>
+                <p>请使用本人的企业钉钉账号打开确认页并核对设备码。如已绑定，请使用原绑定账号。</p>
+                <div class="device-confirmation">
+                  <div class="device-credential">
+                    <span>设备码</span>
+                    <strong id="device-code"></strong>
+                  </div>
+                  <div class="device-actions">
+                    <button type="button" id="device-copy" class="quiet btn btn-outline-secondary">复制设备码</button>
+                    <a id="device-link" target="_blank" rel="noopener noreferrer" class="action primary btn btn-primary">前往钉钉确认</a>
+                  </div>
+                </div>
+              </div>
+              <div class="actions">
+                <button id="open-mine" type="button" hidden class="primary btn btn-primary">查看我的资料</button>
+                <button id="authorize" class="primary btn btn-primary" type="button" hidden>同意并前往授权</button>
+                <button id="revoke" type="button" hidden class="btn btn-outline-secondary">解除授权</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <details id="auth-details" class="dws-auth-details" hidden>
+          <summary>授权详情</summary>
+          <dl id="auth-meta" class="dws-meta-grid">
+            <div class="dws-meta-item"><dt>知识库登录方式</dt><dd id="meta-login-method">—</dd></div>
+            <div class="dws-meta-item"><dt>企业钉钉身份</dt><dd id="meta-dingtalk-identity">—</dd></div>
+            <div class="dws-meta-item"><dt>资料授权版本</dt><dd id="meta-grant-version">—</dd></div>
+            <div class="dws-meta-item"><dt>最近核验 / 确认</dt><dd id="meta-verified-at">—</dd></div>
+          </dl>
+        </details>
       </section>
       <section id="staff" aria-labelledby="staff-title" hidden>
         <h2 id="staff-title"><span data-icon="building"></span>员工授权看板</h2>

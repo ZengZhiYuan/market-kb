@@ -482,16 +482,14 @@ async function showSession() {
   $('profile-name').textContent = session.displayName;
   $('profile-avatar').textContent = Array.from(session.displayName)[0] || '';
   $('profile-role').textContent = session.systemAdmin ? '系统管理员' : '员工';
-  $('profile-role').hidden = $('profile-role').textContent === session.displayName;
   $('profile').hidden = false;
+  $('profile-personal').hidden = !activeModules.has('personal');
   $('manage-users').hidden = !session.systemAdmin;
+  const { spaces } = profile;
+  $('profile-operations').hidden = !(session.systemAdmin || spaces.some((space) => space.role === 'SPACE_ADMIN'))
+    || !['source_tasks', 'source_acl', 'source_config'].some((code) => activeModules.has(code));
+  renderProfileSpaces(spaces);
   if (adminPage) notice('当前账号没有系统管理权限。');
-  else {
-    const { spaces } = profile;
-    $('profile-operations').hidden = !(session.systemAdmin || spaces.some((space) => space.role === 'SPACE_ADMIN'))
-      || !['source_tasks', 'source_acl', 'source_config'].some((code) => activeModules.has(code));
-    renderProfileSpaces(spaces);
-  }
 }
 
 async function showCitation() {
@@ -547,11 +545,15 @@ async function refreshCitationPreview() {
 
 $('citation-preview').addEventListener('click', (event) => void perform(event.currentTarget, refreshCitationPreview));
 
-function renderProfileSpaces(spaces) {
+function showProfileSpaces() {
   directory = null;
   directoryRequest += 1;
   $('space-directory').hidden = true;
   $('my-spaces').hidden = false;
+}
+
+function renderProfileSpaces(spaces) {
+  showProfileSpaces();
   $('no-profile-spaces').hidden = !!spaces.length;
   const rows = $('profile-space-rows');
   rows.replaceChildren();
@@ -562,9 +564,11 @@ function renderProfileSpaces(spaces) {
     const role = document.createElement('small');
     button.type = 'button';
     button.className = 'list-group-item list-group-item-action';
+    button.dataset.spaceId = space.id;
     name.textContent = space.name;
-    role.textContent = roles[space.role];
-    role.className = 'badge rounded-pill text-bg-light';
+    role.textContent = roles[space.role] ?? space.role;
+    role.className = 'identity-badge';
+    role.dataset.tone = space.role === 'SPACE_ADMIN' ? 'manage' : 'muted';
     button.append(icon('building'), name, role, icon('right'));
     button.addEventListener('click', () => void perform(button, () => loadDirectory(space, [])));
     row.append(button);
@@ -601,11 +605,17 @@ async function loadDirectory(space, trail, cursor = null) {
     rows.append(row);
   }
   directory = { space, trail, cursor: data.nextCursor };
-  $('directory-heading').textContent = parent?.title || space.name;
+  const heading = $('directory-heading');
+  heading.textContent = parent?.title || space.name;
+  const workspaceQuery = new URLSearchParams({ spaceId: space.id });
+  if (parent) workspaceQuery.set('itemId', parent.id);
+  $('directory-workspace').href = `/kb/workspace?${workspaceQuery}`;
+  $('directory-back-label').textContent = trail.length ? '返回上级' : '空间权限';
+  $('my-spaces').hidden = true;
   $('space-directory').hidden = false;
-  $('directory-back').hidden = !trail.length;
-  $('directory-more').hidden = !data.nextCursor;
+  $('directory-more').parentElement.hidden = !data.nextCursor;
   $('directory-empty').hidden = !!rows.childElementCount;
+  if (!cursor || !data.nextCursor) heading.focus();
 }
 
 $('show-enrollment').addEventListener('click', () => { notice(); showEnrollment(true); });
@@ -649,8 +659,15 @@ $('sign-out').addEventListener('click', (event) => {
   });
 });
 $('more-users').addEventListener('click', (event) => void perform(event.currentTarget, () => loadUsers(true)));
-$('directory-back').addEventListener('click', (event) =>
-  void perform(event.currentTarget, () => loadDirectory(directory.space, directory.trail.slice(0, -1))));
+$('directory-back').addEventListener('click', (event) => {
+  const { space, trail } = directory;
+  if (trail.length) {
+    void perform(event.currentTarget, () => loadDirectory(space, trail.slice(0, -1)));
+    return;
+  }
+  showProfileSpaces();
+  $('profile-space-rows').querySelector(`button[data-space-id="${CSS.escape(space.id)}"]`)?.focus();
+});
 $('directory-more').addEventListener('click', (event) =>
   void perform(event.currentTarget, () => loadDirectory(directory.space, directory.trail, directory.cursor)));
 

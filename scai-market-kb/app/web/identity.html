@@ -115,6 +115,7 @@
       <div class="account-workspace">
         <div class="nav nav-tabs" role="tablist" aria-label="账号管理操作">
           <button class="nav-link active" id="account-detail-tab" type="button" data-bs-toggle="tab" data-bs-target="#account-detail-panel" role="tab" aria-controls="account-detail-panel" aria-selected="true">账号设置</button>
+          <button class="nav-link" id="roles-tab" type="button" data-bs-toggle="tab" data-bs-target="#roles-panel" role="tab" aria-controls="roles-panel" aria-selected="false">角色管理</button>
           <button class="nav-link" id="account-onboarding-tab" type="button" data-bs-toggle="tab" data-bs-target="#account-onboarding-panel" role="tab" aria-controls="account-onboarding-panel" aria-selected="false" hidden>开户</button>
         </div>
         <div class="tab-content">
@@ -171,18 +172,44 @@
                   <h2 id="module-heading">模块权限</h2>
                   <button id="open-module-config" type="button" class="btn btn-outline-secondary">配置模块权限</button>
                   <form id="module-form" class="identity-form" hidden>
-                    <label>权限模板<select id="module-template" class="form-select"></select></label>
+                    <p id="employee-roles" class="identity-note"></p>
+                    <label>权限来源<select id="permission-mode" class="form-select">
+                      <option value="ROLE">跟随角色</option><option value="EXTEND">在角色基础上增加</option>
+                      <option value="PERSONAL">仅按个人设置</option>
+                    </select></label>
+                    <label>个人权限模板<select id="module-template" class="form-select"></select></label>
                     <div id="module-options" class="module-options" role="group" aria-label="功能模块"></div>
                     <label>变更原因<input name="reason" maxlength="500" required class="form-control"></label>
                     <div class="identity-actions"><button type="submit" class="primary btn btn-primary">保存员工权限</button></div>
-                    <label>模板名称<input name="templateName" maxlength="80" class="form-control"></label>
-                    <div class="identity-actions">
-                      <button id="create-module-template" type="button" class="btn btn-outline-secondary">另存为模板</button>
-                      <button id="update-module-template" type="button" hidden class="btn btn-outline-secondary">更新所选模板</button>
-                    </div>
                   </form>
                 </section>
             </div>
+          </div>
+          <div class="tab-pane" id="roles-panel" role="tabpanel" aria-labelledby="roles-tab" tabindex="0">
+            <form id="role-form" class="identity-form account-card" hidden>
+              <h2>角色权限</h2>
+              <label>选择角色<select id="role-choice" class="form-select"></select></label>
+              <label>角色名称<input name="name" maxlength="80" required class="form-control"></label>
+              <div id="role-tree" class="module-options" role="group" aria-label="角色权限"></div>
+              <label>变更原因<input name="reason" maxlength="500" required class="form-control"></label>
+              <div class="identity-actions">
+                <button id="role-save" type="submit" class="btn btn-primary">保存角色</button>
+                <button id="role-copy" type="button" class="btn btn-outline-secondary">另存为新角色</button>
+              </div>
+            </form>
+            <section id="role-members" class="identity-section account-card" hidden>
+              <h2>角色成员</h2>
+              <p class="identity-note">员工可加入多个角色，权限取并集。加入时，使用个人设置的员工会切换为跟随角色。移除最后一个角色后，跟随角色的员工将没有角色权限。</p>
+              <form id="member-filter" class="identity-actions">
+                <select id="member-scope" class="form-select" aria-label="人员范围"><option value="true">已加入成员</option><option value="false">查找员工并添加</option></select>
+                <input id="member-search" type="search" class="form-control" aria-label="搜索员工" placeholder="员工姓名或登录名">
+                <button type="submit" class="btn btn-outline-secondary">查询</button>
+              </form>
+              <label>成员变更原因<input id="member-reason" class="form-control" maxlength="500"></label>
+              <ul id="role-member-rows" class="list-group"></ul>
+              <p id="member-empty" class="identity-note" hidden>没有符合条件的员工。</p>
+              <button id="member-more" type="button" class="btn btn-outline-secondary" hidden>加载更多</button>
+            </section>
           </div>
           <div class="tab-pane" id="account-onboarding-panel" role="tabpanel" aria-labelledby="account-onboarding-tab" tabindex="0">
             <div id="account-onboarding" class="identity-section" hidden>

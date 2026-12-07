@@ -243,7 +243,12 @@
   text-decoration: none;
 }
 .secondary-return:hover { background: var(--selected); }
-.kb-dingtalk .sidebar-nav .list-group-item { border: 0; border-radius: 8px; }
+.kb-dingtalk .sidebar-nav .list-group-item {
+  display: flex;
+  align-items: center;
+  border: 0;
+  border-radius: 8px;
+}
 .kb-dingtalk .sidebar-nav .list-group-item[aria-current="true"],
 .kb-dingtalk .sidebar-nav .list-group-item:not(:disabled):hover { background: var(--selected); color: var(--accent-hover); }
 .kb-dingtalk .content { padding: 40px var(--secondary-gutter) 64px; }

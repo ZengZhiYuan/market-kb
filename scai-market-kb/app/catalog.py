@@ -125,7 +125,7 @@ def item_metadata(access: ItemAccess, decisions: list[ItemRead]) -> list[dict]:
         ([decision.item_id for decision in decisions], [decision.version_id for decision in decisions]),
     ).fetchall()
     metadata = {row[0]: row[1:] for row in rows}
-    lifecycle_enabled = not access.local_source_identity or "lifecycle" in effective_modules(access.connection, access.user_id)
+    modules = set(effective_modules(access.connection, access.user_id)) if access.local_source_identity else None
     items = []
     for decision in decisions:
         item = access.item(decision.item_id)
@@ -133,7 +133,8 @@ def item_metadata(access: ItemAccess, decisions: list[ItemRead]) -> list[dict]:
         actions = list(decision.actions)
         if item.kind == "FOLDER":
             actions = ["VIEW"]
-        if access.can_write_space(item.space_id) and (lifecycle_enabled or access.space_entry(item.space_id)["kind"] == "PERSONAL"):
+        can_trash = modules is None or ("trash" in modules and ("lifecycle" in modules or access.space_entry(item.space_id)["kind"] == "PERSONAL"))
+        if can_trash and access.can_write_space(item.space_id):
             actions.append("TRASH")
         if item.kind in {"FOLDER", "DOCUMENT"}:
             try:
@@ -437,7 +438,7 @@ def register_catalog(app: FastAPI, database_url: str, oauth: DingTalkClient | No
             auth_connection(database_url, trace_id, failure_reason="CATALOG_WRITE_DATABASE_ERROR") as connection,
             connection.transaction(),
         ):
-            actor = lock_item_web_actor(connection, oauth, request, trace_id, module="organize")
+            actor = lock_item_web_actor(connection, oauth, request, trace_id, module="create_folder")
             initial = ItemAccess(connection, corp_id, actor.user_id, trace_id)
             require_folder_creation(initial, space_id, parent_id)
             lock_folder_destination(initial, space_id, parent_id)

@@ -107,7 +107,7 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
         action = "ITEM_RESTORE" if restore else "ITEM_TRASH"
         fingerprint = digest_token(json.dumps([str(item_id), revision, body.reason]))
         with auth_connection(database_url, trace, failure_reason="ITEM_LIFECYCLE_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_item_web_actor(connection, oauth, request, trace, module=None)
+            actor = lock_item_web_actor(connection, oauth, request, trace, module="restore" if restore else "trash")
             initial = item_for_lifecycle(ItemAccess(connection, corp_id, actor.user_id, trace), item_id)
             connection.execute("SELECT id FROM kb_space WHERE id=%s FOR NO KEY UPDATE", (initial.space_id,)).fetchone()
             connection.execute("SELECT id FROM kb_item WHERE id=%s FOR NO KEY UPDATE", (initial.id,)).fetchone()

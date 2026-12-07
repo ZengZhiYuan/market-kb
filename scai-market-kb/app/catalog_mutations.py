@@ -15,6 +15,7 @@ from app.dingtalk import DingTalkClient
 from app.idempotency import complete_request, request_key_digest, reserve_request
 from app.item_access import Item, ItemAccess
 from app.item_web_access import lock_item_web_actor, read_item_web_actor
+from app.module_access import require_module
 from app.policy_routes import expected_revision, replay_response
 from app.search_index import update_title_terms
 from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token
@@ -124,7 +125,9 @@ def register_catalog_mutations(app: FastAPI, database_url: str, oauth: DingTalkC
             changes["title"] = name[0]
         fingerprint = digest_token(json.dumps([str(item_id), revision, changes], sort_keys=True))
         with auth_connection(database_url, trace, failure_reason="CATALOG_ITEM_WRITE_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_item_web_actor(connection, oauth, request, trace, module="organize")
+            actor = lock_item_web_actor(connection, oauth, request, trace, module="rename" if name else "move")
+            if oauth is None and name and "parent_id" in fields:
+                require_module(connection, actor.user_id, "move", trace)
             initial = ItemAccess(connection, corp_id, actor.user_id, trace)
             initial.require_manual_write(item_id)
             lock_folder_destination(initial, initial.item(item_id).space_id, None)
@@ -173,7 +176,7 @@ def register_catalog_mutations(app: FastAPI, database_url: str, oauth: DingTalkC
         entries = [(str(item_id), revisions[item_id]) for item_id in item_ids]
         fingerprint = digest_token(json.dumps([str(space_id), str(parent), entries]))
         with auth_connection(database_url, trace, failure_reason="CATALOG_BATCH_WRITE_DATABASE_ERROR") as connection, connection.transaction():
-            actor = lock_item_web_actor(connection, oauth, request, trace, module="organize")
+            actor = lock_item_web_actor(connection, oauth, request, trace, module="move")
             initial = ItemAccess(connection, corp_id, actor.user_id, trace)
             initial.space_role(space_id)
             lock_folder_destination(initial, space_id, None)

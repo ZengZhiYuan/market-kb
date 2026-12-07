@@ -1,5 +1,7 @@
 import { icon } from '/kb/assets/kb-ui.js';
 import { createStore, requestApi, Tab } from '/kb/assets/vendor/secondary-runtime.js';
+import { permissionTree } from '/kb/assets/permission-tree.js';
+import { setupRoles } from '/kb/assets/permission-roles.js';
 
 const $ = (id) => document.getElementById(id);
 const sessionPath = '/api/v1/session';
@@ -33,6 +35,7 @@ let citationVersionPath;
 let activeModules = new Set();
 let moduleChoices;
 let selectedPermission;
+let personalDraft;
 let loginOptions = { dingtalkScan: false, password: true };
 const enterpriseRoot = { id: '1', name: '企业通讯录' };
 const directoryApi = '/api/v1/admin/dingtalk-directory';
@@ -181,22 +184,18 @@ function clearCredential() {
 }
 
 function drawModuleOptions(modules) {
-  const granted = new Set(modules);
-  $('module-options').replaceChildren(...moduleChoices.modules.map(({ code, label }) => {
-    const row = document.createElement('label');
-    const checkbox = Object.assign(document.createElement('input'), { type: 'checkbox', name: 'module', value: code, checked: granted.has(code) });
-    checkbox.className = 'form-check-input';
-    row.append(checkbox, label);
-    return row;
-  }));
+  const mode = $('permission-mode').value;
+  personalDraft = modules;
+  $('module-options').dataset.mode = mode;
+  const ids = new Set(selectedPermission.roles.map((role) => role.id));
+  const inherited = mode === 'PERSONAL' ? [] : moduleChoices.templates.filter((t) => ids.has(t.id)).flatMap((t) => t.modules);
+  $('module-template').parentElement.hidden = mode === 'ROLE';
+  permissionTree($('module-options'), moduleChoices.modules, modules, { inherited, roleOnly: mode === 'ROLE' });
 }
 
 function drawModuleTemplates(templateId = '') {
   $('module-template').replaceChildren(new Option('手动选择', ''), ...moduleChoices.templates.map(({ name, id }) => new Option(name, id)));
   $('module-template').value = templateId;
-  const template = moduleChoices.templates.find(({ id }) => id === templateId);
-  $('module-form').elements.templateName.value = template?.name ?? '';
-  $('update-module-template').hidden = !template || template.builtIn;
 }
 
 function selectedModules() {
@@ -212,30 +211,39 @@ $('open-module-config').addEventListener('click', (event) => void perform(event.
   $('module-form').reset();
   const template = options.templates.find(({ id, revision }) => id === permissions.templateId && revision === permissions.templateRevision);
   drawModuleTemplates(template?.id);
-  drawModuleOptions(permissions.modules);
+  $('permission-mode').value = permissions.mode;
+  $('employee-roles').textContent = '所属角色 · ' + (permissions.roles.map((role) => role.name).join('、') || '尚未加入角色');
+  drawModuleOptions(permissions.personalModules);
   $('module-form').hidden = false;
 }));
 
 $('module-template').addEventListener('change', (event) => {
   const template = moduleChoices.templates.find(({ id }) => id === event.currentTarget.value);
   drawModuleTemplates(template?.id);
-  drawModuleOptions(template?.modules ?? selectedPermission.modules);
+  drawModuleOptions(template?.modules ?? selectedPermission.personalModules);
+});
+
+$('permission-mode').addEventListener('change', () => {
+  const modules = $('module-options').dataset.mode === 'ROLE' ? personalDraft : selectedModules();
+  drawModuleTemplates();
+  drawModuleOptions(modules);
 });
 
 $('module-form').addEventListener('submit', (event) => {
   event.preventDefault();
   const { userId, revision } = selectedPermission;
-  const modules = selectedModules();
+  const mode = $('permission-mode').value;
+  const modules = mode === 'ROLE' ? personalDraft : selectedModules();
   const template = moduleChoices.templates.find(({ id }) => id === $('module-template').value);
   const matches = template && [...modules].sort().join(',') === [...template.modules].sort().join(',');
   const reason = event.currentTarget.elements.reason.value.trim();
   const assignment = matches ? { templateId: template.id, templateRevision: template.revision } : { modules };
   void perform(event.submitter, async () => {
-    const saved = await api(`${usersPath}/${userId}/module-permissions`, { method: 'PUT', body: { ...assignment, reason }, revision });
+    const saved = await api(`${usersPath}/${userId}/module-permissions`, { method: 'PUT', body: { ...assignment, mode, reason }, revision });
     if (selected?.userId === userId) {
       selectedPermission = saved;
       drawModuleTemplates(saved.templateId ?? '');
-      drawModuleOptions(saved.modules);
+      drawModuleOptions(saved.personalModules);
     }
     notice('员工模块权限已保存。');
     if (userId === session?.userId) {
@@ -257,24 +265,7 @@ $('module-form').addEventListener('submit', (event) => {
   });
 });
 
-for (const action of ['create', 'update']) {
-  $(`${action}-module-template`).addEventListener('click', (event) => void perform(event.currentTarget, async () => {
-    const { userId } = selected;
-    const form = $('module-form');
-    const name = form.elements.templateName.value.trim();
-    const reason = form.elements.reason.value.trim();
-    if (!name || !reason) throw new Error('填写模板名称和变更原因后保存。');
-    const current = moduleChoices.templates.find(({ id }) => id === $('module-template').value);
-    const options = { body: { name, reason, modules: selectedModules() } };
-    const edit = action === 'update';
-    const path = edit ? `${moduleTemplatesPath}/${current.id}` : moduleTemplatesPath;
-    const saved = await api(path, { ...options, method: edit ? 'PUT' : 'POST', revision: edit ? current.revision : undefined });
-    if (selected?.userId !== userId) return;
-    moduleChoices.templates = [...moduleChoices.templates.filter(({ id }) => id !== saved.id), saved];
-    drawModuleTemplates(saved.id);
-    notice('权限模板已保存。');
-  }));
-}
+setupRoles({ api, perform, notice, onChange: () => { $('module-form').hidden = true; } });
 
 function updateRosterSelection() {
   const { employeeId } = accountUi.getState();

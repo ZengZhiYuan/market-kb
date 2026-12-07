@@ -224,11 +224,12 @@ function renderNavigation() {
   }));
   const write = directory && (isPersonal() || isAdmin())
     && (!folder || folder.actions.includes('CREATE_FOLDER'));
-  $('create-folder').hidden = !write || !allows('organize');
+  $('create-folder').hidden = !write || !allows('create_folder');
   $('upload').hidden = !write || !allows('upload');
   $('upload').disabled = model.uploadBusy;
   $('source-settings').hidden = !localWorkspace || view !== 'jobs' || !(model.systemAdmin || isAdmin())
     || !(allows('source_config') || allows('source_tasks') || allows('source_acl'));
+  $('tabs').querySelector('[data-view="all"]').hidden = !allows('browse');
   $('tabs').querySelector('[data-view="trash"]').hidden = !canManageLifecycle();
   $('tabs').querySelector('[data-view="starred"]').hidden = !allows('favorites') || !allows('browse');
   const management = isAdmin();
@@ -318,7 +319,7 @@ function directoryRow(item) {
     ? (overview ? () => openCatalogFolder(item) : () => navigateFolder([...model.folders, item])) : () => openItem(item);
   const entry = node('div');
   entry.className = 'directory-entry';
-  if (viewState().view === 'directory' && allows('organize') && item.actions.includes('MOVE')) {
+  if (viewState().view === 'directory' && allows('move') && item.actions.includes('MOVE')) {
     model.movable.set(item.id, item);
     const check = Object.assign(node('input'), { type: 'checkbox', className: 'row-select', value: item.id });
     check.setAttribute('aria-label', '选择 ' + item.title);
@@ -443,7 +444,7 @@ function adminRow(item) {
   const controls = node('div');
   controls.className = 'actions';
   if (item.pendingRelease && allows('publishing')) controls.append(button('发布新版本', () => editPublication(item, item.pendingRelease, true)));
-  if (canManageLifecycle() && ['ACTIVE', 'PENDING', 'TRASHED'].includes(item.state)) {
+  if (canManageLifecycle() && allows(item.state === 'TRASHED' ? 'restore' : 'trash') && ['ACTIVE', 'PENDING', 'TRASHED'].includes(item.state)) {
     controls.append(button(item.state === 'TRASHED' ? '恢复' : '删除', () => editItemLifecycle(item)));
   }
   cell(row, controls);
@@ -969,12 +970,11 @@ function edit(title, description, fields, submit, confirmLabel = '确定', retai
 
 function organizeEntries(item) {
   const actions = [];
-  if (!allows('organize')) return actions;
-  if (item.actions.includes('RENAME')) actions.push({
+  if (allows('rename') && item.actions.includes('RENAME')) actions.push({
     label: '重命名', action: () => edit('重命名', '', [input('名称', 'title', { value: item.title, maxLength: 255 })],
       (form) => updateItem(item, { title: form.get('title') }, '已重命名。')),
   });
-  if (item.actions.includes('MOVE')) actions.push({
+  if (allows('move') && item.actions.includes('MOVE')) actions.push({
     label: '移动', action: () => editMove([item], (parentId) => updateItem(item, { parentId }, '已移动。')),
   });
   return actions;

@@ -1,8 +1,8 @@
 import json
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, FastAPI, Query, Request
 from psycopg.errors import UniqueViolation
 from pydantic import Field, StringConstraints, model_validator
 
@@ -25,6 +25,7 @@ class TemplateInput(AuthInput):
 
 
 class AssignmentInput(AuthInput):
+    mode: Literal["PERSONAL", "ROLE", "EXTEND"] = "PERSONAL"
     modules: list[ModuleCode] | None = Field(default=None, max_length=100)
     template_id: UUID | None = Field(default=None, alias="templateId", strict=False)
     template_revision: int | None = Field(default=None, alias="templateRevision", ge=1, le=2**63 - 1)
@@ -35,6 +36,13 @@ class AssignmentInput(AuthInput):
         if (self.modules is None) == (self.template_id is None) or (self.template_id is None) != (self.template_revision is None):
             raise ValueError("Provide a module selection or a template and its revision")
         return self
+
+
+class MembershipInput(AuthInput):
+    role_id: UUID = Field(alias="roleId", strict=False)
+    role_revision: int = Field(alias="roleRevision", ge=1)
+    member: bool
+    reason: Reason
 
 
 def invalid(trace, reason, message, status=400):
@@ -50,6 +58,8 @@ def catalog(connection):
 
 def validated_modules(connection, modules, trace):
     keys = {entry["code"] for entry in catalog(connection)}
+    if "organize" in modules:
+        modules = [leaf for code in modules for leaf in (["create_folder", "rename", "move"] if code == "organize" else [code])]
     if len(modules) != len(set(modules)) or not set(modules) <= keys:
         raise invalid(trace, "MODULE_SELECTION_INVALID", "权限模块未知或重复，请刷新配置。")
     return sorted(modules)
@@ -69,11 +79,18 @@ def templates(connection, template_id=None):
 
 def assignment(connection, user):
     row = connection.execute(
-        "SELECT revision,template_id,template_revision FROM kb_user_module_policy WHERE user_id=%s", (user,),
+        "SELECT revision,template_id,template_revision,mode FROM kb_user_module_policy WHERE user_id=%s", (user,),
     ).fetchone()
-    revision, template_id, template_revision = row if row is not None else (0, None, None)
+    revision, template_id, template_revision, mode = row if row is not None else (0, None, None, "PERSONAL")
+    roles = [{"id": str(key), "name": name} for key, name in connection.execute(
+        """SELECT t.id,t.name FROM kb_permission_role_member r JOIN kb_permission_template t ON t.id=r.template_id
+           WHERE r.user_id=%s ORDER BY t.name,t.id""", (user,))]
+    effective = effective_modules(connection, user)
+    direct = [code for (code,) in connection.execute(
+        "SELECT module_code FROM kb_user_module WHERE user_id=%s ORDER BY module_code", (user,))] if row else effective
     return {"userId": str(user), "revision": revision, "templateId": str(template_id) if template_id else None,
-            "templateRevision": template_revision, "modules": effective_modules(connection, user)}
+            "templateRevision": template_revision, "mode": mode, "roles": roles, "personalModules": direct,
+            "modules": effective}
 
 
 def register_module_permissions(app: FastAPI, url: str) -> None:
@@ -135,16 +152,70 @@ def register_module_permissions(app: FastAPI, url: str) -> None:
                 modules = validated_modules(connection, body.modules, trace)
             connection.execute(
                 """
-                INSERT INTO kb_user_module_policy (user_id,template_id,template_revision,revision,updated_by)
-                VALUES (%s,%s,%s,1,%s) ON CONFLICT (user_id) DO UPDATE SET template_id=EXCLUDED.template_id,
+                INSERT INTO kb_user_module_policy (user_id,template_id,template_revision,revision,updated_by,mode)
+                VALUES (%s,%s,%s,1,%s,%s) ON CONFLICT (user_id) DO UPDATE SET template_id=EXCLUDED.template_id,
+                    mode=EXCLUDED.mode,
                     template_revision=EXCLUDED.template_revision,revision=kb_user_module_policy.revision+1,
                     updated_at=clock_timestamp(),updated_by=EXCLUDED.updated_by
-                """, (user_id, body.template_id, body.template_revision, actor),
+                """, (user_id, body.template_id, body.template_revision, actor, body.mode),
             )
             connection.execute("DELETE FROM kb_user_module WHERE user_id=%s", (user_id,))
             connection.execute("INSERT INTO kb_user_module SELECT %s,unnest(%s::text[])", (user_id, modules))
             return before, assignment(connection, user_id)
         return mutate(request, body, "MODULE_POLICY_SET", user_id, 200, change, user_target=user_id)
+
+    @router.get("/api/v1/admin/module-templates/{role_id}/members")
+    def members(role_id: UUID, request: Request, q: str = Query("", max_length=100),
+                members_only: bool = True, cursor: UUID | None = None):
+        trace = request.state.trace_id
+        with auth_connection(url, trace) as connection, connection.transaction():
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            require_admin(connection, request, trace)
+            if not templates(connection, role_id):
+                raise invalid(trace, "ROLE_UNKNOWN", "角色不存在，请刷新。")
+            rows = connection.execute("""
+                SELECT u.id,u.display_name,u.login_name,p.revision,r.user_id IS NOT NULL,p.mode
+                FROM kb_user u LEFT JOIN kb_user_module_policy p ON p.user_id=u.id
+                LEFT JOIN kb_permission_role_member r ON r.user_id=u.id AND r.template_id=%s
+                WHERE u.login_name IS NOT NULL AND (NOT %s OR r.user_id IS NOT NULL)
+                  AND (%s::uuid IS NULL OR u.id>%s)
+                  AND (strpos(lower(u.display_name),lower(%s))>0 OR strpos(lower(u.login_name),lower(%s))>0)
+                ORDER BY u.id LIMIT 51
+            """, (role_id, members_only, cursor, cursor, q.strip(), q.strip())).fetchall()
+            data = {"items": [{"userId": str(key), "name": name, "login": login, "revision": rev or 0,
+                               "member": member, "mode": mode or "PERSONAL"}
+                              for key, name, login, rev, member, mode in rows[:50]],
+                    "nextCursor": str(rows[49][0]) if len(rows) > 50 else None}
+        return auth_result(data, trace)
+
+    @router.put("/api/v1/admin/users/{user_id}/role-membership")
+    def membership(user_id: UUID, body: MembershipInput, request: Request):
+        def change(connection, actor, revision, trace):
+            get_user(connection, user_id, trace)
+            before = assignment(connection, user_id)
+            if before["revision"] != revision:
+                raise invalid(trace, "MODULE_POLICY_REVISION_CHANGED", "员工权限已变更，请刷新成员列表。", 409)
+            role = connection.execute("SELECT revision FROM kb_permission_template WHERE id=%s FOR SHARE",
+                                      (body.role_id,)).fetchone()
+            if not role or role[0] != body.role_revision:
+                raise invalid(trace, "MODULE_TEMPLATE_REVISION_CHANGED", "角色权限已变更，请重新打开角色。", 409)
+            present = any(member_role["id"] == str(body.role_id) for member_role in before["roles"])
+            if body.member == present:
+                raise invalid(trace, "ROLE_MEMBERSHIP_UNCHANGED", "成员状态已变更，请刷新列表。", 409)
+            mode = "ROLE" if body.member and before["mode"] == "PERSONAL" else before["mode"]
+            connection.execute("""
+                INSERT INTO kb_user_module_policy (user_id,revision,mode,updated_by) VALUES (%s,1,%s,%s)
+                ON CONFLICT (user_id) DO UPDATE SET revision=kb_user_module_policy.revision+1,
+                    mode=EXCLUDED.mode,updated_by=EXCLUDED.updated_by,updated_at=clock_timestamp()
+            """, (user_id, mode, actor))
+            if body.member:
+                connection.execute("INSERT INTO kb_permission_role_member(user_id,template_id) VALUES (%s,%s)",
+                                   (user_id, body.role_id))
+            else:
+                connection.execute("DELETE FROM kb_permission_role_member WHERE user_id=%s AND template_id=%s",
+                                   (user_id, body.role_id))
+            return before, assignment(connection, user_id)
+        return mutate(request, body, "MODULE_ROLE_MEMBERSHIP", user_id, 200, change, user_target=user_id)
 
     def save_template(request, body, template_id=None):
         def change(connection, _actor, revision, trace):

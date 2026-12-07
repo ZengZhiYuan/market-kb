@@ -146,5 +146,16 @@
   .picker-list { max-height: 224px; }
   .picker-footer .primary { flex-grow: 1; }
 }
-.module-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(184px, 1fr)); gap: 8px 16px; }
-.module-options label { display: flex; align-items: center; gap: 8px; }
+.module-options { border: 1px solid var(--line); border-radius: 10px; overflow: auto; max-height: 28rem; }
+.module-options output { display: block; position: sticky; top: 0; z-index: 1; background: var(--wash); color: var(--accent); padding: 8px 14px; font-weight: 600; }
+.module-options details { padding-inline: 14px; }
+.module-options > details { border-top: 1px solid var(--line); }
+.module-options summary { padding-block: 8px; font-weight: 600; cursor: pointer; }
+.module-options summary input { margin-inline: 6px; }
+.module-options label { display: flex; align-items: center; gap: 8px; padding: 5px 0 5px 24px; }
+.module-options label small { color: var(--muted); }
+.identity-form .module-options input { width: 16px; height: 16px; min-height: 0; padding: 0; flex: none; }
+#member-filter { display: grid; grid-template-columns: auto minmax(0,1fr) auto; }
+.member-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.member-row span { overflow-wrap: anywhere; }
+.member-row button { flex: none; }

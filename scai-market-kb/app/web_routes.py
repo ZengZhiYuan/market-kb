@@ -19,6 +19,8 @@ WEB_ASSETS = {
     "dingtalk/range-filter.js": "text/javascript",
     "dingtalk/workspace.css": "text/css",
     "identity.js": "text/javascript",
+    "permission-tree.js": "text/javascript",
+    "permission-roles.js": "text/javascript",
     "identity.css": "text/css",
     "secondary.css": "text/css",
     "vendor/secondary-bootstrap.css": "text/css",

@@ -203,8 +203,9 @@ function renderNavigation() {
   const folder = currentFolder();
   const { view, type } = viewState();
   const directory = view === 'directory';
-  $('heading').textContent = directory ? (folder?.title || model.space?.name || '知识空间') : viewTitles[view];
-  const scoped = model.space && ['manage', 'audit', 'trash', 'jobs', 'search'].includes(view);
+  const personalTrash = isPersonal() && view === 'trash';
+  $('heading').textContent = personalTrash ? model.space.name : directory ? (folder?.title || model.space?.name || '知识空间') : viewTitles[view];
+  const scoped = model.space && !personalTrash && ['manage', 'audit', 'trash', 'jobs', 'search'].includes(view);
   $('view-space').textContent = scoped ? model.space.name : '';
   $('view-space').hidden = !scoped;
   const inFolder = directory && model.space && folder;
@@ -230,21 +231,24 @@ function renderNavigation() {
   $('source-settings').hidden = !localWorkspace || view !== 'jobs' || !(model.systemAdmin || isAdmin())
     || !(allows('source_config') || allows('source_tasks') || allows('source_acl'));
   $('tabs').querySelector('[data-view="all"]').hidden = !allows('browse');
-  $('tabs').querySelector('[data-view="trash"]').hidden = !canManageLifecycle();
+  $('tabs').querySelector('[data-view="trash"]').hidden = isPersonal() || !canManageLifecycle();
   $('tabs').querySelector('[data-view="starred"]').hidden = !allows('favorites') || !allows('browse');
   const management = isAdmin();
   $('admin-tabs').querySelector('[data-view="manage"]').hidden = !management || !(allows('lifecycle') || allows('publishing'));
   $('admin-tabs').querySelector('[data-view="audit"]').hidden = !management || !allows('audit');
   $('admin-tabs').querySelector('[data-view="jobs"]').hidden = !management || !(allows('source_tasks') || allows('source_acl'));
   $('admin-tabs').hidden = Array.from($('admin-tabs').children).every((tab) => tab.hidden);
-  $('filters').hidden = !(model.space && directory) && !['all', 'search', 'starred'].includes(view);
+  $('filters').hidden = !(model.space && directory) && !personalTrash && !['all', 'search', 'starred'].includes(view);
+  $('personal-trash').hidden = !(isPersonal() && allows('personal') && (directory || personalTrash));
+  $('personal-trash').setAttribute('aria-pressed', String(personalTrash));
+  $('personal-trash-hint').hidden = !personalTrash;
   $('clear-search').hidden = view !== 'search';
-  $('personal-files').setAttribute('aria-current', String(isPersonal() && (directory || view === 'search')));
+  $('personal-files').setAttribute('aria-current', String(isPersonal() && (directory || personalTrash || view === 'search')));
   for (const entry of $('spaces').children) entry.setAttribute('aria-current', String(entry.dataset.spaceId === model.space?.id));
   for (const tab of document.querySelectorAll('.sidebar [data-view]')) {
     tab.setAttribute('aria-pressed', String(tab.dataset.view === view));
   }
-  for (const tab of $('filters').querySelectorAll('button')) tab.setAttribute('aria-pressed', String(tab.dataset.type === type));
+  for (const tab of $('filters').querySelectorAll('[data-type]')) tab.setAttribute('aria-pressed', String(!personalTrash && tab.dataset.type === type));
 }
 
 function switchSpace(space, folders = [], url = directoryUrl(space, folders.at(-1))) {
@@ -282,10 +286,11 @@ async function openCatalogFolder(item) {
   if (await loadCollection({ target })) $('heading').focus();
 }
 
-function openPersonalSpace() {
+function openPersonalSpace(view = 'directory') {
   notice('');
   $('query').value = '';
-  const target = { personal: true, space: null, folders: [], view: 'directory', searchQuery: '', url: '/kb/workspace?view=personal' };
+  const url = '/kb/workspace?view=personal' + (view === 'trash' ? '&tab=trash' : '');
+  const target = { personal: true, space: null, folders: [], view, searchQuery: '', url };
   return loadCollection({ target });
 }
 
@@ -459,7 +464,9 @@ function editItemLifecycle(item) {
   const restore = item.state === 'TRASHED';
   const label = restore ? '恢复' : '删除';
   const title = item.title || item.id;
-  const description = restore ? `恢复「${title}」？` : `删除「${title}」？删除后可在该空间的「已删除」中查看，保留期内可恢复。`;
+  const personal = findSpace(item.spaceId)?.kind === 'PERSONAL';
+  const retention = personal ? $('personal-trash-hint').textContent : '删除后可在该空间的「已删除」中查看，保留期内可恢复。';
+  const description = restore ? `恢复「${title}」？` : `删除「${title}」？${retention}`;
   const key = crypto.randomUUID();
   edit(label, description, [input('操作原因', 'reason', { maxLength: 255 })], async (values) => {
     const result = await request(`${itemUrl(item.id)}/${restore ? 'restore' : 'trash'}`, {
@@ -1440,7 +1447,7 @@ async function initialize() {
     return;
   }
   if (localWorkspace && target.searchParams.get('view') === 'personal') {
-    return openPersonalSpace();
+    return openPersonalSpace(target.searchParams.get('tab') === 'trash' ? 'trash' : 'directory');
   }
   if (localWorkspace && target.searchParams.get('view') === 'jobs') {
     const managed = model.spaces.find((space) => space.role === 'SPACE_ADMIN');
@@ -1563,10 +1570,12 @@ document.addEventListener('keydown', (event) => {
 document.addEventListener('click', (event) => {
   if ($('account').open && !$('account').contains(event.target)) $('account').open = false;
 });
-for (const tab of $('filters').querySelectorAll('button')) {
+$('personal-trash').addEventListener('click', () => run(() => openPersonalSpace('trash')));
+for (const tab of $('filters').querySelectorAll('[data-type]')) {
   tab.addEventListener('click', () => run(async () => {
     notice('');
-    await loadCollection({ type: tab.dataset.type, target: {} });
+    const target = viewState().view === 'trash' ? { view: 'directory', url: directoryUrl(model.space) } : {};
+    await loadCollection({ type: tab.dataset.type, target });
   }));
 }
 $('upload').addEventListener('click', () => run(() => editUpload()));

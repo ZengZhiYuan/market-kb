@@ -55,10 +55,12 @@ def trash_item(access: ItemAccess, item, days: int | None):
     ).fetchone()[0]:
         raise AuthError(409, "FOLDER_NOT_EMPTY", "TRASH_NONEMPTY_FOLDER", access.trace_id,
                         public_message="请先移走或删除文件夹中的资料，再删除文件夹。")
+    if access.space_entry(item.space_id)["kind"] == "PERSONAL":
+        days = 7
     return connection.execute(
         """
         UPDATE kb_item SET trashed_from_state=state,state='TRASHED',revision=revision+1,
-            trashed_at=clock_timestamp(),retain_until=clock_timestamp()+make_interval(days=>%s),updated_at=clock_timestamp()
+            trashed_at=statement_timestamp(),retain_until=statement_timestamp()+make_interval(days=>%s),updated_at=clock_timestamp()
         WHERE id=%s RETURNING state,revision,retain_until
         """, (days, item.id),
     ).fetchone()
@@ -167,9 +169,10 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
             rows = connection.execute(
                 """SELECT id FROM kb_item WHERE space_id=%s AND (%s OR state IN ('ACTIVE','PENDING'))
                    AND (%s::text IS NULL OR state=%s)
+                   AND (NOT %s OR retention_hold OR retain_until > clock_timestamp())
                    AND (%s::uuid IS NULL OR id=%s) AND (%s::uuid IS NULL OR source_object_id=%s)
                    AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT %s""",
-                (space_id, lifecycle_enabled, state, state, item_id, item_id, source, source, cursor, cursor, limit + 1),
+                (space_id, lifecycle_enabled, state, state, personal_trash, item_id, item_id, source, source, cursor, cursor, limit + 1),
             ).fetchall()
             items = []
             for (key,) in rows[:limit]:

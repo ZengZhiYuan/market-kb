@@ -3,7 +3,7 @@ from urllib.parse import urlencode
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 
 from app.web_auth import KB_WEB_PATH, PRIVATE_HEADERS
 
@@ -102,8 +102,9 @@ def register_web(app: FastAPI, *, local_identity: bool = False) -> None:
         app.add_api_route(f"{KB_WEB_PATH}/admin/users", library, methods=["GET"])
 
     @app.get(f"{KB_WEB_PATH}/assets/{{asset:path}}")
-    def static_asset(asset: str) -> FileResponse:
-        asset = WEB_ASSET_ALIASES.get(asset, asset)
+    def static_asset(asset: str) -> Response:
+        if canonical := WEB_ASSET_ALIASES.get(asset):
+            return RedirectResponse(f"{prefix}{KB_WEB_PATH}/assets/{canonical}", status_code=307, headers=WEB_HEADERS)
         media_type = WEB_ASSETS.get(asset)
         if media_type is None:
             raise HTTPException(status_code=404)

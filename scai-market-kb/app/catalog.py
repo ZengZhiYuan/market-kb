@@ -167,7 +167,7 @@ def version_metadata(access: ItemAccess, decisions: tuple[ItemRead, ...]) -> lis
     rows = access.connection.execute(
         f"""
         SELECT v.id, v.version_no, v.created_at, v.released_at, v.content_at, {source_column},
-               CASE WHEN b.id IS NOT NULL THEN b.content_type
+               CASE WHEN b.id IS NOT NULL THEN {("COALESCE(v.upload_content_type,b.content_type)" if access.local_source_identity else "b.content_type")}
                     WHEN v.body_text IS NOT NULL THEN 'text/plain'
                     WHEN v.source_payload IS NOT NULL THEN 'application/json' END,
                CASE WHEN b.id IS NOT NULL THEN b.size_bytes
@@ -179,6 +179,10 @@ def version_metadata(access: ItemAccess, decisions: tuple[ItemRead, ...]) -> lis
         ([decision.version_id for decision in decisions],),
     ).fetchall()
     versions = {row[0]: row[1:] for row in rows}
+    tag_info = {}
+    if access.local_source_identity:
+        from app.tag_routes import classifications
+        tag_info = classifications(access.connection, list(versions), access.user_id)
     result = []
     for decision in decisions:
         number, created_at, released_at, content_at, declared_source, content_type, size_bytes = versions[decision.version_id]
@@ -186,6 +190,7 @@ def version_metadata(access: ItemAccess, decisions: tuple[ItemRead, ...]) -> lis
             "id": str(decision.version_id), "versionNo": number, "contentType": content_type, "sizeBytes": size_bytes,
             "createdAt": created_at.isoformat(), "releasedAt": released_at.isoformat(),
             "declaredSourcePlatform": declared_source,
+            "classification": tag_info.get(decision.version_id),
             "contentAt": content_at.isoformat() if content_at is not None else None, "actions": list(decision.actions),
         })
     return result

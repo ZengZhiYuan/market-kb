@@ -1,5 +1,6 @@
 import { createCommandMenu, icon } from './kb-ui.js';
 import { createIngestWorkspace } from './kb-ingest.js';
+import { bindTagSettings, showSuggestions } from './upload-tags.js';
 import { createStore, internalPath, publicPath, requestApi, requestApiEnvelope } from './vendor/secondary-runtime.js';
 
 const $ = (id) => document.getElementById(id);
@@ -776,6 +777,14 @@ function showVersion(item, selected, versions, locator = null) {
     ['版本', `V${selected.versionNo}${selected.id === item.defaultVersionId ? '（默认）' : ''}`],
   ];
   $('version-meta').replaceChildren(...metadata.filter(([, value]) => value).flatMap(([label, value]) => [node('dt', label), node('dd', value)]));
+  const classification = selected.classification;
+  if (classification?.tags.length) $('version-meta').append(node('dt', '标签'), node('dd', classification.tags.join('、')));
+  const suggestions = $('version-tag-suggestions');
+  suggestions.replaceChildren();
+  if (classification) showSuggestions(suggestions, classification, request, (updated) => {
+    selected.classification = updated;
+    showVersion(item, selected, versions, locator);
+  });
   const path = `${itemUrl(item.id)}/versions/${selected.id}`;
   const controls = $('version-actions');
   controls.replaceChildren();
@@ -934,8 +943,14 @@ function input(label, name, properties = {}) {
 
 function field(label, control) {
   const wrapper = node('label');
+  if (control.type === 'checkbox') {
+    wrapper.className = 'd-flex align-items-center gap-2 mb-2';
+    control.classList.add('form-check-input', 'mt-0');
+    wrapper.append(control, node('span', label));
+    return wrapper;
+  }
   wrapper.className = 'field';
-  control.classList.add(control.tagName === 'SELECT' ? 'form-select' : control.type === 'checkbox' ? 'form-check-input' : 'form-control');
+  control.classList.add(control.tagName === 'SELECT' ? 'form-select' : 'form-control');
   wrapper.append(node('span', label), control);
   return wrapper;
 }
@@ -1224,10 +1239,16 @@ function editUpload(item) {
     source.add(new Option('不填写', ''));
     for (const [platform, name] of Object.entries(declaredSourceNames)) source.add(new Option(name, platform));
     fields.push(field('来源平台（选填）', source));
+    if (!item) fields.push(input('按命名规则生成文件名', 'normalizeName', {type: 'checkbox', required: false, checked: true}));
+    fields.push(input('自动解析并添加标签', 'autoTag', {type: 'checkbox', required: false, checked: true}));
   }
   edit(item ? '上传新版本' : '上传文件', item?.title || '', fields, (form) => {
     const declaredSourcePlatform = form.get('declaredSourcePlatform');
     if (declaredSourcePlatform) destination.declaredSourcePlatform = declaredSourcePlatform;
+    if (localWorkspace) {
+      destination.autoTag = form.has('autoTag');
+      if (!item) destination.normalizeName = form.has('normalizeName');
+    }
     return upload(destination, form.get('file'));
   });
 }
@@ -1305,6 +1326,7 @@ async function upload(destination, file, registerImport = null) {
   }
   if (!window.isSecureContext) throw new RequestFailure('上传需要 HTTPS 或本机开发地址。');
   model.upload = { name: file.name };
+  $('transfer-tags').replaceChildren();
   model.uploadBusy = true;
   renderNavigation();
   const active = model.upload;
@@ -1378,18 +1400,37 @@ async function upload(destination, file, registerImport = null) {
 }
 
 async function checkUpload(active = model.upload, status = null) {
-    if (!active?.submitted) return;
+  if (!active?.submitted) return;
+  clearTimeout(active.tagTimer);
   for (let round = 0; round < 18; ++round) {
     if (model.upload !== active) return;
-    transfer(`正在校验并入库。追踪号 ${active.traceId}`);
+    if (!active.tagPolls) transfer(`正在校验并入库。追踪号 ${active.traceId}`);
     const { data } = status || await request(`/api/v1/uploads/${active.id}`);
     status = null;
     if (model.upload !== active) return;
     if (data.state !== 'VERIFYING' && active.checkpointKey) sessionStorage.removeItem(active.checkpointKey);
     if (data.state === 'COMPLETED') {
+      const classification = data.classification;
+      const pending = classification && ['QUEUED','RUNNING'].includes(classification.state);
+      if (!active.listRefreshed && viewState().view === 'directory') {
+        await loadCollection();
+        active.listRefreshed = true;
+      }
+      if (model.upload !== active) return;
+      if (pending) {
+        transfer('版本已入库，正在解析标签…', true);
+        active.tagPolls = (active.tagPolls ?? 0) + 1;
+        if (active.tagPolls < 60) active.tagTimer = setTimeout(() => {
+          if (model.upload === active && active.submitted) run(() => checkUpload(active));
+        }, 2000);
+        return;
+      }
       active.submitted = false;
-      transfer(`版本已入库。追踪号 ${active.traceId}`);
-      if (viewState().view === 'directory') await loadCollection();
+      transfer(`版本已入库。${classification?.tags.length ? '已添加标签：' + classification.tags.join('、') + '。' : ''}追踪号 ${active.traceId}`);
+      if (classification) {
+        const draw = (value) => showSuggestions($('transfer-tags'), value, request, draw);
+        draw(classification);
+      }
       return;
     }
     if (data.state !== 'VERIFYING') {
@@ -1434,6 +1475,7 @@ async function initialize() {
   $('personal-files').hidden = !localWorkspace || !allows('personal');
   $('dingtalk-workspace').hidden = !localWorkspace;
   $('user-admin-link').hidden = !localWorkspace || !model.systemAdmin;
+  $('upload-settings').hidden = !localWorkspace;
   renderSpaces();
   const stored = sessionStorage.getItem(returnKey);
   sessionStorage.removeItem(returnKey);
@@ -1616,5 +1658,6 @@ for (const tab of document.querySelectorAll('.sidebar [data-view]')) {
     await loadCollection({ target: { view: tab.dataset.view } });
   }));
 }
+bindTagSettings(request, () => model.systemAdmin, () => allows('create_tag'));
 for (const placeholder of document.querySelectorAll('[data-icon]')) placeholder.replaceWith(icon(placeholder.dataset.icon));
 run(initialize);

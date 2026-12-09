@@ -1,7 +1,7 @@
 const directories = {
   '知识库': {
     '资料查阅': ['browse', 'search', 'preview', 'download'],
-    '资料管理': ['upload', 'create_folder', 'rename', 'move', 'lifecycle', 'trash', 'restore', 'publishing'],
+    '资料管理': ['upload', 'create_folder', 'rename', 'move', 'lifecycle', 'trash', 'restore', 'publishing', 'create_tag'],
     '我的资料': ['personal', 'favorites'],
   },
   '采集与审计': {

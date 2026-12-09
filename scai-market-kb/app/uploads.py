@@ -21,6 +21,9 @@ from app.object_storage import ObjectStore, StorageError, matches_upload_staging
 from app.outbox import enqueue
 from app.source_contract import Provider
 from app.upload_validation import FORMATS
+from app.upload_classification import Analysis, upload_title
+from app.workbuddy_auth import WorkBuddyConfig, read_agent_actor, UPLOAD_SCOPE
+from app.tag_routes import Decision, classifications, decide
 from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token
 
 PART_SIZE = 8 * 1024 * 1024
@@ -41,6 +44,9 @@ class UploadSpec(BaseModel):
     size: int = Field(alias="sizeBytes", strict=True, ge=1, le=MAX_SIZE)
     sha256: Annotated[str, StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$")]
     declared_source_platform: DeclaredSource | None = Field(alias="declaredSourcePlatform", default=None)
+    normalize_name: bool = Field(alias="normalizeName", default=True, strict=True)
+    auto_tag: bool = Field(alias="autoTag", default=True, strict=True)
+    agent_tags: Analysis | None = Field(alias="analysis", default=None)
 
 
 class Part(BaseModel):
@@ -258,8 +264,9 @@ def upload_status(connection: Connection, upload: Upload, now: datetime) -> dict
     return data
 
 
-def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | None, storage: ObjectStore | None) -> None:
-    router = APIRouter(route_class=CatalogRoute)
+def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | None, storage: ObjectStore | None,
+                     agent: WorkBuddyConfig | None = None) -> None:
+    router = APIRouter(route_class=CatalogRoute, prefix=agent.path_prefix + "/agent" if agent else "")
     corp_id = oauth.config.corp_id if oauth is not None else None
     local_identity = corp_id is None
 
@@ -267,12 +274,24 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
     def authorized(request: Request, trace_id: str, *, write: bool = False):
         with auth_connection(database_url, trace_id, failure_reason="UPLOAD_DATABASE_ERROR") as connection:
             with connection.transaction(), storage_api(trace_id):
+                if agent:
+                    user, _ = read_agent_actor(connection, request, agent, None, trace_id, required_scope=UPLOAD_SCOPE)
+                    if write:
+                        connection.execute("SELECT id FROM kb_user WHERE id=%s FOR UPDATE", (user,))
+                        read_agent_actor(connection, request, agent, None, trace_id, required_scope=UPLOAD_SCOPE)
+                    require_module(connection, user, "upload", trace_id)
+                    yield ItemAccess(connection, None, user, trace_id)
+                    return
                 if write:
                     actor = lock_item_web_actor(connection, oauth, request, trace_id, module="upload")
                 else:
                     connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                     actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace_id, module="upload")
                 yield ItemAccess(connection, corp_id, actor.user_id, trace_id)
+
+    def check_agent_target(access, target):
+        if agent and (target.import_id or access.space_entry(target.space_id)["kind"] == "PERSONAL"):
+            raise access.denied("AGENT_UPLOAD_DESTINATION_FORBIDDEN")
 
     @router.post("/api/v1/uploads", status_code=201)
     def initiate(request: Request, spec: UploadSpec):
@@ -286,6 +305,11 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
         if (spec.target_id is None) != (spec.expected_version is None) or (spec.import_id is not None and spec.target_id is not None):
             raise invalid_upload("UPLOAD_DESTINATION_INVALID", trace_id)
         fields = spec.model_dump(mode="json")
+        for option in ("normalize_name", "auto_tag", "agent_tags"):
+            if option not in spec.model_fields_set:
+                fields.pop(option)
+        if spec.agent_tags is not None and (not agent or not spec.auto_tag):
+            raise invalid_upload("UPLOAD_AGENT_ANALYSIS_NOT_ALLOWED", trace_id)
         if spec.declared_source_platform is None:
             # Keep the request fingerprint for sessions created before 0022.
             fields.pop("declared_source_platform")
@@ -294,6 +318,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
         fingerprint = digest_token(json.dumps(fields, sort_keys=True))
         with authorized(request, trace_id, write=True) as access:
             connection = access.connection
+            check_agent_target(access, spec)
             authorize_target(access, spec, check_revision=False)
             store = require_store(storage, trace_id)
             slot = (access.user_id, "UPLOAD_CREATE", key)
@@ -313,8 +338,12 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
                         staging_key,staging_bucket,multipart_id,expires_at,trace_id)
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+interval '1 hour',%s)
                     """, (upload_id, access.user_id, spec.space_id, spec.parent_id, spec.target_id, spec.expected_version,
-                          spec.import_id, spec.title, spec.content_type, spec.size, spec.sha256, stage, store.bucket, multipart, trace_id),
+                          spec.import_id, upload_title(access, spec) if local_identity and spec.normalize_name and not spec.import_id
+                          and not spec.target_id else spec.title, spec.content_type, spec.size, spec.sha256, stage, store.bucket, multipart, trace_id),
                 )
+                if local_identity and spec.import_id is None and spec.auto_tag:
+                    connection.execute("UPDATE upload_session SET auto_tag=true,agent_tags=%s WHERE id=%s",
+                                       (Jsonb(spec.agent_tags.model_dump()) if spec.agent_tags else None, upload_id))
                 if spec.declared_source_platform is not None:
                     connection.execute("UPDATE upload_session SET declared_source_platform=%s WHERE id=%s",
                                        (spec.declared_source_platform, upload_id))
@@ -330,6 +359,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
         trace_id = uuid4().hex
         with authorized(request, trace_id, write=True) as access:
             upload = load_upload(access.connection, upload_id, trace_id, local_identity=local_identity)
+            check_agent_target(access, upload)
             authorize_target(access, upload)
             seconds = upload_seconds(upload, access.now, trace_id)
             if upload.multipart_id is None or len(set(body.partNumbers)) != len(body.partNumbers) or max(body.partNumbers) > upload.part_count:
@@ -351,6 +381,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
         with authorized(request, trace_id, write=True) as access:
             connection = access.connection
             upload = load_upload(connection, upload_id, trace_id, local_identity=local_identity, lock=True)
+            check_agent_target(access, upload)
             authorize_target(access, upload, check_revision=False)
             expected = list(range(1, upload.part_count + 1)) if upload.multipart_id else []
             if [part["partNumber"] for part in manifest] != expected:
@@ -379,7 +410,37 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
         trace_id = uuid4().hex
         with authorized(request, trace_id) as access:
             upload = load_upload(access.connection, upload_id, trace_id, local_identity=local_identity)
+            check_agent_target(access, upload)
             authorize_target(access, upload, check_revision=False)
-            return result(trace_id, upload_status(access.connection, upload, access.now))
+            data = upload_status(access.connection, upload, access.now)
+            if local_identity and upload.version_id is not None:
+                # A draft can be pending release. Its uploader can check upload progress;
+                # classification details follow the version read permission.
+                if any(v.version_id == upload.version_id for v in access.readable_versions(UUID(data["itemId"]))):
+                    data["classification"] = classifications(access.connection,[upload.version_id],access.user_id)[upload.version_id]
+            return result(trace_id, data)
 
+    @router.post("/api/v1/uploads/{upload_id}/suggestions/{suggestion_id}")
+    def decide_tag(request: Request, upload_id: UUID, suggestion_id: UUID, body: Decision):
+        trace = uuid4().hex
+        with authorized(request, trace, write=True) as access:
+            upload = load_upload(access.connection, upload_id, trace, local_identity=local_identity)
+            check_agent_target(access, upload)
+            authorize_target(access, upload, check_revision=False)
+            if not local_identity or not access.connection.execute(
+                "SELECT 1 FROM kb_tag_suggestion WHERE id=%s AND version_id=%s", (suggestion_id,upload.version_id),
+            ).fetchone():
+                raise access.denied("TAG_SUGGESTION_NOT_FOUND")
+            return result(trace, decide(access, suggestion_id, body.accept))
+
+    if agent:
+        @router.get("/api/v1/upload-tags")
+        def library(request: Request):
+            trace = uuid4().hex
+            with authorized(request,trace) as access:
+                tags = [row[0] for row in access.connection.execute("SELECT name FROM kb_tag WHERE active ORDER BY name_key")]
+                return result(trace, {"tags": tags})
+        app.state.agent_upload_operations[agent.mcp_path] = {
+            "begin": initiate, "parts": parts, "complete": complete, "status": status, "decide": decide_tag, "tags": library,
+        }
     app.include_router(router)

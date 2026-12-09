@@ -51,6 +51,10 @@ services:
       - --handler
       - UPLOAD_VERIFY=app.upload_worker:handle_upload
       - --handler
+      - CLASSIFY_UPLOAD=app.upload_classification:handle_classification
+      - --handler
+      - CONSOLIDATE_UPLOAD=app.upload_consolidation:handle_consolidation
+      - --handler
       - UPLOAD_STAGING_CLEANUP=app.upload_cleanup:handle_cleanup
       - --handler
       - PREVIEW_CONVERT=app.preview_worker:handle_preview

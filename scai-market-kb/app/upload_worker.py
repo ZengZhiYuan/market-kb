@@ -1,4 +1,5 @@
 from tempfile import TemporaryFile
+from datetime import timedelta
 from unicodedata import normalize
 
 from psycopg import Connection
@@ -12,6 +13,7 @@ from app.object_storage import OSSStorage, ObjectStore, StorageError, matches_up
 from app.outbox import OutboxTask, PermanentTaskError, RetryableTaskError, enqueue
 from app.source_scopes import load_scope
 from app.upload_validation import InvalidUpload, validate_bytes
+from app.upload_cleanup import CLEANUP_UPLOAD, GRACE_MINUTES
 from app.uploads import ImportTarget, Upload, authorize_target, load_upload, lock_destination
 from app.web_auth import AuthError
 
@@ -47,6 +49,7 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
     if corp is not None and connection.execute("SELECT to_regclass('kb_user') IS NOT NULL").fetchone()[0]:
         record_failure(connection, upload, task, "UPLOAD_LEGACY_IDENTITY_REVOKED")
         return
+    shared_blob = None
     try:
         imported = authorize_target(ItemAccess(connection, corp, upload.user_id, task.trace_id), upload)
         if imported is not None and imported.locator is not None and imported.kind.startswith("MEETING_"):
@@ -66,7 +69,17 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
         with TemporaryFile() as verified:
             with store.open(store.bucket, upload.key) as chunks:
                 validate_bytes(chunks, verified, upload.size, upload.sha256, upload.content_type)
-            store.put(final_key, verified, upload.content_type, upload.size)
+            if imported is None and corp is None:
+                connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (store.bucket + upload.sha256,))
+                shared_blob = connection.execute(
+                    """SELECT b.id,b.object_key FROM kb_blob b WHERE b.bucket=%s AND b.sha256=%s AND b.size_bytes=%s
+                       AND EXISTS (SELECT FROM kb_version v WHERE v.blob_id=b.id)
+                       ORDER BY b.id LIMIT 1""", (store.bucket, upload.sha256, upload.size),
+                ).fetchone()
+            if shared_blob:
+                final_key = shared_blob[1]
+            else:
+                store.put(final_key, verified, upload.content_type, upload.size)
         # Check the final bytes as well before linking a version to the object.
         with store.open(store.bucket, final_key) as final, TemporaryFile() as checked:
             validate_bytes(final, checked, upload.size, upload.sha256, upload.content_type)
@@ -74,6 +87,8 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
         record_failure(connection, upload, task, error.code)
         return
     except StorageError as error:
+        if shared_blob and error.code == "OSS_OBJECT_NOT_FOUND":
+            raise RetryableTaskError("UPLOAD_SHARED_OBJECT_NOT_FOUND") from error
         if error.retryable:
             raise RetryableTaskError(error.code) from None
         record_failure(connection, upload, task, error.code)
@@ -102,10 +117,17 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
         finish_export_upload(connection, task, upload, imported, final_key, store)
         return
 
-    (blob,) = connection.execute(
-        "INSERT INTO kb_blob (bucket,object_key,sha256,size_bytes,content_type) VALUES (%s,%s,%s,%s,%s) RETURNING id",
-        (store.bucket, final_key, upload.sha256, upload.size, upload.content_type),
-    ).fetchone()
+    if shared_blob:
+        # Purge can remove the last reference while bytes are being verified.
+        # Lock only after rechecking the destination, in the same order as purge.
+        blob = shared_blob[0]
+        if not connection.execute("SELECT id FROM kb_blob WHERE id=%s FOR KEY SHARE", (blob,)).fetchone():
+            raise RetryableTaskError("UPLOAD_SHARED_OBJECT_CHANGED")
+    else:
+        blob, = connection.execute(
+            "INSERT INTO kb_blob (bucket,object_key,sha256,size_bytes,content_type) VALUES (%s,%s,%s,%s,%s) RETURNING id",
+            (store.bucket, final_key, upload.sha256, upload.size, upload.content_type),
+        ).fetchone()
     item = upload.target_id
     if item is None:
         (item,) = connection.execute(
@@ -126,6 +148,11 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
         """,
         (item, blob, upload.user_id, imported.revision if imported else None, publish, item),
     ).fetchone()
+    if corp is None and imported is None:
+        connection.execute("UPDATE kb_version SET upload_content_type=%s WHERE id=%s", (upload.content_type, version))
+        if connection.execute("SELECT auto_tag FROM upload_session WHERE id=%s", (upload.id,)).fetchone()[0]:
+            enqueue(connection, event_type="CLASSIFY_UPLOAD", aggregate_id=upload.id, dedupe_key=f"classify:{version}",
+                    payload={"versionId": str(version)}, trace_id=task.trace_id)
     if upload.declared_source_platform is not None:
         connection.execute("UPDATE kb_version SET declared_source_platform=%s WHERE id=%s",
                            (upload.declared_source_platform, version))
@@ -148,6 +175,9 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
             """, (item, version, upload.import_id),
         )
         advance_run_if_done(connection, imported.run_id)
+    if corp is None and imported is None:
+        enqueue(connection, event_type=CLEANUP_UPLOAD, aggregate_id=upload.id, dedupe_key=f"upload-cleanup:{upload.id}",
+                payload={}, trace_id=task.trace_id, available_at=upload.expires + timedelta(minutes=GRACE_MINUTES))
     payload = {"itemId": str(item), "versionId": str(version), "revision": revision, "released": publish}
     enqueue(connection, event_type="ITEM_VERSION_STORED", aggregate_id=item, dedupe_key=f"version:{version}",
             payload=payload, trace_id=task.trace_id)

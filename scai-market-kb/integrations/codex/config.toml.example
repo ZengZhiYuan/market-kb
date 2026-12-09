@@ -1,6 +1,6 @@
 [mcp_servers.songcheng_kb]
 url = "https://kb.example.invalid/codex/mcp"
-scopes = ["knowledge.read"]
+scopes = ["knowledge.read", "knowledge.upload"]
 enabled_tools = ["list_knowledge_spaces", "search_knowledge", "get_knowledge_excerpt", "open_knowledge_page"]
 
 [mcp_servers.songcheng_kb.oauth]

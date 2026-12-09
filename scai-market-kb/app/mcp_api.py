@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from starlette.concurrency import run_in_threadpool
 
 from app.catalog import folder_in_space, require_folder_creation
+from app.agent_upload_tools import OPERATIONS, invoke
 from app.dingtalk import DingTalkClient
 from app.item_access import ItemAccess
 from app.module_access import require_any_module, require_module
@@ -205,6 +206,7 @@ def dispatch(request: Request, body: bytes | None, database_url: str, oauth: Din
     with auth_connection(database_url, trace, failure_reason="MCP_DATABASE_ERROR") as connection, connection.transaction():
         connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         user_id, _ = read_agent_actor(connection, request, config, corp, trace)
+        uploads = request.app.state.agent_upload_operations.get(config.mcp_path) if request.state.agent_upload_authorized else None
         versions = request.headers.getlist("MCP-Protocol-Version")
         if versions and (len(versions) != 1 or versions[0] not in VERSIONS):
             return rpc_error(None, -32600, "Unsupported protocol version", trace, 400)
@@ -242,23 +244,36 @@ def dispatch(request: Request, body: bytes | None, database_url: str, oauth: Din
             tools = [{"name": name, "description": description, "inputSchema": schema.model_json_schema(),
                       "annotations": {"readOnlyHint": True, "openWorldHint": False}}
                      for name, (schema, _, description) in TOOLS.items()]
+            if uploads:
+                tools.extend({"name": n, "description": d, "inputSchema": s.model_json_schema(),
+                              "annotations": {"readOnlyHint": op in {"tags","status"}}}
+                             for n,(op,s,d) in OPERATIONS.items())
             return rpc_ok(message_id, {"tools": tools}, trace)
         if method != "tools/call":
             return rpc_error(message_id, -32601, "Method not found", trace)
         name = params.get("name")
-        if not isinstance(name, str) or name not in TOOLS:
+        if not isinstance(name, str) or (name not in TOOLS and not (uploads and name in OPERATIONS)):
             return rpc_error(message_id, -32602, "Unknown tool", trace)
-        schema, handler, _ = TOOLS[name]
-        try:
-            arguments = schema.model_validate(params.get("arguments", {}))
-            access = ItemAccess(connection, corp, user_id, trace)
-            result = handler(access, arguments, config)
-        except ValidationError:
-            return rpc_error(message_id, -32602, "Invalid tool arguments", trace)
-        except AuthError as error:
-            LOGGER.warning("mcp_tool_failed trace_id=%s tool=%s reason=%s", trace, name, error.reason)
-            return rpc_ok(message_id, tool_result({"code": error.code, "message": error.public_message, "traceId": trace}, error=True), trace)
-        return rpc_ok(message_id, tool_result({**result, "traceId": trace}), trace)
+        if name in TOOLS:
+            schema, handler, _ = TOOLS[name]
+            try:
+                arguments = schema.model_validate(params.get("arguments", {}))
+                access = ItemAccess(connection, corp, user_id, trace)
+                result = handler(access, arguments, config)
+            except ValidationError:
+                return rpc_error(message_id, -32602, "Invalid tool arguments", trace)
+            except AuthError as error:
+                LOGGER.warning("mcp_tool_failed trace_id=%s tool=%s reason=%s", trace, name, error.reason)
+                return rpc_ok(message_id, tool_result({"code": error.code, "message": error.public_message, "traceId": trace}, error=True), trace)
+            return rpc_ok(message_id, tool_result({**result, "traceId": trace}), trace)
+    try:
+        envelope = invoke(request, uploads, name, params.get("arguments", {}))
+    except ValidationError:
+        return rpc_error(message_id, -32602, "Invalid upload arguments", trace)
+    except AuthError as error:
+        LOGGER.warning("mcp_upload_failed trace_id=%s tool=%s reason=%s", error.trace_id, name, error.reason)
+        return rpc_ok(message_id, tool_result({"code": error.code, "message": error.public_message, "traceId": error.trace_id}, error=True), trace)
+    return rpc_ok(message_id, tool_result(envelope), trace)
 
 
 def register_mcp(app: FastAPI, database_url: str, oauth: DingTalkClient | None, config: WorkBuddyConfig | None) -> None:

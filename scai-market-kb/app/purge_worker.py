@@ -36,6 +36,11 @@ def purge_item(connection: Connection, task: OutboxTask) -> None:
         connection.execute("SELECT id FROM kb_blob WHERE id=ANY(%s::uuid[]) ORDER BY id FOR UPDATE", (candidates,)).fetchall()
     for table in ("kb_preview", "kb_transcript_segment", "kb_search_chunk"):
         connection.execute(f"DELETE FROM {table} WHERE version_id IN (SELECT id FROM kb_version WHERE item_id=%s)", (item,))
+    if connection.execute("SELECT to_regclass('kb_tag_suggestion') IS NOT NULL").fetchone()[0]:
+        for table in ("kb_tag_suggestion", "kb_version_tag"):
+            connection.execute(f"DELETE FROM {table} WHERE version_id IN (SELECT id FROM kb_version WHERE item_id=%s)", (item,))
+        connection.execute("""UPDATE upload_session SET agent_tags=NULL WHERE agent_tags IS NOT NULL
+                              AND result_version_id IN (SELECT id FROM kb_version WHERE item_id=%s)""", (item,))
     connection.execute("DELETE FROM kb_item_grant WHERE item_id=%s", (item,))
     connection.execute("""UPDATE kb_version SET blob_id=NULL,body_text=NULL,source_payload=NULL,released_at=NULL,
                           search_title_terms=''::tsvector

@@ -13,6 +13,7 @@ WEB_ASSETS = {
     "favicon.svg": "image/svg+xml",
     "kb.css": "text/css",
     "kb.js": "text/javascript",
+    "upload-tags.js": "text/javascript",
     "kb-ui.js": "text/javascript",
     "kb-ingest.js": "text/javascript",
     "dingtalk/workspace.js": "text/javascript",

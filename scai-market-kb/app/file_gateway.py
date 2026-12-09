@@ -51,7 +51,7 @@ def byte_interval(header: str, size: int) -> tuple[int, int] | None:
 
 def original(connection, version: UUID) -> Blob | None:
     row = connection.execute(
-        """SELECT b.bucket,b.object_key,b.size_bytes,b.content_type,b.sha256 FROM kb_version v
+        """SELECT b.bucket,b.object_key,b.size_bytes,COALESCE(to_jsonb(v)->>'upload_content_type',b.content_type),b.sha256 FROM kb_version v
            JOIN kb_blob b ON b.id=v.blob_id WHERE v.id=%s""", (version,),
     ).fetchone()
     return Blob(*row) if row else None

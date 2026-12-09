@@ -34,6 +34,8 @@ LOGGER = logging.getLogger(__name__)
 MCP_PATH = "/mcp"
 RESOURCE_METADATA = "/.well-known/oauth-protected-resource/mcp"
 SCOPE = "knowledge.read"
+UPLOAD_SCOPE = "knowledge.upload"
+UPLOAD_GRANT = SCOPE + " " + UPLOAD_SCOPE
 FLOW_COOKIE = "kb_mcp_flow"
 FLOW_TTL = 900
 CODE_TTL = 120
@@ -155,8 +157,8 @@ def required(config: WorkBuddyConfig | None, trace: str) -> WorkBuddyConfig:
     return config
 
 
-def bearer_challenge(config: WorkBuddyConfig, error: str | None = None) -> str:
-    challenge = f'Bearer resource_metadata="{config.public_base}{config.resource_metadata}", scope="{SCOPE}"'
+def bearer_challenge(config: WorkBuddyConfig, error: str | None = None, *, scope: str = SCOPE) -> str:
+    challenge = f'Bearer resource_metadata="{config.public_base}{config.resource_metadata}", scope="{scope}"'
     return challenge if error is None else f'{challenge}, error="{error}"'
 
 
@@ -222,13 +224,21 @@ def authenticate_client(request: Request, form: Form, config: WorkBuddyConfig) -
         raise invalid_client(form.trace)
 
 
+def normalized_scope(value: str, trace: str) -> str:
+    scopes = set(value.split(" "))
+    if scopes == {SCOPE}:
+        return SCOPE
+    if scopes == {SCOPE, UPLOAD_SCOPE}:
+        return UPLOAD_GRANT
+    raise OAuthFailure(trace, "invalid_scope", "WORKBUDDY_SCOPE_INVALID")
+
+
 def validate_authorization(values: dict[str, str], config: WorkBuddyConfig, trace: str) -> tuple[str | None, str]:
     if values.get("client_id") != config.client_id or values.get("redirect_uri") != config.redirect_uri:
         raise OAuthFailure(trace, "invalid_request", "WORKBUDDY_CLIENT_REDIRECT_INVALID")
     if values.get("response_type") != "code":
         raise OAuthFailure(trace, "unsupported_response_type", "WORKBUDDY_GRANT_TYPE_INVALID")
-    if values.get("scope", SCOPE) != SCOPE:
-        raise OAuthFailure(trace, "invalid_scope", "WORKBUDDY_SCOPE_INVALID")
+    normalized_scope(values.get("scope", SCOPE), trace)
     if values.get("resource", config.audience) != config.audience:
         raise OAuthFailure(trace, "invalid_target", "WORKBUDDY_AUDIENCE_INVALID")
     state = values.get("state", "")
@@ -257,9 +267,10 @@ def load_intent(connection: Connection, config: WorkBuddyConfig, resume: str, br
     return row
 
 
-def consent_page(resume: str, csrf: str, employee: str, config: WorkBuddyConfig) -> HTMLResponse:
+def consent_page(resume: str, csrf: str, employee: str, config: WorkBuddyConfig, scope: str = SCOPE) -> HTMLResponse:
     title = f"授权 {config.display_name}"
-    form = f"""<p>当前员工 {escape(employee)}。授权后，{escape(config.display_name)} 可查找和引用你有权通过 Agent 使用的知识。</p>
+    uploads = "也可按你的指示向可写企业空间上传文件、追加版本，并在你确认后添加标签。" if scope == UPLOAD_GRANT else ""
+    form = f"""<p>当前员工 {escape(employee)}。授权后，{escape(config.display_name)} 可查找和引用你有权通过 Agent 使用的知识。{uploads}</p>
     <form class="actions" method="post" action="{escape(config.mount_path + config.path_prefix)}/oauth/continue">
       <input type="hidden" name="resume" value="{escape(resume)}">
       <input type="hidden" name="csrf" value="{escape(csrf)}">
@@ -308,7 +319,8 @@ def require_agent_module(connection, user, config, corp, trace, *, token_request
                                bearer=bearer_challenge(config, "insufficient_scope")) from error
 
 
-def read_agent_actor(connection: Connection, request: Request, config: WorkBuddyConfig, corp: str | None, trace: str) -> tuple[UUID, str]:
+def read_agent_actor(connection: Connection, request: Request, config: WorkBuddyConfig, corp: str | None, trace: str,
+                     *, required_scope: str = SCOPE) -> tuple[UUID, str]:
     headers = request.headers.getlist("Authorization")
     scheme, _, token = headers[0].partition(" ") if len(headers) == 1 else ("", "", "")
     if scheme.lower() != "bearer" or not token_matches_format(token):
@@ -323,10 +335,11 @@ def read_agent_actor(connection: Connection, request: Request, config: WorkBuddy
     employee = read_employee(connection, corp, row[0], trace) if row is not None else None
     if employee is None:
         raise OAuthFailure(trace, "invalid_token", "WORKBUDDY_TOKEN_INACTIVE", status=401, bearer=bearer_challenge(config, "invalid_token"))
-    if SCOPE not in row[1]:
+    if required_scope not in row[1]:
         raise OAuthFailure(trace, "insufficient_scope", "WORKBUDDY_TOKEN_SCOPE_DENIED", status=403,
-                           bearer=bearer_challenge(config, "insufficient_scope"))
+                           bearer=bearer_challenge(config, "insufficient_scope", scope=UPLOAD_GRANT if required_scope == UPLOAD_SCOPE else SCOPE))
     require_agent_module(connection, row[0], config, corp, trace)
+    request.state.agent_upload_authorized = UPLOAD_SCOPE in row[1]
     return row[0], employee
 
 
@@ -339,7 +352,7 @@ def verify_pkce(challenge: str | None, verifier: str, config: WorkBuddyConfig) -
     return secure_equals(digest, challenge)
 
 
-def exchange_code(connection: Connection, form: Form, config: WorkBuddyConfig, corp: str | None, access: str, refresh: str) -> None:
+def exchange_code(connection: Connection, form: Form, config: WorkBuddyConfig, corp: str | None, access: str, refresh: str) -> str:
     request = form.values
     grant = OAuthFailure(form.trace, "invalid_grant", "WORKBUDDY_CODE_BINDING_INVALID")
     if not token_matches_format(request.get("code")) or request.get("redirect_uri") != config.redirect_uri:
@@ -351,7 +364,8 @@ def exchange_code(connection: Connection, form: Form, config: WorkBuddyConfig, c
         + (" AND identity_source='LOCAL'" if corp is None else ""),
         (digest_token(request["code"]), config.client_id, config.redirect_uri),
     ).fetchone()
-    if row is None or row[3] != {"audience": config.audience, "scope": SCOPE} or not verify_pkce(row[2], request.get("code_verifier", ""), config):
+    if (row is None or row[3].get("audience") != config.audience or row[3].get("scope") not in (SCOPE, UPLOAD_GRANT)
+            or not verify_pkce(row[2], request.get("code_verifier", ""), config)):
         raise grant
     request_id, user, _, _ = row
     if read_employee(connection, corp, user, form.trace, lock=True) is None:
@@ -370,20 +384,21 @@ def exchange_code(connection: Connection, form: Form, config: WorkBuddyConfig, c
                                             expires_at,refresh_digest,refresh_expires_at{identity_column})
             VALUES (%s,%s,'MCP',%s,%s,%s,clock_timestamp()+make_interval(secs=>%s),%s,
                     clock_timestamp()+make_interval(secs=>%s){identity_value}) RETURNING id""",
-        (user, config.client_id, digest_token(access), [SCOPE], config.audience, ACCESS_TTL, digest_token(refresh), REFRESH_TTL),
+        (user, config.client_id, digest_token(access), row[3]["scope"].split(), config.audience, ACCESS_TTL, digest_token(refresh), REFRESH_TTL),
     ).fetchone()
     append_audit(connection, actor_kind="USER", actor_user_id=user, action="MCP_TOKEN_ISSUED", result="SUCCESS",
                  trace_id=form.trace, details={"sessionId": str(session)})
+    return row[3]["scope"]
 
 
-def rotate_refresh(connection: Connection, form: Form, config: WorkBuddyConfig, corp: str | None, access: str, refresh: str) -> None:
+def rotate_refresh(connection: Connection, form: Form, config: WorkBuddyConfig, corp: str | None, access: str, refresh: str) -> str:
     token = form.values.get("refresh_token")
     invalid = OAuthFailure(form.trace, "invalid_grant", "WORKBUDDY_REFRESH_INVALID")
     if not token_matches_format(token):
         raise invalid
     digest = digest_token(token)
     row = connection.execute(
-        """SELECT id,user_id FROM auth_session WHERE client_id=%s AND client_kind='MCP' AND refresh_digest=%s AND audience=%s
+        """SELECT id,user_id,scopes FROM auth_session WHERE client_id=%s AND client_kind='MCP' AND refresh_digest=%s AND audience=%s
            AND revoked_at IS NULL AND refresh_expires_at>clock_timestamp()"""
         + (" AND identity_source='LOCAL'" if corp is None else ""),
         (config.client_id, digest, config.audience),
@@ -394,14 +409,15 @@ def rotate_refresh(connection: Connection, form: Form, config: WorkBuddyConfig, 
     session = connection.execute(
         """UPDATE auth_session SET credential_digest=%s, refresh_digest=%s, expires_at=clock_timestamp()+make_interval(secs=>%s)
            WHERE id=%s AND refresh_digest=%s AND revoked_at IS NULL AND refresh_expires_at>clock_timestamp()
-             AND client_kind='MCP' AND client_id=%s AND audience=%s AND scopes=ARRAY[%s]::text[]"""
+             AND client_kind='MCP' AND client_id=%s AND audience=%s AND scopes=%s::text[]"""
         + (" AND identity_source='LOCAL'" if corp is None else "") + " RETURNING id",
-        (digest_token(access), digest_token(refresh), ACCESS_TTL, row[0], digest, config.client_id, config.audience, SCOPE),
+        (digest_token(access), digest_token(refresh), ACCESS_TTL, row[0], digest, config.client_id, config.audience, row[2]),
     ).fetchone()
     if session is None:
         raise invalid
     append_audit(connection, actor_kind="USER", actor_user_id=row[1], action="MCP_TOKEN_REFRESH", result="SUCCESS",
                  trace_id=form.trace, details={"sessionId": str(session[0])})
+    return " ".join(row[2])
 
 
 def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClient | None, configured: WorkBuddyConfig | None) -> None:
@@ -422,7 +438,7 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
         return JSONResponse({"issuer": config.authorization_issuer, "authorization_endpoint": config.public_base + oauth_path + "/authorize",
                              "token_endpoint": config.public_base + oauth_path + "/token",
                              "revocation_endpoint": config.public_base + oauth_path + "/revoke",
-                             "userinfo_endpoint": config.public_base + oauth_path + "/userinfo", "scopes_supported": [SCOPE],
+                             "userinfo_endpoint": config.public_base + oauth_path + "/userinfo", "scopes_supported": [SCOPE, UPLOAD_SCOPE] if local_identity else [SCOPE],
                              "response_types_supported": ["code"], "grant_types_supported": ["authorization_code", "refresh_token"],
                              "token_endpoint_auth_methods_supported": list(config.client_auth_methods),
                              "revocation_endpoint_auth_methods_supported": list(config.client_auth_methods),
@@ -432,7 +448,7 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
     def protected_metadata():
         config = required(configured, uuid4().hex)
         return JSONResponse({"resource": config.audience, "authorization_servers": [config.authorization_issuer],
-                             "bearer_methods_supported": ["header"], "scopes_supported": [SCOPE]})
+                             "bearer_methods_supported": ["header"], "scopes_supported": [SCOPE, UPLOAD_SCOPE] if local_identity else [SCOPE]})
 
     if not prefix:
         router.add_api_route("/.well-known/oauth-protected-resource", protected_metadata, methods=["GET"])
@@ -447,7 +463,10 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
         browser = request.cookies.get(FLOW_COOKIE)
         if not token_matches_format(browser):
             browser = secrets.token_urlsafe(32)
-        context = {"browser": digest_token(browser), "state": state, "audience": config.audience}
+        scope = normalized_scope(request.query_params.get("scope", SCOPE), trace)
+        if not local_identity and scope != SCOPE:
+            raise OAuthFailure(trace, "invalid_scope", "WORKBUDDY_SCOPE_INVALID")
+        context = {"browser": digest_token(browser), "state": state, "audience": config.audience, "scope": scope}
         with auth_connection(database_url, trace, failure_reason="WORKBUDDY_OAUTH_DATABASE_ERROR") as connection:
             connection.execute(
                 f"""INSERT INTO auth_request (id,kind,digest,client_id,redirect_uri,pkce_challenge,context,expires_at{identity_column})
@@ -468,7 +487,7 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
         resume = parameters(request.query_params.multi_items(), trace).get("resume", "")
         credential = request.cookies.get(SESSION_COOKIE)
         with auth_connection(database_url, trace, failure_reason="WORKBUDDY_OAUTH_DATABASE_ERROR") as connection:
-            load_intent(connection, config, resume, request.cookies.get(FLOW_COOKIE), trace, local_identity=local_identity)
+            _, _, context = load_intent(connection, config, resume, request.cookies.get(FLOW_COOKIE), trace, local_identity=local_identity)
             try:
                 employee = read_item_web_actor(connection, oauth, credential, trace)
             except AuthError as error:
@@ -476,7 +495,7 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
                     raise
             else:
                 require_agent_module(connection, employee.user_id, config, corp, trace)
-                return consent_page(resume, csrf_token(credential), employee.display_name, config)
+                return consent_page(resume, csrf_token(credential), employee.display_name, config, context.get("scope", SCOPE))
         if local_identity:
             return RedirectResponse(f"{config.mount_path}{KB_WEB_PATH}/login?{config.resume_parameter}={resume}",
                                     status_code=303, headers=PRIVATE_HEADERS)
@@ -511,7 +530,7 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
                 f"""INSERT INTO auth_request (kind,digest,client_id,redirect_uri,user_id,pkce_challenge,context,expires_at{identity_column})
                     VALUES ('OAUTH_CODE',%s,%s,%s,%s,%s,%s,clock_timestamp()+make_interval(secs=>%s){identity_value})""",
                 (digest_token(code), config.client_id, config.redirect_uri, employee.user_id, challenge,
-                 Jsonb({"audience": config.audience, "scope": SCOPE}), CODE_TTL),
+                 Jsonb({"audience": config.audience, "scope": context.get("scope", SCOPE)}), CODE_TTL),
             )
             append_audit(connection, actor_kind="USER", actor_user_id=employee.user_id, action="MCP_OAUTH_CONSENT",
                          result="SUCCESS", trace_id=trace, details={"requestId": str(intent)})
@@ -524,19 +543,20 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
         authenticate_client(request, form, config)
         if form.values.get("resource", config.audience) != config.audience:
             raise OAuthFailure(trace, "invalid_target", "WORKBUDDY_AUDIENCE_INVALID")
-        if form.values.get("scope", SCOPE) != SCOPE:
-            raise OAuthFailure(trace, "invalid_scope", "WORKBUDDY_SCOPE_INVALID")
+        requested_scope = normalized_scope(form.values["scope"], trace) if "scope" in form.values else None
         grant = form.values.get("grant_type")
         if grant not in {"authorization_code", "refresh_token"}:
             raise OAuthFailure(trace, "unsupported_grant_type", "WORKBUDDY_GRANT_TYPE_INVALID")
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         with auth_connection(database_url, trace, failure_reason="WORKBUDDY_OAUTH_DATABASE_ERROR") as connection, connection.transaction():
             if grant == "authorization_code":
-                exchange_code(connection, form, config, corp, access, refresh)
+                scope = exchange_code(connection, form, config, corp, access, refresh)
             else:
-                rotate_refresh(connection, form, config, corp, access, refresh)
+                scope = rotate_refresh(connection, form, config, corp, access, refresh)
+            if requested_scope is not None and requested_scope != scope:
+                raise OAuthFailure(trace, "invalid_scope", "WORKBUDDY_SCOPE_INVALID")
         return JSONResponse({"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_TTL,
-                             "scope": SCOPE, "refresh_token": refresh}, headers={**PRIVATE_HEADERS, "Pragma": "no-cache", "X-Trace-Id": trace})
+                             "scope": scope, "refresh_token": refresh}, headers={**PRIVATE_HEADERS, "Pragma": "no-cache", "X-Trace-Id": trace})
 
     @router.post(oauth_path + "/revoke")
     def revoke(request: Request, form: Form = Depends(read_form)):

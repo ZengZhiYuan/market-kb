@@ -70,8 +70,8 @@ def store_personal_publication(access: ItemAccess, origin: Item, body: PersonalP
         (body.space, body.parent, title, name_key, access.user_id),
     ).fetchone()
     target = connection.execute(
-        """INSERT INTO kb_version (item_id,version_no,blob_id,declared_source_platform,content_at,released_at,created_by)
-           SELECT %s,1,blob_id,declared_source_platform,content_at,clock_timestamp(),%s FROM kb_version
+        """INSERT INTO kb_version (item_id,version_no,blob_id,upload_content_type,declared_source_platform,content_at,released_at,created_by)
+           SELECT %s,1,blob_id,upload_content_type,declared_source_platform,content_at,clock_timestamp(),%s FROM kb_version
            WHERE id=%s AND item_id=%s AND blob_id IS NOT NULL AND source_revision_key IS NULL RETURNING id""",
         (item_id, access.user_id, body.version, origin.id),
     ).fetchone()
@@ -79,6 +79,8 @@ def store_personal_publication(access: ItemAccess, origin: Item, body: PersonalP
         raise AuthError(409, "ITEM_STATE_CONFLICT", "PERSONAL_PUBLICATION_CONTENT_MISSING", access.trace_id,
                         public_message="选定版本没有可发布的文件原件。")
     version_id, = target
+    connection.execute("""INSERT INTO kb_version_tag(version_id,tag_id)
+                          SELECT %s,tag_id FROM kb_version_tag WHERE version_id=%s""", (version_id, body.version))
     revision, = connection.execute(
         """UPDATE kb_item SET state='ACTIVE',current_version_id=%s,revision=revision+1,updated_at=clock_timestamp()
            WHERE id=%s RETURNING revision""", (version_id, item_id),
@@ -197,6 +199,12 @@ def store_publication(access: ItemAccess, item_id: UUID, data: Publication) -> t
                blob_id,body_text,source_payload,id,content_at,clock_timestamp(),%s FROM kb_version WHERE id=%s
         """, (destination_version, target_id, target_id, access.user_id, data.version),
     )
+    if access.local_source_identity:
+        connection.execute("""UPDATE kb_version dst SET upload_content_type=src.upload_content_type
+                              FROM kb_version src WHERE src.id=%s AND dst.id=%s""", (data.version, destination_version))
+        connection.execute("""INSERT INTO kb_version_tag(version_id,tag_id)
+                              SELECT %s,tag_id FROM kb_version_tag WHERE version_id=%s""",
+                           (destination_version, data.version))
     connection.execute(
         """
         INSERT INTO kb_transcript_segment (version_id,segment_no,start_ms,end_ms,speaker_external_key,body_text)

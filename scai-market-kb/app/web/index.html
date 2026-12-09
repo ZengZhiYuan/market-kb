@@ -32,11 +32,18 @@
   </header>
 
   <section class="notice alert alert-light" id="notice" hidden aria-live="polite"></section>
-  <main class="entry" id="entry">
-    <div>
-      <h1>登录知识库</h1>
-      <a class="primary action btn btn-primary" id="login" href="{{KB_URL_PREFIX}}/auth/dingtalk/login?returnTo=%2Fkb" hidden>使用钉钉登录</a>
-      <p id="loading" role="status">正在检查登录状态…</p>
+  <main class="entry" id="entry" aria-labelledby="entry-title">
+    <div class="entry-card">
+      <div class="entry-art" aria-hidden="true">
+        <div class="entry-shelf"><i></i><i></i><i></i><i></i></div>
+      </div>
+      <div class="entry-content">
+        <div class="entry-label"><span data-icon="book"></span>员工登录</div>
+        <h1 id="entry-title">宋城企业知识库</h1>
+        <p class="entry-description">登录后，查阅和管理你有权访问的资料。</p>
+        <a class="primary action btn btn-primary" id="login" href="{{KB_URL_PREFIX}}/auth/dingtalk/login?returnTo=%2Fkb" hidden>使用钉钉登录</a>
+        <p id="loading" role="status">正在检查登录状态…</p>
+      </div>
     </div>
   </main>
 

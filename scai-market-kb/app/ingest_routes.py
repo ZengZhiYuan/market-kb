@@ -64,9 +64,26 @@ def register_ingest(app: FastAPI, app_url: str, oauth: DingTalkClient | None) ->
     router = APIRouter(route_class=CatalogRoute)
     corp_id = oauth.config.corp_id if oauth is not None else None
 
+    @router.get("/api/v1/admin/ingest-spaces")
+    def ingest_spaces(request: Request):
+        trace = uuid4().hex
+        with auth_connection(app_url, trace, failure_reason="INGEST_SPACE_DATABASE_ERROR") as connection, connection.transaction():
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
+            system = actor.system_admin if oauth is None else connection.execute(
+                "SELECT 1 FROM kb_system_admin WHERE user_id=%s", (actor.user_id,),
+            ).fetchone() is not None
+            if not system:
+                raise AuthError(403, "ACTION_FORBIDDEN", "SYSTEM_ADMIN_REQUIRED", trace)
+            if oauth is None:
+                require_any_module(connection, actor.user_id, ("source_tasks", "source_acl", "source_config"), trace)
+            spaces = connection.execute("""SELECT id,name FROM kb_space s WHERE kind<>'PERSONAL'
+                AND (active OR EXISTS (SELECT FROM source_scope WHERE space_id=s.id)) ORDER BY name,id""")
+            return result(trace, {"items": [{"id": str(key), "name": name} for key, name in spaces]})
+
     @router.get("/api/v1/admin/runs")
     def list_runs(request: Request, space: UUID | None = Query(None, alias="spaceId"), cursor: UUID | None = None,
-                  limit: int = Query(30, ge=1, le=100)):
+                  limit: int = Query(30, ge=1, le=100), attention: bool = False):
         trace = uuid4().hex
         with auth_connection(app_url, trace, failure_reason="INGEST_RUN_DATABASE_ERROR") as connection, connection.transaction():
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -82,8 +99,9 @@ def register_ingest(app: FastAPI, app_url: str, oauth: DingTalkClient | None) ->
                    FROM ingest_run r JOIN source_scope s ON s.id=r.scope_id
                    JOIN source_connection c ON c.id=s.connection_id
                    WHERE (%s OR s.space_id=ANY(%s::uuid[])) AND (%s::uuid IS NULL OR s.space_id=%s)
+                     AND (NOT %s OR r.state IN ('FAILED','NEEDS_ATTENTION'))
                      AND (%s::uuid IS NULL OR r.id>%s) ORDER BY r.id LIMIT %s""",
-                (system, spaces, space, space, cursor, cursor, limit + 1),
+                (system, spaces, space, space, attention, cursor, cursor, limit + 1),
             ).fetchall()
             records = [{"id": str(identity), "spaceId": str(space_id), "provider": provider, "kind": kind, "state": state,
                         "windowStart": start.isoformat() if start else None, "windowEnd": end.isoformat() if end else None,

@@ -17,6 +17,7 @@ from app.module_access import effective_modules, require_any_module, require_mod
 from app.outbox import enqueue
 from app.policy_routes import expected_revision, key_digest, replay_response
 from app.publications import manual_draft
+from app.space_access import list_accessible_spaces
 from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token
 
 PURGE_ITEM = "PURGE_ITEM"
@@ -145,8 +146,12 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
     def restore(request: Request, item_id: UUID, body: ItemStateRequest):
         return change(request, item_id, body, restore=True)
 
+    def managed_ids(connection, user):
+        return [UUID(s["id"]) for s in list_accessible_spaces(connection, corp_id, user) if s["role"] == "SPACE_ADMIN"]
+
+    @router.get("/api/v1/admin/items")
     @router.get("/api/v1/admin/spaces/{space_id}/items")
-    def admin_items(request: Request, space_id: UUID, state: str | None = None, item_id: UUID | None = Query(None, alias="itemId"),
+    def admin_items(request: Request, space_id: UUID | None = None, state: str | None = None, item_id: UUID | None = Query(None, alias="itemId"),
                     source: UUID | None = Query(None, alias="sourceObjectId"), limit: int = Query(50, ge=1, le=100),
                     cursor: UUID | None = None):
         trace = uuid4().hex
@@ -156,9 +161,9 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace)
             access = ItemAccess(connection, corp_id, actor.user_id, trace)
-            space = access.space_entry(space_id)
-            personal_trash = space["kind"] == "PERSONAL" and state == "TRASHED"
-            if not personal_trash and space["role"] != "SPACE_ADMIN":
+            space = access.space_entry(space_id) if space_id is not None else None
+            personal_trash = bool(space and space["kind"] == "PERSONAL" and state == "TRASHED")
+            if space and not personal_trash and space["role"] != "SPACE_ADMIN":
                 raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_SPACE_ADMIN_REQUIRED", trace)
             modules = set()
             if oauth is None and not personal_trash:
@@ -167,12 +172,13 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
             lifecycle_enabled = personal_trash or oauth is not None or "lifecycle" in modules
             publishing_enabled = oauth is not None or "publishing" in modules
             rows = connection.execute(
-                """SELECT id FROM kb_item WHERE space_id=%s AND (%s OR state IN ('ACTIVE','PENDING'))
+                """SELECT id FROM kb_item WHERE space_id=ANY(%s::uuid[]) AND (%s OR state IN ('ACTIVE','PENDING'))
                    AND (%s::text IS NULL OR state=%s)
                    AND (NOT %s OR retention_hold OR retain_until > clock_timestamp())
                    AND (%s::uuid IS NULL OR id=%s) AND (%s::uuid IS NULL OR source_object_id=%s)
                    AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT %s""",
-                (space_id, lifecycle_enabled, state, state, personal_trash, item_id, item_id, source, source, cursor, cursor, limit + 1),
+                ([space_id] if space else managed_ids(connection, actor.user_id), lifecycle_enabled, state, state,
+                 personal_trash, item_id, item_id, source, source, cursor, cursor, limit + 1),
             ).fetchall()
             items = []
             for (key,) in rows[:limit]:
@@ -201,8 +207,9 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
                 items.append(metadata)
             return result(trace, page(items, str(rows[limit - 1][0]) if len(rows) > limit else None))
 
+    @router.get("/api/v1/admin/audit")
     @router.get("/api/v1/admin/spaces/{space_id}/audit")
-    def space_audit(request: Request, space_id: UUID, action: str | None = Query(None, max_length=64),
+    def space_audit(request: Request, space_id: UUID | None = None, action: str | None = Query(None, max_length=64),
                     resource: UUID | None = Query(None, alias="resourceId"), before: datetime | None = None,
                     after: datetime | None = None, cursor: UUID | None = None, limit: int = Query(50, ge=1, le=100)):
         trace = uuid4().hex
@@ -212,25 +219,26 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             actor = read_item_web_actor(connection, oauth, request.cookies.get(SESSION_COOKIE), trace, module="audit")
             access = ItemAccess(connection, corp_id, actor.user_id, trace)
-            if access.space_role(space_id) != "SPACE_ADMIN":
+            if space_id is not None and access.space_role(space_id) != "SPACE_ADMIN":
                 raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_SPACE_ADMIN_REQUIRED", trace)
+            spaces = [space_id] if space_id is not None else managed_ids(connection, actor.user_id)
             position = None
             if cursor is not None:
-                position = connection.execute("SELECT created_at FROM audit_event WHERE id=%s AND space_id=%s",
-                                              (cursor, space_id)).fetchone()
+                position = connection.execute("SELECT created_at FROM audit_event WHERE id=%s AND space_id=ANY(%s::uuid[])",
+                                              (cursor, spaces)).fetchone()
                 if position is None:
                     raise AuthError(400, "INVALID_ARGUMENT", "AUDIT_CURSOR_INVALID", trace, public_message="审计游标无效。")
             rows = connection.execute(
-                """SELECT id,created_at,action,result,reason_code,trace_id,actor_user_id,resource_id,version_id
-                   FROM audit_event WHERE space_id=%s AND (%s::text IS NULL OR action=%s)
+                """SELECT id,created_at,action,result,reason_code,trace_id,actor_user_id,resource_id,version_id,space_id
+                   FROM audit_event WHERE space_id=ANY(%s::uuid[]) AND (%s::text IS NULL OR action=%s)
                    AND (%s::uuid IS NULL OR resource_id=%s) AND (%s::timestamptz IS NULL OR created_at <%s)
                    AND (%s::timestamptz IS NULL OR created_at >=%s) AND (%s::uuid IS NULL OR (created_at,id)<(%s,%s))
-                   ORDER BY created_at DESC,id DESC LIMIT %s""", (space_id, action, action, resource, resource, before, before,
+                   ORDER BY created_at DESC,id DESC LIMIT %s""", (spaces, action, action, resource, resource, before, before,
                                                                     after, after, cursor, position[0] if position else None, cursor, limit + 1),
             ).fetchall()
             items = []
-            for event, when, kind, outcome, code, event_trace, user, item, version in rows[:limit]:
-                metadata = {"id": str(event), "createdAt": when.isoformat(), "action": kind, "result": outcome,
+            for event, when, kind, outcome, code, event_trace, user, item, version, event_space in rows[:limit]:
+                metadata = {"id": str(event), "spaceId": str(event_space), "createdAt": when.isoformat(), "action": kind, "result": outcome,
                             "reasonCode": code, "traceId": event_trace, "actorUserId": str(user) if user else None,
                             "resourceId": str(item) if item else None}
                 if item is not None and version is not None:

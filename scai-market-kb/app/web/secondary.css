@@ -297,6 +297,9 @@
 .kb-app .heading { margin-bottom: 20px; }
 .kb-app .heading h1 { font-size: 28px; line-height: 36px; }
 .kb-app .heading .btn { gap: 8px; }
+.settings-scope { display: flex; align-items: center; gap: 12px; margin: 16px 0 20px; }
+.settings-scope .form-select { width: min(16rem, 65%); }
+#settings-section { font-size: 1.05rem; margin-bottom: 12px; }
 .workspace-title { min-width: 0; display: grid; gap: 4px; }
 .kb-app .nav-tabs { overflow: visible; padding-bottom: 0; gap: 4px; }
 .kb-app .nav-tabs .nav-link { border-radius: 8px 8px 0 0; border: 1px solid transparent; padding: 8px 12px; }

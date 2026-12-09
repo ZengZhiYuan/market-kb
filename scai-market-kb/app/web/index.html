@@ -24,7 +24,7 @@
         <a id="account-link" class="dropdown-item" href="{{KB_URL_PREFIX}}/kb/account" hidden>我的账号</a>
         <a id="dingtalk-workspace" class="dropdown-item" href="{{KB_URL_PREFIX}}/kb/dingtalk" hidden>钉钉工作台</a>
         <a id="user-admin-link" class="dropdown-item" href="{{KB_URL_PREFIX}}/kb/admin/users" hidden>账号管理</a>
-        <button id="global-jobs" type="button" class="dropdown-item" hidden>采集运维</button>
+        <button id="workspace-settings" type="button" class="dropdown-item" hidden>设置</button>
         <button id="upload-settings" type="button" class="dropdown-item" hidden>标签库与命名规则</button>
         <button id="logout" type="button" class="dropdown-item">退出</button>
       </div>
@@ -59,11 +59,6 @@
         <h2>空间</h2>
         <nav class="sidebar-nav list-group list-group-flush" id="spaces" aria-label="知识空间"></nav>
       </div>
-      <nav class="sidebar-nav list-group list-group-flush" id="admin-tabs" aria-label="空间管理" hidden>
-        <button type="button" class="list-group-item list-group-item-action" data-view="manage" aria-pressed="false"><span data-icon="file"></span>资料管理</button>
-        <button type="button" class="list-group-item list-group-item-action" data-view="audit" aria-pressed="false"><span data-icon="history"></span>审计记录</button>
-        <button type="button" class="list-group-item list-group-item-action" data-view="jobs" aria-pressed="false"><span data-icon="archive"></span>采集任务</button>
-      </nav>
     </aside>
 
     <div id="collection-progress" class="collection-progress" role="status" hidden><span class="visually-hidden">正在加载资料…</span></div>
@@ -81,6 +76,19 @@
           <button type="button" id="source-settings" class="btn btn-primary" hidden><span data-icon="layers"></span>来源与范围</button>
         </div>
         <button type="button" id="clear-search" class="btn btn-outline-secondary" hidden><span data-icon="left"></span>回到目录</button>
+      </div>
+      <div id="settings-panel" hidden>
+        <nav class="filters nav nav-tabs" id="admin-tabs" aria-label="设置栏目" hidden>
+          <button type="button" class="nav-link" data-view="manage">资料管理</button>
+          <button type="button" class="nav-link" data-view="audit">审计记录</button>
+          <button type="button" class="nav-link" data-view="jobs">采集任务</button>
+          <button type="button" class="nav-link" data-view="ops">采集运维</button>
+        </nav>
+        <div class="settings-scope">
+          <label for="settings-space">景区 / 空间</label>
+          <select id="settings-space" class="form-select" aria-controls="list"></select>
+        </div>
+        <h2 id="settings-section" hidden>待处理任务</h2>
       </div>
       <section id="transfer" class="transfer alert alert-light" hidden aria-live="polite">
         <div><strong id="transfer-title"></strong><p id="transfer-status"></p></div>

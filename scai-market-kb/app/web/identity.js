@@ -507,7 +507,8 @@ async function showSession() {
   $('manage-users').hidden = !session.systemAdmin;
   const { spaces } = profile;
   $('profile-operations').hidden = !(session.systemAdmin || spaces.some((space) => space.role === 'SPACE_ADMIN'))
-    || !['source_tasks', 'source_acl', 'source_config'].some((code) => activeModules.has(code));
+    || !(activeModules.has('source_tasks') || activeModules.has('source_acl')
+      || (session.systemAdmin && activeModules.has('source_config')));
   renderProfileSpaces(spaces);
   if (adminPage) notice('当前账号没有系统管理权限。');
 }

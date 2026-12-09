@@ -413,7 +413,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
             check_agent_target(access, upload)
             authorize_target(access, upload, check_revision=False)
             data = upload_status(access.connection, upload, access.now)
-            if local_identity and upload.version_id is not None:
+            if local_identity and upload.import_id is None and upload.version_id is not None:
                 # A draft can be pending release. Its uploader can check upload progress;
                 # classification details follow the version read permission.
                 if any(v.version_id == upload.version_id for v in access.readable_versions(UUID(data["itemId"]))):

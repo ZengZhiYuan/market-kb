@@ -111,7 +111,7 @@ export function createIngestWorkspace(ui) {
       time('授权到期时间（选填）', 'authorizationExpiresAt', scope?.authorizationExpiresAt, false),
       input('资料权限最长有效时长（秒）', 'aclMaxAgeSeconds', { type: 'number', min: 1, max: 2147483647, value: scope?.aclMaxAgeSeconds ?? 3600 }),
       choice('范围状态', 'state', choices, scope?.state)];
-    if (!scope) fields.unshift(choice('目标空间', 'spaceId', await allSpaces(), model.space?.id),
+    if (!scope) fields.unshift(choice('目标空间', 'spaceId', model.space ? { [model.space.id]: model.space.name } : await allSpaces(), model.space?.id),
       input('目标文件夹 ID（选填）', 'parentId', { required: false }), choice('来源类型', 'selectorKind', selectorKinds(connection.provider)),
       textArea('来源 ID（每行一个）', 'ids'), time('可回补开始时间', 'from'), time('可回补结束时间（选填）', 'to', null, false),
       ...(selectorKinds(connection.provider).MINUTES ? [textArea('场次映射 JSON（选填，填写 meetingLinks）', 'meetingLinks')] : []));
@@ -132,9 +132,9 @@ export function createIngestWorkspace(ui) {
   }
 
   async function showNewRun(result) {
-    if (viewState().view !== 'jobs') return;
+    if (viewState().view !== 'ops') return;
     await loadCollection();
-    if (viewState().view === 'jobs') await openJob(result.data.runId);
+    if (viewState().view === 'ops') await openJob(result.data.runId);
   }
 
   function editRun(connection, scope) {
@@ -203,7 +203,8 @@ export function createIngestWorkspace(ui) {
     if (model.systemAdmin && allows('source_config')) {
       const controls = node('div');
       controls.className = 'actions';
-      controls.append(button('更新连接', () => editConnection(connection)), button('登记范围', () => editScope(connection)));
+      if (!model.space) controls.append(button('更新连接', () => editConnection(connection)));
+      controls.append(button('登记范围', () => editScope(connection)));
       heading.append(controls);
     }
     section.append(heading);
@@ -212,7 +213,7 @@ export function createIngestWorkspace(ui) {
       row.className = 'actions source-scope';
       const space = model.spaces.find(({ id }) => id === scope.spaceId);
       const label = node('p');
-      label.append(node('strong', space?.name ?? scope.spaceId), node('span', states[scope.state]),
+      label.append(node('strong', space?.name ?? model.ingestSpaces.find((s) => s.id === scope.spaceId)?.name ?? scope.spaceId), node('span', states[scope.state]),
         node('code', scope.selector?.ids.join('、') ?? scope.id));
       row.append(label);
       if (model.systemAdmin && allows('source_config')) row.append(button('更新范围', () => editScope(connection, scope)));
@@ -230,6 +231,7 @@ export function createIngestWorkspace(ui) {
     if (!cursor) closeDetails();
     const ticket = model.details;
     const query = new URLSearchParams({ includeConfiguration: String(allows('source_config')) });
+    if (model.space) query.set('spaceId', model.space.id);
     if (cursor) query.set('cursor', cursor);
     const { data } = await request(`${sourcePath}?${query}`);
     if (ticket !== model.details) return;
@@ -238,7 +240,7 @@ export function createIngestWorkspace(ui) {
     if (!list.children.length) list.append(node('p', '暂无已登记的来源。'));
     const actions = $('source-actions');
     actions.replaceChildren();
-    if (model.systemAdmin && allows('source_config')) actions.append(button('新建连接', () => editConnection(), 'primary'));
+    if (!model.space && model.systemAdmin && allows('source_config')) actions.append(button('新建连接', () => editConnection(), 'primary'));
     if (data.nextCursor) actions.append(button('加载更多来源', () => open(data.nextCursor)));
     $('source-details').hidden = false;
     if (!cursor) $('source-title').focus();
@@ -291,7 +293,7 @@ export function createIngestWorkspace(ui) {
         validUntil: iso(form, 'validUntil'), agentAllowed: actions.some((value) => value.includes('AGENT_READ')),
         versions: [...versions].map(([versionId, entries]) => ({ versionId, grants: entries })),
       }, entry.itemRevision);
-      if (viewState().view === 'jobs') await openJob(runId);
+      if (viewState().view === 'ops') await openJob(runId);
       notice(`来源授权已保存。追踪号 ${result.traceId}`);
     }, '保存授权');
   }

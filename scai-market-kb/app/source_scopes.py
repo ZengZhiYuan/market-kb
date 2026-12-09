@@ -267,7 +267,8 @@ def register_source_scopes(app: FastAPI, database_url: str, oauth: DingTalkClien
 
     @router.get("/api/v1/admin/sources")
     def list_sources(request: Request, cursor: UUID | None = None, limit: int | None = Query(None, ge=1, le=100),
-                     include_configuration: bool = Query(False, alias="includeConfiguration")):
+                     include_configuration: bool = Query(False, alias="includeConfiguration"),
+                     space: UUID | None = Query(None, alias="spaceId")):
         trace = uuid4().hex
         page_size = (limit or 50) if oauth is None or cursor is not None else limit
         legacy_order = page_size is None
@@ -286,20 +287,21 @@ def register_source_scopes(app: FastAPI, database_url: str, oauth: DingTalkClien
             show_scopes = oauth is not None or bool({"source_tasks", "source_acl", "source_config"} & modules)
             show_scope_details = administrator and (show_configuration or "source_tasks" in modules)
             space_ids = [UUID(s["id"]) for s in list_accessible_spaces(connection, corp_id, actor.user_id) if s["role"] == "SPACE_ADMIN"]
-            if not administrator and not space_ids:
+            if not administrator and (not space_ids or space is not None and space not in space_ids):
                 raise AuthError(403, "ACTION_FORBIDDEN", "SOURCE_ADMIN_REQUIRED", trace)
             rows = connection.execute(
                 """SELECT c.id,c.provider,c.provider_tenant_key,c.credential_ref,c.state,c.revision FROM source_connection c
                    WHERE (%s OR EXISTS (SELECT FROM source_scope s WHERE s.connection_id=c.id AND s.space_id=ANY(%s::uuid[])))
+                     AND (%s::uuid IS NULL OR EXISTS (SELECT FROM source_scope s WHERE s.connection_id=c.id AND s.space_id=%s))
                      AND (%s::uuid IS NULL OR c.id>%s)
                    ORDER BY CASE WHEN %s THEN c.provider END,c.id LIMIT %s""",
-                (administrator, space_ids, cursor, cursor, legacy_order, page_size + 1 if page_size is not None else None),
+                (administrator, space_ids, space, space, cursor, cursor, legacy_order, page_size + 1 if page_size is not None else None),
             ).fetchall()
             items = []
             for key, provider, tenant, credential, state, revision in rows[:page_size]:
                 scope_rows = connection.execute(
                     f"""SELECT {SCOPE_COLUMNS} FROM source_scope WHERE connection_id=%s AND (%s OR space_id=ANY(%s::uuid[]))
-                        ORDER BY id""", (key, administrator, space_ids),
+                        AND (%s::uuid IS NULL OR space_id=%s) ORDER BY id""", (key, administrator, space_ids, space, space),
                 ).fetchall() if show_scopes else []
                 item = {"id": str(key), "provider": provider, "state": state, "revision": revision,
                         "scopes": [scope_status(row, reveal_config=show_scope_details) for row in scope_rows]}

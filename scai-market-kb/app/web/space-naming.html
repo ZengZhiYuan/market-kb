@@ -28,16 +28,14 @@
           <section class="settings-panel">
             <h2>命名格式</h2>
             <label for="rule-pattern">文件名模板</label>
-            <input name="pattern" id="rule-pattern" class="form-control" maxlength="160" required aria-describedby="pattern-help" placeholder="{日期}_{景区简称}-{原名}">
-            <p class="settings-note" id="pattern-help">直接输入固定文字，用花括号插入字段，例如 <code>活动_{景区简称}-{原名}</code>。文件扩展名自动保留。</p>
-            <div class="actions" id="builtins" aria-label="插入内置字段"></div>
-            <label for="new-field">插入自定义字段</label>
-            <div class="field-add"><input class="form-control" id="new-field" maxlength="48" placeholder="例如：景区简称"><button type="button" id="add-field" class="btn btn-outline-secondary">插入字段</button></div>
-          </section>
-          <section class="settings-panel">
-            <h2>字段取值规则</h2>
-            <p id="defaults-hint" class="settings-note"></p>
-            <div id="field-defaults" class="naming-rules"></div>
+            <input name="pattern" id="rule-pattern" class="form-control" maxlength="160" required aria-describedby="pattern-help">
+            <p class="settings-note" id="pattern-help">点击字段插入到光标位置，可搭配文字和分隔符。文件扩展名自动保留。</p>
+            <div class="actions" id="available-fields" aria-label="插入命名字段"></div>
+            <details class="field-library" id="field-library">
+              <summary>管理命名字段库</summary>
+              <div class="settings-toolbar"><span class="settings-note">本空间的命名规则共用这些字段。</span><button type="button" id="create-field" class="btn btn-outline-secondary">新建字段</button></div>
+              <div id="field-list"></div>
+            </details>
           </section>
           <section class="settings-panel">
             <h2>文件名预览</h2>
@@ -55,5 +53,18 @@
         </form>
     </div>
   </main>
+  <dialog id="field-dialog" aria-labelledby="field-title">
+    <form id="field-form" class="settings-form">
+      <h2 id="field-title">编辑字段</h2>
+      <label>字段名称<input id="field-name" class="form-control" maxlength="48" required></label>
+      <label>取值方式<select id="field-mode" class="form-select"><option value="manual">手动填写</option><option value="agent">从文件提取</option><option value="system">系统取值</option></select></label>
+      <label id="source-label">系统来源<select id="field-source" class="form-select"><option value="日期">上传日期</option><option value="空间">所在空间</option><option value="原名">原文件名（不含扩展名）</option><option value="上传人">上传人姓名</option></select></label>
+      <label>字段说明<textarea id="field-description" class="form-control" maxlength="1000" rows="3"></textarea></label>
+      <label id="default-label">默认值<input id="field-default" class="form-control" maxlength="255"></label>
+      <label class="check-line"><input type="checkbox" id="field-required">必填</label>
+      <p class="form-message" data-message role="status"></p>
+      <div class="actions"><button type="button" class="btn btn-outline-secondary" data-close>取消</button><button type="submit" class="btn btn-primary">保存字段</button></div>
+    </form>
+  </dialog>
 </body>
 </html>

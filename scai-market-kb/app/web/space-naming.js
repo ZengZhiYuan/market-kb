@@ -1,18 +1,16 @@
 import { extractNamingValues } from './naming-extract.js';
 import { bindForm, bindSync, button, byId, el, notice, report, spaceApi, spaceId, start } from './space-settings.js';
 
-const builtins = ['日期', '空间', '原名', '上传人'];
 const modeNames = { system: '系统取值', manual: '手动填写', agent: 'Agent 从文件提取' };
 const pattern = byId('rule-pattern');
 const form = byId('naming-form');
 const sampleFile = byId('sample-file');
-const rulesPanel = byId('field-defaults');
+const fieldDialog = byId('field-dialog');
 const samplesPanel = byId('sample-values');
 const fieldName = /^[\p{L}\p{N} _-]{1,48}$/u;
-const draft = new Map();
+let editingName = null;
 const sampleValues = new Map();
 let saved;
-let savedConfiguration;
 let draftVersion = 0;
 let previewRequest = 0;
 let extracting = false;
@@ -27,88 +25,89 @@ function templateFields() {
   return [...fields];
 }
 
-function defaultRule(name) {
-  return { mode: builtins.includes(name) ? 'system' : 'manual', required: true, description: '', defaultValue: '' };
-}
-
 function fieldDraft(name) {
-  if (!draft.has(name)) draft.set(name, defaultRule(name));
-  return draft.get(name);
+  return Object.hasOwn(saved.fieldLibrary, name) ? saved.fieldLibrary[name] : null;
 }
 
-function configuration() {
-  const rules = [];
-  const defaults = [];
-  for (const name of templateFields()) {
-    const { mode, required, description, defaultValue } = fieldDraft(name);
-    rules.push([name, { mode, required, description: description.trim() }]);
-    if (mode !== 'system' && defaultValue.trim()) defaults.push([name, defaultValue]);
-  }
-  return { pattern: pattern.value, defaults: Object.fromEntries(defaults), fieldRules: Object.fromEntries(rules) };
+function validatePattern() {
+  const missing = templateFields().filter((name) => !fieldDraft(name));
+  pattern.setCustomValidity(missing.length ? '请先在命名字段库中新建：' + missing.join('、') : '');
 }
 
-function inputLabel(text, control, className) {
-  const label = el('label', text, className);
+function inputLabel(text, control) {
+  const label = el('label', text);
   label.append(control);
   return label;
 }
 
-function fieldEditor(name) {
-  const rule = fieldDraft(name);
-  const group = el('fieldset');
-  const controls = el('div', undefined, 'naming-rule-controls');
-  const mode = el('select', undefined, 'form-select');
-  for (const [value, label] of Object.entries(modeNames)) {
-    if (value === 'system' && !builtins.includes(name)) continue;
-    mode.add(new Option(label, value));
-  }
-  mode.value = rule.mode;
-  const defaultInput = el('input', undefined, 'form-control');
-  defaultInput.maxLength = 255;
-  defaultInput.value = rule.defaultValue;
-  const defaultLabel = inputLabel('默认值', defaultInput);
-  const description = el('textarea', undefined, 'form-control');
-  description.maxLength = 1000;
-  description.rows = 2;
-  description.value = rule.description;
-  const descriptionLabel = inputLabel('字段说明', description, 'description');
-  const required = el('input');
-  required.type = 'checkbox';
-  required.checked = rule.required;
-  const requiredLabel = el('label', undefined, 'check-line');
-  requiredLabel.append(required, '必填');
-  function updateControls() {
-    defaultLabel.hidden = rule.mode === 'system';
-    description.required = rule.mode === 'agent';
-    if (rule.mode === 'agent') {
-      description.placeholder = name === '日期' ? '例如：取正文中的活动开始日期，格式为 YYYY-MM-DD。' : '例如：提取正文中首次出现的完整项目名称。';
-    } else {
-      description.placeholder = '说明这个字段应填写什么';
-    }
-  }
-  mode.oninput = () => {
-    rule.mode = mode.value;
-    sampleValues.delete(name);
-    renderSamples();
-    updateControls();
-  };
-  defaultInput.oninput = () => {
-    rule.defaultValue = defaultInput.value;
-    renderSamples();
-  };
-  description.oninput = () => { rule.description = description.value; };
-  required.oninput = () => { rule.required = required.checked; };
-  updateControls();
-  controls.append(inputLabel('取值方式', mode), defaultLabel, requiredLabel, descriptionLabel);
-  group.append(el('legend', '{' + name + '}'), controls);
-  return group;
+function showMode() {
+  const mode = byId('field-mode').value;
+  byId('source-label').hidden = mode !== 'system';
+  byId('default-label').hidden = mode === 'system';
+  byId('field-description').required = mode === 'agent';
+  byId('field-description').placeholder = mode === 'agent' ? '例如：从正文中提取本次活动的主题。' : '';
 }
 
-function renderRules() {
-  const names = templateFields();
-  byId('defaults-hint').textContent = names.length ? '' : '当前模板仅含固定文字。';
-  rulesPanel.replaceChildren(...names.map(fieldEditor));
+function openField(name = null) {
+  editingName = name;
+  const spec = name === null ? null : fieldDraft(name);
+  byId('field-title').textContent = spec ? '编辑字段' : '新建字段';
+  byId('field-name').value = name ?? '';
+  byId('field-mode').value = spec?.mode ?? 'manual';
+  byId('field-source').value = spec?.mode === 'system' ? spec.systemSource ?? name : '日期';
+  byId('field-required').checked = spec?.required ?? true;
+  byId('field-description').value = spec?.description ?? '';
+  byId('field-default').value = spec?.defaultValue ?? '';
+  byId('field-form').querySelector('[data-message]').textContent = '';
+  showMode();
+  fieldDialog.showModal();
+}
+
+function renderLibrary() {
+  const buttons = [];
+  const rows = [];
+  for (const [name, spec] of Object.entries(saved.fieldLibrary)) {
+    const insert = button('{' + name + '}', () => insertField(name));
+    insert.title = spec.description || modeNames[spec.mode];
+    buttons.push(insert);
+    const row = el('div', undefined, 'library-row');
+    const info = el('div');
+    info.append(el('strong', name), el('span', modeNames[spec.mode], 'library-mode'));
+    if (spec.description) info.append(el('p', spec.description, 'settings-note'));
+    const edit = button('编辑', () => openField(name));
+    edit.setAttribute('aria-label', '编辑字段 ' + name);
+    row.append(info, edit);
+    rows.push(row);
+  }
+  byId('available-fields').replaceChildren(...buttons);
+  byId('field-list').replaceChildren(...rows);
+}
+
+async function saveField() {
+  const name = byId('field-name').value.trim();
+  if (!fieldName.test(name)) throw new Error('请输入有效的字段名称。');
+  const mode = byId('field-mode').value;
+  const rule = { mode, description: byId('field-description').value.trim(), required: byId('field-required').checked };
+  if (mode === 'system') rule.systemSource = byId('field-source').value;
+  const settings = await spaceApi('naming-rule/fields', 'POST', {
+    revision: saved.revision, previousName: editingName, name, rule,
+    defaultValue: mode === 'system' ? null : byId('field-default').value.trim() || null,
+  });
+  if (pattern.value === saved.pattern) {
+    pattern.value = settings.pattern;
+  } else if (editingName && editingName !== name) {
+    pattern.value = pattern.value.replace(/\{\{|\}\}|\{([^{}]*)\}/g,
+      (token, field) => field === editingName ? '{' + name + '}' : token);
+  }
+  saved = settings;
+  sampleValues.delete(editingName);
+  sampleValues.delete(name);
+  renderLibrary();
+  validatePattern();
   renderSamples();
+  changed();
+  fieldDialog.close();
+  notice('已保存字段「' + name + '」。');
 }
 
 function rememberSamples() {
@@ -119,7 +118,7 @@ function renderSamples() {
   const labels = [];
   for (const name of templateFields()) {
     const rule = fieldDraft(name);
-    if (rule.mode === 'system') continue;
+    if (!rule || rule.mode === 'system') continue;
     const input = el('input', undefined, 'form-control');
     input.dataset.field = name;
     input.value = sampleValues.get(name) || '';
@@ -132,7 +131,7 @@ function renderSamples() {
 }
 
 function canExtract() {
-  return sampleFile.files.length && templateFields().some((name) => fieldDraft(name).mode === 'agent');
+  return sampleFile.files.length && templateFields().some((name) => fieldDraft(name)?.mode === 'agent');
 }
 
 function changed() {
@@ -140,12 +139,13 @@ function changed() {
   byId('preview-result').textContent = '';
   byId('extract-status').textContent = '';
   byId('extract').disabled = extracting || !canExtract();
-  const modified = JSON.stringify(configuration()) !== savedConfiguration;
+  const modified = pattern.value !== saved.pattern;
   byId('rule-state').textContent = modified ? '有未保存的更改，请先保存再同步。' : '';
   byId('sync-open').disabled = modified;
 }
 
 async function preview() {
+  if (!form.reportValidity()) return;
   const version = draftVersion;
   const request = ++previewRequest;
   const target = byId('preview-result');
@@ -156,7 +156,9 @@ async function preview() {
   previewButton.disabled = true;
   target.textContent = '正在预览…';
   try {
-    const result = await spaceApi('naming-rule/preview', 'POST', { ...configuration(), fileName: byId('sample-name').value, namingValues });
+    const result = await spaceApi('naming-rule/preview', 'POST', {
+      pattern: pattern.value, revision: saved.revision, fileName: byId('sample-name').value, namingValues,
+    });
     if (version === draftVersion && request === previewRequest) target.textContent = result.fileName;
   } catch (error) {
     if (version === draftVersion && request === previewRequest) report(error, target);
@@ -175,11 +177,11 @@ async function extract(csrfToken) {
   byId('preview-result').textContent = '';
   status.textContent = '正在从文件提取字段…';
   try {
-    const { namingValues, missing } = await extractNamingValues(spaceId, file, configuration(), csrfToken);
+    const { namingValues, missing } = await extractNamingValues(spaceId, file, { pattern: pattern.value }, csrfToken, saved.revision);
     if (version !== draftVersion) return;
     rememberSamples();
     for (const name of templateFields()) {
-      if (fieldDraft(name).mode === 'agent') sampleValues.set(name, Object.hasOwn(namingValues, name) ? namingValues[name] : '');
+      if (fieldDraft(name)?.mode === 'agent') sampleValues.set(name, Object.hasOwn(namingValues, name) ? namingValues[name] : '');
     }
     renderSamples();
     status.textContent = missing.length ? '以下字段未提取到值，可手动填写：' + missing.join('、') : '提取完成，可核对并修改下方字段值。';
@@ -204,38 +206,17 @@ function insertField(name) {
 }
 
 start(async (targets, csrfToken) => {
-  saved = await spaceApi('naming-rule');
+  saved = await spaceApi('naming-rule/fields');
   pattern.value = saved.pattern;
-  for (const name of templateFields()) {
-    const rule = saved.fieldRules && Object.hasOwn(saved.fieldRules, name) ? saved.fieldRules[name] : defaultRule(name);
-    draft.set(name, { ...rule, defaultValue: Object.hasOwn(saved.defaults, name) ? saved.defaults[name] : '' });
-  }
-  renderRules();
-  savedConfiguration = JSON.stringify(configuration());
-  for (const name of builtins) {
-    const control = button('{' + name + '}', () => insertField(name));
-    control.setAttribute('aria-label', '插入内置字段 ' + name);
-    byId('builtins').append(control);
-  }
-  const newField = byId('new-field');
-  byId('add-field').onclick = () => {
-    const name = newField.value.trim();
-    if (!fieldName.test(name) || builtins.includes(name)) {
-      newField.setCustomValidity('请输入自定义字段名，使用字母、汉字、数字、空格、短横线或下划线。');
-      newField.reportValidity();
-      return;
-    }
-    insertField(name);
-    newField.value = '';
+  byId('create-field').onclick = () => openField();
+  byId('field-mode').oninput = showMode;
+  bindForm(byId('field-form'), saveField);
+  renderLibrary();
+  renderSamples();
+  pattern.oninput = () => {
+    validatePattern();
+    renderSamples();
   };
-  newField.oninput = () => newField.setCustomValidity('');
-  newField.onkeydown = (event) => {
-    if (event.key === 'Enter' && !event.isComposing) {
-      event.preventDefault();
-      byId('add-field').click();
-    }
-  };
-  pattern.oninput = renderRules;
   form.oninput = changed;
   sampleFile.onchange = () => {
     const file = sampleFile.files[0];
@@ -248,14 +229,14 @@ start(async (targets, csrfToken) => {
   byId('extract').onclick = () => extract(csrfToken);
   byId('preview').onclick = preview;
   bindForm(form, async () => {
-    const config = configuration();
-    saved = await spaceApi('naming-rule', 'PUT', { ...config, revision: saved.revision });
-    savedConfiguration = JSON.stringify(config);
+    const rule = await spaceApi('naming-rule', 'PUT', { pattern: pattern.value, revision: saved.revision });
+    saved.pattern = rule.pattern;
+    saved.revision = rule.revision;
     changed();
     notice('已保存本空间的文件命名规则。');
   });
   bindSync({
-    targets, description: '同步将替换所选空间的命名格式、字段取值方式、说明、必填设置及默认值。请选择目标空间，核对当前规则后确认。',
+    targets, description: '同步将替换目标空间的命名格式，并复制模板用到的字段。目标空间的同名字段会更新，其他字段继续保留。',
     prepare: async (selected, summary) => {
       const rules = await Promise.all(selected.map((space) => spaceApi('naming-rule', 'GET', undefined, space.id)));
       summary.replaceChildren(el('h3', '目标空间当前规则'));

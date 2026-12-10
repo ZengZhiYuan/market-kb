@@ -32,6 +32,7 @@ class FieldRule(BaseModel):
     mode: Literal["system", "manual", "agent"]
     description: str = Field(default="", max_length=1000)
     required: StrictBool = True
+    systemSource: Literal["日期", "空间", "原名", "上传人"] | None = None
 
 
 FieldRules = Annotated[dict[str, FieldRule], Field(max_length=54)]
@@ -41,12 +42,13 @@ class RuleUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: Revision
     pattern: str
-    defaults: NamingValues = Field(default_factory=dict)
+    defaults: NamingValues | None = None
     fieldRules: FieldRules | None = None
 
 
 class RulePreview(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    revision: Revision | None = None
     fileName: str = Field(min_length=1, max_length=255)
     namingValues: NamingValues = Field(default_factory=dict)
     pattern: str | None = None
@@ -59,6 +61,15 @@ class RuleSync(BaseModel):
     revision: Revision
     targetSpaceIds: list[UUID] = Field(min_length=1)
     targetRevisions: dict[UUID, Revision]
+
+
+class LibraryEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: Revision
+    previousName: str | None = None
+    name: str = Field(min_length=1, max_length=48)
+    rule: FieldRule
+    defaultValue: str | None = None
 
 
 def invalid(reason, trace, message):
@@ -75,6 +86,11 @@ def revision_conflict(trace):
                      public_message="命名规则已变更，请刷新后重试。")
 
 
+def valid_field_name(name):
+    return (1 <= len(name) <= 48 and name == name.strip()
+            and all(ch.isalnum() or ch in " _-" for ch in name))
+
+
 def template_parts(pattern, trace):
     if not 1 <= len(pattern) <= 160 or not pattern.strip() or not pattern.isprintable() or FORBIDDEN.intersection(pattern):
         raise invalid("NAMING_PATTERN_INVALID", trace, "命名规则需为 1 至 160 个可用于文件名的字符。")
@@ -85,8 +101,7 @@ def template_parts(pattern, trace):
     for _, field, spec, conversion in parts:
         if field is None:
             continue
-        if (not field or len(field) > 48 or field != field.strip() or spec or conversion
-                or not all(ch.isalnum() or ch in " _-" for ch in field)):
+        if not valid_field_name(field) or spec or conversion:
             raise invalid("NAMING_FIELD_INVALID", trace, "字段名需为 1 至 48 个字母、汉字、数字、空格、短横线或下划线。")
     return parts
 
@@ -105,14 +120,16 @@ def normalize_field_rules(fields, configured, trace):
             rule = FieldRule.model_validate(configured.get(name, {"mode": default_mode}))
         except ValidationError as error:
             raise invalid("NAMING_FIELD_RULE_INVALID", trace, f"「{name}」的字段配置无效。") from error
-        if rule.mode == "system" and name not in BUILTIN_FIELDS:
+        if rule.mode == "system" and (rule.systemSource or name) not in BUILTIN_FIELDS:
             raise invalid("NAMING_FIELD_MODE_INVALID", trace, f"「{name}」没有对应的系统值。")
+        if rule.mode != "system" and rule.systemSource is not None:
+            raise invalid("NAMING_FIELD_MODE_INVALID", trace, "仅系统取值字段可以指定系统来源。")
         description = rule.description.strip()
         if any(category(ch) in {"Cc", "Cs"} and ch not in "\r\n\t" for ch in description):
             raise invalid("NAMING_DESCRIPTION_INVALID", trace, f"「{name}」的说明包含无效控制字符。")
         if rule.mode == "agent" and not description:
             raise invalid("NAMING_DESCRIPTION_REQUIRED", trace, f"请填写「{name}」的 Agent 提取说明。")
-        rules[name] = {**rule.model_dump(), "description": description}
+        rules[name] = {**rule.model_dump(exclude_none=True), "description": description}
     return rules
 
 
@@ -129,7 +146,7 @@ def rule_data(space, pattern, defaults, revision, trace, field_rules=None):
     rules = normalize_field_rules(fields, field_rules or {}, trace)
     validate_values(defaults, {key for key, entry in rules.items() if entry["mode"] != "system"}, trace)
     return {"spaceId": str(space), "pattern": pattern, "defaults": defaults, "revision": revision,
-            "fields": [field for field in fields if field not in BUILTIN_FIELDS], "fieldRules": rules}
+            "fields": [field for field in fields if rules[field]["mode"] != "system"], "fieldRules": rules}
 
 
 def require_manager(access, space):
@@ -138,28 +155,50 @@ def require_manager(access, space):
                         public_message="当前账号无权管理该空间的命名规则。")
 
 
-def read_rule(access, space):
+def read_settings(access, space):
     require_manager(access, space)
     pattern, defaults, revision, field_rules = access.connection.execute(
         "SELECT naming_pattern,naming_defaults,naming_revision,naming_field_rules FROM kb_space WHERE id=%s", (space,)
     ).fetchone()
-    return rule_data(space, pattern, defaults, revision, access.trace_id, field_rules)
+    trace = access.trace_id
+    active = template_fields(template_parts(pattern, trace))
+    # Templates saved before field configuration can contain implicit manual fields.
+    rules = normalize_field_rules(dict.fromkeys([*field_rules, *active]), field_rules, trace)
+    validate_values(defaults, {name for name, rule in rules.items() if rule["mode"] != "system"}, trace)
+    return {"spaceId": str(space), "pattern": pattern, "revision": revision,
+            "fieldLibrary": {name: {**rule, "defaultValue": defaults.get(name)} for name, rule in rules.items()}}
+
+
+def active_rule(settings, pattern, trace, defaults=None, field_rules=None):
+    library = settings["fieldLibrary"]
+    rules, stored_defaults = {}, {}
+    for name in template_fields(template_parts(pattern, trace)):
+        if name in library:
+            spec = library[name].copy()
+            value = spec.pop("defaultValue")
+            rules[name] = spec
+            if value is not None:
+                stored_defaults[name] = value
+    rules.update(field_rules or {})
+    return rule_data(settings["spaceId"], pattern, stored_defaults if defaults is None else defaults,
+                     settings["revision"], trace, rules)
+
+
+def read_rule(access, space):
+    settings = read_settings(access, space)
+    return active_rule(settings, settings["pattern"], access.trace_id)
 
 
 def draft_rule(access, space, *, pattern=None, defaults=None, field_rules=None, revision=None):
-    current = read_rule(access, space)
+    current = read_settings(access, space)
     trace = access.trace_id
     if revision is not None:
         require_revision(current["revision"], revision, trace)
     if pattern is None:
         if defaults is not None or field_rules is not None:
             raise invalid("NAMING_PREVIEW_PATTERN_REQUIRED", trace, "提供字段配置或默认值时请同时提供命名模板。")
-        return current
-    if field_rules is None:
-        # Clients predating field rules can edit a template without erasing its extraction instructions.
-        fields = template_fields(template_parts(pattern, trace))
-        field_rules = {key: current["fieldRules"][key] for key in fields if key in current["fieldRules"]}
-    return rule_data(space, pattern, defaults or {}, current["revision"], trace, field_rules)
+        pattern = current["pattern"]
+    return active_rule(current, pattern, trace, defaults, field_rules)
 
 
 def original_name(raw, trace):
@@ -202,7 +241,7 @@ def render_name(pattern, defaults, values, *, file_name, space_name, employee, n
     suffix = PurePosixPath(original).suffix
     system = {"原名": original.removesuffix(suffix), "空间": space_name, "上传人": employee,
               "日期": now.astimezone(SHANGHAI).date().isoformat()}
-    replacements.update({key: system[key] for key, rule in rules.items() if rule["mode"] == "system"})
+    replacements.update({key: system[rule.get("systemSource", key)] for key, rule in rules.items() if rule["mode"] == "system"})
     missing = [key for key, rule in rules.items() if rule["required"] and key not in replacements]
     if missing:
         raise invalid("NAMING_FIELD_REQUIRED", trace, "请填写命名字段：" + "、".join(missing))
@@ -234,23 +273,69 @@ def lock_spaces(access, spaces):
     ).fetchall()
 
 
-def save_rule(access, space, rule, expected, *, source=None):
+def save_settings(access, space, settings, action, details):
     # The caller locked every participating space and verified all permissions.
+    rules, defaults = {}, {}
+    for name, definition in settings["fieldLibrary"].items():
+        spec = definition.copy()
+        default_value = spec.pop("defaultValue")
+        if default_value is not None:
+            defaults[name] = default_value
+        rules[name] = spec
     row = access.connection.execute(
         """UPDATE kb_space SET naming_pattern=%s,naming_defaults=%s,naming_field_rules=%s,naming_revision=naming_revision+1
            WHERE id=%s AND naming_revision=%s RETURNING naming_revision""",
-        (rule["pattern"], Jsonb(rule["defaults"]), Jsonb(rule["fieldRules"]), space, expected),
+        (settings["pattern"], Jsonb(defaults), Jsonb(rules), space, settings["revision"]),
     ).fetchone()
     if row is None:
         raise revision_conflict(access.trace_id)
-    rule = {**rule, "spaceId": str(space), "revision": row[0]}
-    details = {"revision": rule["revision"], "fields": rule["fields"]}
+    append_audit(access.connection, actor_kind="USER", actor_user_id=access.user_id, space_id=space,
+                 action=action, result="SUCCESS", trace_id=access.trace_id, details={**details, "revision": row[0]})
+    return {**settings, "revision": row[0]}
+
+
+def save_rule(access, space, settings, rule, *, source=None):
+    for name, spec in rule["fieldRules"].items():
+        settings["fieldLibrary"][name] = {**spec, "defaultValue": rule["defaults"].get(name)}
+    settings["pattern"] = rule["pattern"]
+    details = {"fields": rule["fields"]}
     if source:
         details.update(sourceSpaceId=source["spaceId"], sourceRevision=source["revision"])
-    append_audit(access.connection, actor_kind="USER", actor_user_id=access.user_id, space_id=space,
-                 action="NAMING_RULE_SYNCED" if source else "NAMING_RULE_SAVED", result="SUCCESS",
-                 trace_id=access.trace_id, details=details)
-    return rule
+    saved = save_settings(access, space, settings, "NAMING_RULE_SYNCED" if source else "NAMING_RULE_SAVED", details)
+    return {**rule, "revision": saved["revision"], "spaceId": str(space)}
+
+
+def edit_field(access, space, body):
+    trace = access.trace_id
+    settings = read_settings(access, space)
+    require_revision(settings["revision"], body.revision, trace)
+    library = settings["fieldLibrary"]
+    name, previous = body.name, body.previousName
+    if not valid_field_name(name):
+        raise invalid("NAMING_FIELD_INVALID", trace, "字段名只能包含汉字、字母、数字、空格、短横线或下划线。")
+    if previous is not None and previous not in library:
+        raise invalid("NAMING_FIELD_UNKNOWN", trace, "待修改的字段不存在。")
+    if previous != name and name in library:
+        raise invalid("NAMING_FIELD_EXISTS", trace, "字段库中已有同名字段。")
+    field_rule = body.rule
+    if field_rule.mode == "system" and field_rule.systemSource is None and previous and library[previous]["mode"] == "system":
+        field_rule = field_rule.model_copy(update={"systemSource": library[previous].get("systemSource", previous)})
+    spec = normalize_field_rules([name], {name: field_rule}, trace)[name]
+    if body.defaultValue is not None:
+        validate_values({name: body.defaultValue}, {name} if spec["mode"] != "system" else set(), trace)
+    if previous and previous != name:
+        del library[previous]
+        parts = template_parts(settings["pattern"], trace)
+        if previous in template_fields(parts):
+            tokens = []
+            for literal, field, _, _ in parts:
+                tokens.append(literal.replace("{", "{{").replace("}", "}}"))
+                if field is not None:
+                    tokens.append("{" + (name if field == previous else field) + "}")
+            settings["pattern"] = "".join(tokens)
+            template_parts(settings["pattern"], trace)
+    library[name] = {**spec, "defaultValue": body.defaultValue}
+    return save_settings(access, space, settings, "NAMING_FIELD_SAVED", {"field": name, "previousName": previous})
 
 
 def register_naming_rules(app, database_url):
@@ -276,14 +361,27 @@ def register_naming_rules(app, database_url):
     def update(space_id: UUID, request: Request, body: RuleUpdate):
         with authorized(request, write=True) as access:
             lock_spaces(access, [space_id])
-            rule = draft_rule(access, space_id, pattern=body.pattern, defaults=body.defaults, field_rules=body.fieldRules,
-                              revision=body.revision)
-            return result(access.trace_id, save_rule(access, space_id, rule, body.revision))
+            settings = read_settings(access, space_id)
+            require_revision(settings["revision"], body.revision, access.trace_id)
+            rule = active_rule(settings, body.pattern, access.trace_id, body.defaults, body.fieldRules)
+            return result(access.trace_id, save_rule(access, space_id, settings, rule))
+
+    @router.get("/fields")
+    def fields(space_id: UUID, request: Request):
+        with authorized(request) as access:
+            return result(access.trace_id, read_settings(access, space_id))
+
+    @router.post("/fields")
+    def update_field(space_id: UUID, request: Request, body: LibraryEdit):
+        with authorized(request, write=True) as access:
+            lock_spaces(access, [space_id])
+            return result(access.trace_id, edit_field(access, space_id, body))
 
     @router.post("/preview")
     def preview(space_id: UUID, request: Request, body: RulePreview):
         with authorized(request) as access:
-            rule = draft_rule(access, space_id, pattern=body.pattern, defaults=body.defaults, field_rules=body.fieldRules)
+            rule = draft_rule(access, space_id, pattern=body.pattern, defaults=body.defaults, field_rules=body.fieldRules,
+                              revision=body.revision)
             title = evaluate_rule(access, space_id, rule, body.fileName, body.namingValues)
             return result(access.trace_id, {"fileName": title, "fieldRules": rule["fieldRules"]})
 
@@ -296,11 +394,11 @@ def register_naming_rules(app, database_url):
             lock_spaces(access, [space_id, *targets])
             source = read_rule(access, space_id)
             require_revision(source["revision"], body.revision, access.trace_id)
-            for target in body.targetSpaceIds:
-                target_rule = read_rule(access, target)
-                require_revision(target_rule["revision"], body.targetRevisions[target], access.trace_id)
-            saved = [save_rule(access, target, source, body.targetRevisions[target], source=source)
-                     for target in body.targetSpaceIds]
+            target_settings = {target: read_settings(access, target) for target in body.targetSpaceIds}
+            for target, settings in target_settings.items():
+                require_revision(settings["revision"], body.targetRevisions[target], access.trace_id)
+            saved = [save_rule(access, target, settings, source, source=source)
+                     for target, settings in target_settings.items()]
             return result(access.trace_id, {"targets": saved})
 
     app.include_router(router)

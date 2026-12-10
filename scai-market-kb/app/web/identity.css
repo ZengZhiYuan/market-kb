@@ -49,6 +49,9 @@
 .identity-form label { display: grid; gap: 8px; font-weight: 500; }
 .identity-form input, .identity-form select { width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: var(--wash); }
 .identity-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.access-save-status { font-size: .875rem; overflow-wrap: anywhere; }
+.access-save-status[data-state="success"] { color: #176342; font-weight: 600; }
+.access-save-status[data-state="error"] { color: #a12630; }
 #dingtalk-employee-controls { min-width: 0; margin: 0; padding: 0; border: 0; }
 .identity-note { color: var(--muted); overflow-wrap: anywhere; }
 .picker-heading, .picker-navigation, .picker-footer, .picker-pane-title {

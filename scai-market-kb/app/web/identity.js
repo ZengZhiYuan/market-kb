@@ -203,6 +203,36 @@ function selectedModules() {
   return new FormData($('module-form')).getAll('module');
 }
 
+function accessFeedback(form, message, state = '') {
+  const status = form.querySelector('.access-save-status');
+  status.dataset.state = state;
+  status.textContent = message;
+}
+
+for (const form of [$('module-form'), $('configure-spaces')]) {
+  form.addEventListener('change', () => accessFeedback(form, '有未保存的更改。'));
+  form.addEventListener('reset', () => accessFeedback(form, ''));
+}
+
+async function saveAccess(form, userId, request, confirmation) {
+  const fields = form.querySelector('fieldset');
+  fields.disabled = true;
+  accessFeedback(form, '正在保存…');
+  try {
+    const saved = await request();
+    if (selected?.userId === userId) accessFeedback(form, confirmation, 'success');
+    return saved;
+  } catch (error) {
+    if (selected?.userId === userId) {
+      const trace = error.traceId ? ` · 追踪号 ${error.traceId}` : '';
+      accessFeedback(form, `保存未获确认：${error.message}${trace}`, 'error');
+    }
+    throw error;
+  } finally {
+    fields.disabled = false;
+  }
+}
+
 $('open-module-config').addEventListener('click', (event) => void perform(event.currentTarget, async () => {
   const { userId } = selected;
   const [options, permissions] = await Promise.all([api(moduleChoicesPath), api(`${usersPath}/${userId}/module-permissions`)]);
@@ -232,6 +262,7 @@ $('permission-mode').addEventListener('change', () => {
 
 $('module-form').addEventListener('submit', (event) => {
   event.preventDefault();
+  const form = event.currentTarget;
   const { userId, revision } = selectedPermission;
   const mode = $('permission-mode').value;
   const modules = mode === 'ROLE' ? personalDraft : selectedModules();
@@ -239,13 +270,13 @@ $('module-form').addEventListener('submit', (event) => {
   const matches = template && [...modules].sort().join(',') === [...template.modules].sort().join(',');
   const assignment = matches ? { templateId: template.id, templateRevision: template.revision } : { modules };
   void perform(event.submitter, async () => {
-    const saved = await api(`${usersPath}/${userId}/module-permissions`, { method: 'PUT', body: { ...assignment, mode }, revision });
+    const saved = await saveAccess(form, userId, () => api(`${usersPath}/${userId}/module-permissions`,
+      { method: 'PUT', body: { ...assignment, mode }, revision }), '员工模块权限已保存。');
     if (selected?.userId === userId) {
       selectedPermission = saved;
       drawModuleTemplates(saved.templateId ?? '');
       drawModuleOptions(saved.personalModules);
     }
-    notice('员工模块权限已保存。');
     if (userId === session?.userId) {
       const profile = await api('/api/v1/me');
       activeModules = new Set(profile.modules);
@@ -277,6 +308,8 @@ function showEmployeeList() {
 $('employee-back').addEventListener('click', showEmployeeList);
 function selectUser(user) {
   clearCredential();
+  accessFeedback($('module-form'), '');
+  accessFeedback($('configure-spaces'), '');
   const previous = selected?.userId === user.userId ? selected : null;
   selected = { ...user, sourceLinks: user.sourceLinks ?? previous?.sourceLinks ?? [],
     spaceRoles: user.spaceRoles ?? previous?.spaceRoles ?? [],
@@ -348,7 +381,6 @@ function renderSpaceRoles() {
   const existing = new Map(selected.spaceRoles.map(({ spaceId, role }) => [spaceId, role]));
   $('space-role-config').hidden = false;
   $('space-role-heading').textContent = `${selected.displayName}的空间角色`;
-  form.reset();
   const fields = $('space-role-rows');
   fields.replaceChildren();
   for (const space of active) {
@@ -1180,9 +1212,12 @@ $('configure-spaces').addEventListener('submit', (event) => {
   const chosen = Array.from(form.querySelectorAll('[data-space-id]')).filter(({ value }) => value)
     .map((field) => ({ spaceId: field.dataset.spaceId, role: field.value }));
   void perform(event.submitter, async () => {
-    const data = await api(`${usersPath}/${userId}/space-roles`, { method: 'PUT', body: { roles: chosen }, revision });
-    if (selected?.userId === userId) selectUser({ ...selected, revision: data.revision, spaceRoles: data.roles });
-    notice('空间角色已保存。');
+    const data = await saveAccess(form, userId, () => api(`${usersPath}/${userId}/space-roles`,
+      { method: 'PUT', body: { roles: chosen }, revision }), '空间角色已保存。');
+    if (selected?.userId === userId) {
+      selected = { ...selected, revision: data.revision, spaceRoles: data.roles };
+      renderSpaceRoles();
+    }
   });
 });
 window.addEventListener('pagehide', () => {

@@ -169,22 +169,24 @@
                   <h2 id="space-role-heading">空间角色</h2>
                   <p id="space-config-empty" class="identity-note" hidden></p>
                   <form id="configure-spaces" class="identity-form" method="post" hidden>
-                    <div id="space-role-rows" class="identity-section"></div>
-                    <div class="identity-actions"><button class="primary btn btn-primary" type="submit">保存空间角色</button></div>
+                    <fieldset id="space-role-rows" class="identity-section" aria-labelledby="space-role-heading"></fieldset>
+                    <div class="identity-actions"><button class="primary btn btn-primary" type="submit">保存空间角色</button><span class="access-save-status" role="status" aria-atomic="true"></span></div>
                   </form>
                 </section>
                 <section id="module-config" class="identity-section" hidden>
                   <h2 id="module-heading">模块权限</h2>
                   <button id="open-module-config" type="button" class="btn btn-outline-secondary">配置模块权限</button>
                   <form id="module-form" class="identity-form" hidden>
-                    <p id="employee-roles" class="identity-note"></p>
-                    <label>权限来源<select id="permission-mode" class="form-select">
-                      <option value="ROLE">跟随角色</option><option value="EXTEND">在角色基础上增加</option>
-                      <option value="PERSONAL">仅按个人设置</option>
-                    </select></label>
-                    <label>个人权限模板<select id="module-template" class="form-select"></select></label>
-                    <div id="module-options" class="module-options" role="group" aria-label="功能模块"></div>
-                    <div class="identity-actions"><button type="submit" class="primary btn btn-primary">保存员工权限</button></div>
+                    <fieldset class="identity-section" aria-labelledby="module-heading">
+                      <p id="employee-roles" class="identity-note"></p>
+                      <label>权限来源<select id="permission-mode" class="form-select">
+                        <option value="ROLE">跟随角色</option><option value="EXTEND">在角色基础上增加</option>
+                        <option value="PERSONAL">仅按个人设置</option>
+                      </select></label>
+                      <label>个人权限模板<select id="module-template" class="form-select"></select></label>
+                      <div id="module-options" class="module-options" role="group" aria-label="功能模块"></div>
+                    </fieldset>
+                    <div class="identity-actions"><button type="submit" class="primary btn btn-primary">保存员工权限</button><span class="access-save-status" role="status" aria-atomic="true"></span></div>
                   </form>
                 </section>
             </div>

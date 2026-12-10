@@ -9,6 +9,10 @@ const fieldDialog = byId('field-dialog');
 const samplesPanel = byId('sample-values');
 const fieldName = /^[\p{L}\p{N} _-]{1,48}$/u;
 let editingName = null;
+let descriptionDefaults;
+let descriptions;
+let originalSource;
+let editingMode;
 const sampleValues = new Map();
 let saved;
 let draftVersion = 0;
@@ -40,23 +44,32 @@ function inputLabel(text, control) {
   return label;
 }
 
+function defaultDescription(mode) {
+  return mode === 'system' ? descriptionDefaults.system[originalSource] : descriptionDefaults[mode];
+}
+
 function showMode() {
   const mode = byId('field-mode').value;
-  byId('source-label').hidden = mode !== 'system';
+  const input = byId('field-description');
+  if (editingMode) descriptions[editingMode] = input.value;
+  editingMode = mode;
+  input.value = descriptions[mode] ?? defaultDescription(mode);
+  byId('description-hint').hidden = mode !== 'system';
   byId('default-label').hidden = mode === 'system';
-  byId('field-description').required = mode === 'agent';
-  byId('field-description').placeholder = mode === 'agent' ? '例如：从正文中提取本次活动的主题。' : '';
 }
 
 function openField(name = null) {
   editingName = name;
   const spec = name === null ? null : fieldDraft(name);
+  descriptions = { ...spec?.descriptionProfile?.descriptions };
+  if (spec?.description) descriptions[spec.mode] = spec.description;
+  originalSource = spec?.descriptionProfile?.originalSource ?? spec?.systemSource
+    ?? (Object.hasOwn(descriptionDefaults.system, name) ? name : '原名');
+  editingMode = null;
   byId('field-title').textContent = spec ? '编辑字段' : '新建字段';
   byId('field-name').value = name ?? '';
   byId('field-mode').value = spec?.mode ?? 'manual';
-  byId('field-source').value = spec?.mode === 'system' ? spec.systemSource ?? name : '日期';
   byId('field-required').checked = spec?.required ?? true;
-  byId('field-description').value = spec?.description ?? '';
   byId('field-default').value = spec?.defaultValue ?? '';
   byId('field-form').querySelector('[data-message]').textContent = '';
   showMode();
@@ -88,9 +101,12 @@ async function saveField() {
   if (!fieldName.test(name)) throw new Error('请输入有效的字段名称。');
   const mode = byId('field-mode').value;
   const rule = { mode, description: byId('field-description').value.trim(), required: byId('field-required').checked };
-  if (mode === 'system') rule.systemSource = byId('field-source').value;
+  descriptions[mode] = rule.description;
+  for (const [key, text] of Object.entries(descriptions)) {
+    if (!text.trim()) throw new Error('请填写「' + modeNames[key] + '」的字段说明，或切换到该方式后点击恢复默认。');
+  }
   const settings = await spaceApi('naming-rule/fields', 'POST', {
-    revision: saved.revision, previousName: editingName, name, rule,
+    revision: saved.revision, previousName: editingName, name, rule, descriptions,
     defaultValue: mode === 'system' ? null : byId('field-default').value.trim() || null,
   });
   if (pattern.value === saved.pattern) {
@@ -207,9 +223,14 @@ function insertField(name) {
 
 start(async (targets, csrfToken) => {
   saved = await spaceApi('naming-rule/fields');
+  descriptionDefaults = saved.descriptionDefaults;
   pattern.value = saved.pattern;
   byId('create-field').onclick = () => openField();
   byId('field-mode').oninput = showMode;
+  byId('restore-description').onclick = () => {
+    byId('field-description').value = defaultDescription(editingMode);
+    byId('field-description').focus();
+  };
   bindForm(byId('field-form'), saveField);
   renderLibrary();
   renderSamples();

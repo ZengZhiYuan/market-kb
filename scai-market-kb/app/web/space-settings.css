@@ -46,6 +46,7 @@
 .library-row > div, #available-fields button { min-width: 0; overflow-wrap: anywhere; }
 .library-row button { flex: none; }
 .library-mode { margin-inline-start: 12px; font-size: 13px; color: var(--muted); }
+.field-description-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .custom-color { flex-wrap: wrap; margin-top: 12px; }
 .custom-color input { width: 44px; height: 32px; cursor: pointer; border: 1px solid var(--line); border-radius: 6px; }
 #preset-colors button[aria-pressed=true] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }

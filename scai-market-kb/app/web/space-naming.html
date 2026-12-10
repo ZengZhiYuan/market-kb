@@ -58,8 +58,9 @@
       <h2 id="field-title">编辑字段</h2>
       <label>字段名称<input id="field-name" class="form-control" maxlength="48" required></label>
       <label>取值方式<select id="field-mode" class="form-select"><option value="manual">手动填写</option><option value="agent">从文件提取</option><option value="system">系统取值</option></select></label>
-      <label id="source-label">系统来源<select id="field-source" class="form-select"><option value="日期">上传日期</option><option value="空间">所在空间</option><option value="原名">原文件名（不含扩展名）</option><option value="上传人">上传人姓名</option></select></label>
-      <label>字段说明<textarea id="field-description" class="form-control" maxlength="1000" rows="3"></textarea></label>
+      <div class="field-description-heading"><label for="field-description">字段说明</label><button id="restore-description" type="button" class="btn btn-outline-secondary">恢复默认</button></div>
+      <textarea id="field-description" class="form-control" maxlength="1000" rows="3" required aria-describedby="description-hint"></textarea>
+      <p id="description-hint" class="settings-note" hidden>可以写入原文件名、上传日期、所在空间或上传人，任选一项。</p>
       <label id="default-label">默认值<input id="field-default" class="form-control" maxlength="255"></label>
       <label class="check-line"><input type="checkbox" id="field-required">必填</label>
       <p class="form-message" data-message role="status"></p>

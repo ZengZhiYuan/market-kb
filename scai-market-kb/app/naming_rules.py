@@ -19,6 +19,18 @@ from app.local_auth import lock_local_web_actor, read_local_session
 from app.web_auth import SESSION_COOKIE, AuthError, auth_connection
 
 BUILTIN_FIELDS = {"原名", "空间", "上传人", "日期"}
+SYSTEM_DESCRIPTIONS = {
+    "原名": "使用原文件名，去掉扩展名。",
+    "日期": "使用上传日期，格式为年-月-日。",
+    "空间": "使用文件所在空间的名称。",
+    "上传人": "使用上传人的姓名。",
+}
+SOURCE_WORDS = {"原名": ("原文件名", "原名"), "日期": ("上传日期",), "空间": ("所在空间", "空间名称"),
+                "上传人": ("上传人",)}
+DESCRIPTION_DEFAULTS = {"system": SYSTEM_DESCRIPTIONS, "manual": "由上传人填写该字段的值。",
+                        "agent": "从文件正文中提取与字段名称对应的内容，正文未提及时留空。"}
+Mode = Literal["system", "manual", "agent"]
+Descriptions = dict[Mode, Annotated[str, Field(min_length=1, max_length=1000)]]
 FORBIDDEN = frozenset('/\\:<>|"?*')
 SEPARATORS = " -_.,，、·—–　"
 BRACKETS = {"(": ")", "（": "）", "[": "]", "【": "】", "《": "》", "「": "」"}
@@ -29,7 +41,7 @@ NamingValues = Annotated[dict[str, str], Field(max_length=54)]
 
 class FieldRule(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    mode: Literal["system", "manual", "agent"]
+    mode: Mode
     description: str = Field(default="", max_length=1000)
     required: StrictBool = True
     systemSource: Literal["日期", "空间", "原名", "上传人"] | None = None
@@ -70,6 +82,7 @@ class LibraryEdit(BaseModel):
     name: str = Field(min_length=1, max_length=48)
     rule: FieldRule
     defaultValue: str | None = None
+    descriptions: Descriptions | None = None
 
 
 def invalid(reason, trace, message):
@@ -163,7 +176,10 @@ def read_settings(access, space):
     trace = access.trace_id
     active = template_fields(template_parts(pattern, trace))
     # Templates saved before field configuration can contain implicit manual fields.
+    profiles = {name: spec.pop("descriptionProfile") for name, spec in field_rules.items() if "descriptionProfile" in spec}
     rules = normalize_field_rules(dict.fromkeys([*field_rules, *active]), field_rules, trace)
+    for name, profile in profiles.items():
+        rules[name]["descriptionProfile"] = profile
     validate_values(defaults, {name for name, rule in rules.items() if rule["mode"] != "system"}, trace)
     return {"spaceId": str(space), "pattern": pattern, "revision": revision,
             "fieldLibrary": {name: {**rule, "defaultValue": defaults.get(name)} for name, rule in rules.items()}}
@@ -175,6 +191,7 @@ def active_rule(settings, pattern, trace, defaults=None, field_rules=None):
     for name in template_fields(template_parts(pattern, trace)):
         if name in library:
             spec = library[name].copy()
+            spec.pop("descriptionProfile", None)
             value = spec.pop("defaultValue")
             rules[name] = spec
             if value is not None:
@@ -294,15 +311,49 @@ def save_settings(access, space, settings, action, details):
     return {**settings, "revision": row[0]}
 
 
-def save_rule(access, space, settings, rule, *, source=None):
+def save_rule(access, space, settings, rule, *, source=None, source_library=None):
+    library = source_library if source_library is not None else settings["fieldLibrary"]
     for name, spec in rule["fieldRules"].items():
-        settings["fieldLibrary"][name] = {**spec, "defaultValue": rule["defaults"].get(name)}
+        prior = library.get(name, {})
+        definition = {**spec, "defaultValue": rule["defaults"].get(name)}
+        if "descriptionProfile" in prior:
+            definition["descriptionProfile"] = updated_profile(name, prior, spec)
+        settings["fieldLibrary"][name] = definition
     settings["pattern"] = rule["pattern"]
     details = {"fields": rule["fields"]}
     if source:
         details.update(sourceSpaceId=source["spaceId"], sourceRevision=source["revision"])
     saved = save_settings(access, space, settings, "NAMING_RULE_SYNCED" if source else "NAMING_RULE_SAVED", details)
     return {**rule, "revision": saved["revision"], "spaceId": str(space)}
+
+
+def updated_profile(name, prior, rule, descriptions=None):
+    prior_source = prior.get("systemSource") or (name if name in BUILTIN_FIELDS else "原名")
+    profile = prior.get("descriptionProfile", {})
+    texts = dict(profile.get("descriptions", {}))
+    if prior.get("description"):
+        texts[prior["mode"]] = prior["description"]
+    texts.update(descriptions or {})
+    if rule["description"]:
+        texts[rule["mode"]] = rule["description"]
+    else:
+        texts.pop(rule["mode"], None)
+    return {"originalSource": profile.get("originalSource", prior_source if prior else "原名"),
+            "lastSystemSource": rule.get("systemSource") or profile.get("lastSystemSource", prior_source),
+            "descriptions": texts}
+
+
+def source_from_description(text, prior, previous_name, trace):
+    profile = prior.get("descriptionProfile", {})
+    previous_text = (prior.get("description") if prior.get("mode") == "system"
+                     else profile.get("descriptions", {}).get("system"))
+    if text and text == previous_text:
+        return prior.get("systemSource") or profile.get("lastSystemSource") or previous_name
+    matches = [key for key, words in SOURCE_WORDS.items() if any(word in text for word in words)]
+    if len(matches) != 1:
+        raise invalid("NAMING_SYSTEM_DESCRIPTION_UNCLEAR", trace,
+                      "请在字段说明中写明一项取值：原文件名、上传日期、所在空间或上传人。")
+    return matches[0]
 
 
 def edit_field(access, space, body):
@@ -318,7 +369,15 @@ def edit_field(access, space, body):
     if previous != name and name in library:
         raise invalid("NAMING_FIELD_EXISTS", trace, "字段库中已有同名字段。")
     field_rule = body.rule
-    if field_rule.mode == "system" and field_rule.systemSource is None and previous and library[previous]["mode"] == "system":
+    prior = library.get(previous, {})
+    source = None
+    if body.descriptions is not None:
+        system_text = field_rule.description if field_rule.mode == "system" else body.descriptions.get("system")
+        if system_text is not None:
+            source = source_from_description(system_text.strip(), prior, previous, trace)
+        if field_rule.mode == "system":
+            field_rule = field_rule.model_copy(update={"systemSource": source})
+    elif field_rule.mode == "system" and field_rule.systemSource is None and previous and library[previous]["mode"] == "system":
         field_rule = field_rule.model_copy(update={"systemSource": library[previous].get("systemSource", previous)})
     spec = normalize_field_rules([name], {name: field_rule}, trace)[name]
     if body.defaultValue is not None:
@@ -335,6 +394,11 @@ def edit_field(access, space, body):
             settings["pattern"] = "".join(tokens)
             template_parts(settings["pattern"], trace)
     library[name] = {**spec, "defaultValue": body.defaultValue}
+    if body.descriptions is not None or "descriptionProfile" in prior:
+        profile = updated_profile(previous or name, prior, spec, body.descriptions)
+        if source is not None:
+            profile["lastSystemSource"] = source
+        library[name]["descriptionProfile"] = profile
     return save_settings(access, space, settings, "NAMING_FIELD_SAVED", {"field": name, "previousName": previous})
 
 
@@ -369,7 +433,7 @@ def register_naming_rules(app, database_url):
     @router.get("/fields")
     def fields(space_id: UUID, request: Request):
         with authorized(request) as access:
-            return result(access.trace_id, read_settings(access, space_id))
+            return result(access.trace_id, {**read_settings(access, space_id), "descriptionDefaults": DESCRIPTION_DEFAULTS})
 
     @router.post("/fields")
     def update_field(space_id: UUID, request: Request, body: LibraryEdit):
@@ -392,12 +456,13 @@ def register_naming_rules(app, database_url):
             if space_id in targets or len(targets) != len(body.targetSpaceIds) or targets != body.targetRevisions.keys():
                 raise invalid("NAMING_SYNC_TARGETS_INVALID", access.trace_id, "请选择不同的目标空间，并提供每个目标的当前规则版本。")
             lock_spaces(access, [space_id, *targets])
-            source = read_rule(access, space_id)
+            source_settings = read_settings(access, space_id)
+            source = active_rule(source_settings, source_settings["pattern"], access.trace_id)
             require_revision(source["revision"], body.revision, access.trace_id)
             target_settings = {target: read_settings(access, target) for target in body.targetSpaceIds}
             for target, settings in target_settings.items():
                 require_revision(settings["revision"], body.targetRevisions[target], access.trace_id)
-            saved = [save_rule(access, target, settings, source, source=source)
+            saved = [save_rule(access, target, settings, source, source=source, source_library=source_settings["fieldLibrary"])
                      for target, settings in target_settings.items()]
             return result(access.trace_id, {"targets": saved})
 

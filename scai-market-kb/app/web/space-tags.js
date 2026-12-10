@@ -27,7 +27,11 @@ function chooseColor(color) {
   }
 }
 
-function editTag(tag) {
+function editTag(tag, categoryId = '') {
+  if (!tag && !library.canCreate) {
+    notice('您暂无此权限，请向管理员申请开通后添加', true);
+    return;
+  }
   editing = tag;
   tagForm.reset();
   byId('tag-heading').textContent = tag ? '编辑标签' : '新建标签';
@@ -36,7 +40,7 @@ function editTag(tag) {
   const select = tagForm.elements.categoryId;
   select.replaceChildren(new Option('未分类', ''));
   for (const category of library.categories) select.add(new Option(category.name, category.id));
-  select.value = tag?.categoryId ?? '';
+  select.value = tag?.categoryId ?? categoryId;
   tagForm.elements.active.checked = tag?.active ?? true;
   chooseColor(tag?.color ?? presets[0][1]);
   byId('tag-dialog').showModal();
@@ -80,7 +84,12 @@ function renderLibrary() {
       list.append(pill);
     }
     group.append(list);
-    groups.append(group);
+    const section = el('section', undefined, 'tag-category');
+    const add = button('＋ 新建标签', () => editTag(null, category.id ?? ''));
+    add.classList.add('category-add');
+    add.setAttribute('aria-label', '在「' + category.name + '」中新建标签');
+    section.append(group, add);
+    groups.append(section);
     tagCount += tags.length;
   }
   byId('tag-count').textContent = groups.children.length + ' 个类目 · ' + tagCount + ' 个标签';
@@ -89,7 +98,7 @@ function renderLibrary() {
 
 start(async (targets) => {
   library = await spaceApi('tags');
-  byId('create-tag').hidden = !library.canCreate;
+  byId('create-tag').hidden = false;
   byId('create-category').hidden = !library.canManage;
   byId('tag-permission').textContent = library.canCreate ? '' : library.canManage
     ? '可编辑标签和类目。创建标签与同步标签库需要新建标签权限。' : '当前为只读权限。';
@@ -121,6 +130,8 @@ start(async (targets) => {
     if (!name.value.trim()) throw new Error('请输入标签名称。');
     const body = { name: name.value.trim(), categoryId: categoryId.value || null, color: colorInput.value.toUpperCase(), active: active.checked };
     const saved = await spaceApi(editing ? 'tags/' + editing.id : 'tags', editing ? 'PUT' : 'POST', body);
+    collapsed.delete(saved.categoryId);
+    byId('tag-search').value = '';
     library.tags = [...library.tags.filter((tag) => tag.id !== saved.id), saved];
     byId('tag-dialog').close();
     renderLibrary();

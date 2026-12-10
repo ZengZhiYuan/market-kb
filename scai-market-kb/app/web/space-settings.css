@@ -40,6 +40,12 @@
 .field-list { grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px; }
 .settings-form legend, .sync-review h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
 .settings-form fieldset { min-width: 0; }
+.naming-rules { display: grid; gap: 14px; }
+.naming-rules fieldset { padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; }
+.naming-rule-controls { display: grid; align-items: end; gap: 8px 16px; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); }
+.naming-rule-controls textarea { min-height: 64px; resize: vertical; }
+.naming-rule-controls .description { grid-column: 1 / -1; }
+.settings-form .naming-rule-controls [hidden] { display: none; }
 .custom-color { flex-wrap: wrap; margin-top: 12px; }
 .custom-color input { width: 44px; height: 32px; cursor: pointer; border: 1px solid var(--line); border-radius: 6px; }
 #preset-colors button[aria-pressed=true] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
@@ -59,3 +65,9 @@ dialog .settings-form > .actions { justify-content: flex-end; }
   .settings-toolbar .search-box { width: 100%; }
   .settings-page .secondary-page-heading { align-items: center; }
 }
+
+.tag-category { position: relative; border-bottom: 1px solid var(--line); }
+.tag-category:first-child { border-top: 1px solid var(--line); }
+.tag-category .tag-group { border: 0; }
+.tag-category summary { padding-inline-end: 110px; }
+.tag-category .category-add { position: absolute; inset-inline-end: 4px; top: 7px; }

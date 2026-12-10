@@ -43,7 +43,7 @@ class Confirm(Session):
 
 OPERATIONS = {
     "list_upload_tags": ("tags", Space, "查看目标空间的已有标签。解析用户提供的文档正文，优先复用这些标签。"),
-    "get_upload_naming_rule": ("naming", Space, "读取目标空间的命名规则、自定义字段和默认值。上传时用 namingValues 填写业务字段，namingRevision 指定读取到的版本。"),
+    "get_upload_naming_rule": ("naming", Space, "读取目标空间模板与 fieldRules。按 agent 字段的 description 从原文件提取，缺少必填值询问上传人，选填可省略。将取值提交到 namingValues，并传 namingRevision。"),
     "start_knowledge_upload": (
         "begin",
         Start,

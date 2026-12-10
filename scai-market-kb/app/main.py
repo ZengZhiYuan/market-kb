@@ -25,6 +25,7 @@ from app.local_spaces import register_local_spaces
 from app.mcp_api import register_mcp
 from app.migrate import MigrationError, load_migrations, verify_schema
 from app.module_permissions import register_module_permissions
+from app.naming_extraction import register_naming_extraction
 from app.object_storage import OSSStorage, ObjectStore
 from app.policy_routes import register_policy_routes
 from app.publications import register_publications
@@ -74,6 +75,7 @@ def create_app(
         register_module_permissions(app, database_url)
         register_tag_settings(app, database_url)
         register_naming_rules(app, database_url)
+        register_naming_extraction(app, database_url)
     else:
         # An explicitly injected adapter exercises the legacy 0013 fixtures.
         migrations = migrations[:13]

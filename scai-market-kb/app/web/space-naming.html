@@ -29,22 +29,27 @@
             <h2>命名格式</h2>
             <label for="rule-pattern">文件名模板</label>
             <input name="pattern" id="rule-pattern" class="form-control" maxlength="160" required aria-describedby="pattern-help" placeholder="{日期}_{景区简称}-{原名}">
-            <p class="settings-note" id="pattern-help">用花括号标出字段，例如 <code>{日期}_{景区简称}-{原名}</code>。文件扩展名自动保留。</p>
+            <p class="settings-note" id="pattern-help">直接输入固定文字，用花括号插入字段，例如 <code>活动_{景区简称}-{原名}</code>。文件扩展名自动保留。</p>
             <div class="actions" id="builtins" aria-label="插入内置字段"></div>
             <label for="new-field">插入自定义字段</label>
             <div class="field-add"><input class="form-control" id="new-field" maxlength="48" placeholder="例如：景区简称"><button type="button" id="add-field" class="btn btn-outline-secondary">插入字段</button></div>
           </section>
           <section class="settings-panel">
-            <h2>自定义字段默认值</h2>
+            <h2>字段取值规则</h2>
             <p id="defaults-hint" class="settings-note"></p>
-            <div id="field-defaults" class="field-list"></div>
+            <div id="field-defaults" class="naming-rules"></div>
           </section>
           <section class="settings-panel">
             <h2>文件名预览</h2>
-            <label for="sample-name">示例文件</label>
+            <label for="sample-file">试用文件</label>
+            <input type="file" id="sample-file" class="form-control" aria-describedby="sample-help">
+            <p id="sample-help" class="settings-note">可用 PDF、DOCX、XLSX、PPTX 或 UTF-8 文本试提取 Agent 字段，文件最大 16 MiB。</p>
+            <div class="actions"><button type="button" id="extract" class="btn btn-outline-secondary" disabled>从文件提取字段</button></div>
+            <p class="settings-note" id="extract-status" role="status"></p>
+            <label for="sample-name">原文件名</label>
             <input id="sample-name" class="form-control" value="春季活动方案.docx" maxlength="255">
             <div id="sample-values" class="field-list"></div>
-            <div class="actions"><button type="button" id="preview" class="btn btn-outline-secondary">预览文件名</button><output id="preview-result" for="rule-pattern sample-name"></output></div>
+            <div class="actions"><button type="button" id="preview" class="btn btn-outline-secondary">预览文件名</button><output id="preview-result" for="rule-pattern sample-name" aria-live="polite"></output></div>
           </section>
           <div class="actions"><button type="submit" class="btn btn-primary">保存命名规则</button><p class="settings-note" id="rule-state" role="status"></p></div>
         </form>

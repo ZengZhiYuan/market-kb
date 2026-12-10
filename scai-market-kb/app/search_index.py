@@ -91,6 +91,25 @@ def extract_pdf_pages(source: Path, directory: Path) -> Iterator[Section]:
         yield Section(page, page=index)
 
 
+def extract_file_sections(path: Path, mime: str, directory: Path) -> Iterator[Section]:
+    """Extract from a format-validated local file in its own temporary directory."""
+    if mime in TEXT_TYPES:
+        yield Section(path.read_text(encoding="utf-8-sig"))
+        return
+    pdf = path
+    if mime != "application/pdf":
+        pdf = directory / "source.pdf"
+        try:
+            convert(path, pdf, directory, "application/pdf")
+        except InvalidUpload as error:
+            if error.code in {"PREVIEW_CONVERTER_NOT_CONFIGURED", "PREVIEW_CONVERTER_NOT_FOUND", "PREVIEW_CONVERSION_TIMEOUT"}:
+                raise RetryableTaskError(error.code) from None
+            raise
+        if not pdf.is_file() or not 0 < pdf.stat().st_size <= MAX_INDEX_BYTES:
+            raise InvalidUpload("SEARCH_CONVERTED_PDF_INVALID")
+    yield from extract_pdf_pages(pdf, directory)
+
+
 def extract_blob(blob: Blob, storage: ObjectStore | None) -> Iterator[Section]:
     if storage is None:
         raise RetryableTaskError("SEARCH_OSS_NOT_CONFIGURED")
@@ -101,20 +120,7 @@ def extract_blob(blob: Blob, storage: ObjectStore | None) -> Iterator[Section]:
         path = directory / f"source{EXTENSIONS.get(blob.mime, '.txt')}"
         with storage.open(blob.bucket, blob.key) as stream, path.open("w+b") as output:
             validate_bytes(stream, output, blob.size, blob.sha256, blob.mime)
-        if blob.mime in TEXT_TYPES:
-            yield Section(path.read_text(encoding="utf-8-sig"))
-        else:
-            pdf = directory / "source.pdf"
-            if blob.mime != "application/pdf":
-                try:
-                    convert(path, pdf, directory, "application/pdf")
-                except InvalidUpload as error:
-                    if error.code in {"PREVIEW_CONVERTER_NOT_CONFIGURED", "PREVIEW_CONVERTER_NOT_FOUND", "PREVIEW_CONVERSION_TIMEOUT"}:
-                        raise RetryableTaskError(error.code) from None
-                    raise
-                if not pdf.is_file() or not 0 < pdf.stat().st_size <= MAX_INDEX_BYTES:
-                    raise InvalidUpload("SEARCH_CONVERTED_PDF_INVALID")
-            yield from extract_pdf_pages(pdf, directory)
+        yield from extract_file_sections(path, blob.mime, directory)
 
 
 def chunks(sections: Iterator[Section]) -> Iterator[tuple[str, str, int | None, int | None, int | None]]:

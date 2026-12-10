@@ -1,3 +1,4 @@
+import { extractNamingValues } from './naming-extract.js';
 import { createCommandMenu, icon } from './kb-ui.js';
 import { createIngestWorkspace } from './kb-ingest.js';
 import { showSuggestions } from './upload-tags.js';
@@ -1295,6 +1296,99 @@ function transfer(message, refresh = false) {
   $('check-upload').hidden = !refresh;
 }
 
+function uploadNamingFields(rule, fileControl) {
+  const toggle = input('按命名规则生成文件名', 'normalizeName', {type: 'checkbox', required: false, checked: true});
+  const enabled = toggle.querySelector('input');
+  const entries = Object.entries(rule.fieldRules).filter(([, config]) => config.mode !== 'system');
+  const controls = new Map();
+  const fields = [toggle];
+  const smart = entries.filter(([, config]) => config.mode === 'agent');
+  for (const [name, config] of entries) {
+    const label = input(name + (config.required ? '' : '（选填）'), 'naming:' + name, {
+      value: Object.hasOwn(rule.defaults, name) ? rule.defaults[name] : '', required: config.required, maxLength: 255,
+    });
+    if (config.description) label.append(node('small', config.description));
+    fields.push(label);
+    controls.set(name, label.querySelector('input'));
+  }
+  const status = node('p');
+  status.setAttribute('role', 'status');
+  const retry = node('button', '重新解析');
+  retry.type = 'button';
+  retry.className = 'btn btn-outline-secondary';
+  retry.hidden = true;
+  const manual = node('button', '改为手动填写字段');
+  manual.type = 'button';
+  manual.className = 'btn btn-outline-secondary';
+  manual.hidden = true;
+  if (smart.length) fields.push(status, retry, manual);
+  let generation = 0;
+  let pending = false;
+  let failed = false;
+
+  async function refresh() {
+    const ticket = ++generation;
+    const file = fileControl.files[0];
+    pending = false;
+    failed = false;
+    retry.hidden = true;
+    manual.hidden = true;
+    status.textContent = '';
+    for (const [name, config] of entries) {
+      const control = controls.get(name);
+      control.closest('label').hidden = !enabled.checked;
+      control.disabled = !enabled.checked;
+      if (config.mode === 'agent') {
+        control.value = Object.hasOwn(rule.defaults, name) ? rule.defaults[name] : '';
+        control.readOnly = false;
+      }
+    }
+    if (!smart.length || !file || !enabled.checked) return;
+    pending = true;
+    for (const [name] of smart) controls.get(name).readOnly = true;
+    status.textContent = '正在按字段说明解析文件…';
+    try {
+      const {namingValues} = await extractNamingValues(rule.spaceId, file, undefined, model.session.csrfToken, rule.revision);
+      if (generation !== ticket) return;
+      for (const [name] of smart) {
+        if (Object.hasOwn(namingValues, name)) controls.get(name).value = namingValues[name];
+      }
+      const missing = smart.filter(([name, config]) => config.required && !controls.get(name).value).map(([name]) => name);
+      status.textContent = missing.length ? '请补充必填信息：' + missing.join('、') : '解析完成，可核对并修改提取结果。';
+    } catch (error) {
+      if (generation !== ticket) return;
+      failed = true;
+      status.textContent = [error.message, error.traceId && '追踪号 ' + error.traceId].filter(Boolean).join(' · ');
+      retry.hidden = false;
+      manual.hidden = false;
+    } finally {
+      if (generation === ticket) {
+        pending = false;
+        for (const [name] of smart) controls.get(name).readOnly = false;
+        updateValidity();
+      }
+    }
+  }
+  function updateValidity() {
+    fileControl.setCustomValidity(pending ? '正在解析文件，请稍候。' : failed ? '请重新解析、手动填写字段，或取消规范化命名。' : '');
+  }
+  function handleChange() {
+    void refresh();
+    updateValidity();
+  }
+  enabled.addEventListener('change', handleChange);
+  fileControl.addEventListener('change', handleChange);
+  manual.onclick = () => {
+    failed = false;
+    manual.hidden = true;
+    status.append(' 已选择手动填写。');
+    updateValidity();
+    controls.get(smart[0][0]).focus();
+  };
+  retry.onclick = handleChange;
+  return fields;
+}
+
 async function editUpload(item) {
   if (model.uploadBusy) return;
   const destination = {
@@ -1314,15 +1408,7 @@ async function editUpload(item) {
       const collection = model.collection;
       namingRule = (await request('/api/v1/spaces/' + destination.spaceId + '/naming-rule')).data;
       if (collection !== model.collection) return;
-      const toggle = input('按命名规则生成文件名', 'normalizeName', {type: 'checkbox', required: false, checked: true});
-      const custom = namingRule.fields.map((name) => input(name, 'naming:' + name, {value: Object.hasOwn(namingRule.defaults, name) ? namingRule.defaults[name] : '', maxLength: 255}));
-      toggle.firstElementChild.addEventListener('change', (event) => {
-        for (const label of custom) {
-          label.hidden = !event.target.checked;
-          label.querySelector('input').disabled = !event.target.checked;
-        }
-      });
-      fields.push(toggle, ...custom);
+      fields.push(...uploadNamingFields(namingRule, file.querySelector('input')));
     }
     fields.push(input('自动解析并添加标签', 'autoTag', {type: 'checkbox', required: false, checked: true}));
   }
@@ -1335,7 +1421,9 @@ async function editUpload(item) {
         destination.normalizeName = form.has('normalizeName');
         if (destination.normalizeName) {
           destination.namingRevision = namingRule.revision;
-          destination.namingValues = Object.fromEntries(namingRule.fields.map((name) => [name, form.get('naming:' + name)]));
+          destination.namingValues = Object.fromEntries(Object.keys(namingRule.fieldRules)
+            .filter((name) => form.get('naming:' + name)?.trim())
+            .map((name) => [name, form.get('naming:' + name)]));
         }
       }
     }

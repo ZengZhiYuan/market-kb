@@ -12,6 +12,7 @@ WEB_DIRECTORY = Path(__file__).with_name("web")
 WEB_ASSETS = {
     "favicon.svg": "image/svg+xml",
     "space-settings.css": "text/css",
+    "naming-extract.js": "text/javascript",
     "space-settings.js": "text/javascript",
     "space-naming.js": "text/javascript",
     "space-tags.js": "text/javascript",

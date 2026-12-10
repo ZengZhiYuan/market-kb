@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>文件命名规则 · 宋城企业知识库</title>
+  <link rel="icon" href="{{KB_URL_PREFIX}}/kb/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/vendor/secondary-bootstrap.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/kb.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/secondary.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/space-settings.css">
+  <script type="module" src="{{KB_URL_PREFIX}}/kb/assets/space-naming.js"></script>
+</head>
+<body class="kb-secondary">
+  <header class="secondary-header"><div class="secondary-header-inner">
+    <a class="brand" href="{{KB_URL_PREFIX}}/kb/workspace"><span data-icon="book"></span>宋城企业知识库</a>
+    <a class="btn btn-outline-secondary" id="back-space" href="{{KB_URL_PREFIX}}/kb/workspace"><span data-icon="left"></span>返回空间</a>
+  </div></header>
+  <main class="settings-page">
+    <header class="secondary-page-heading">
+      <div><p id="space-name" class="settings-note"></p><h1>文件命名规则</h1></div>
+      <button id="sync-open" type="button" class="btn btn-outline-secondary" hidden>同步到其他空间</button>
+    </header>
+    <p id="notice" class="alert alert-light" role="status">正在读取空间设置…</p>
+    <a id="login" class="btn btn-primary" href="{{KB_URL_PREFIX}}/kb/login" hidden>登录知识库</a>
+    <div id="settings-content" hidden>
+      <form id="naming-form" class="settings-form" autocomplete="off">
+          <section class="settings-panel">
+            <h2>命名格式</h2>
+            <label for="rule-pattern">文件名模板</label>
+            <input name="pattern" id="rule-pattern" class="form-control" maxlength="160" required aria-describedby="pattern-help" placeholder="{日期}_{景区简称}-{原名}">
+            <p class="settings-note" id="pattern-help">用花括号标出字段，例如 <code>{日期}_{景区简称}-{原名}</code>。文件扩展名自动保留。</p>
+            <div class="actions" id="builtins" aria-label="插入内置字段"></div>
+            <label for="new-field">插入自定义字段</label>
+            <div class="field-add"><input class="form-control" id="new-field" maxlength="48" placeholder="例如：景区简称"><button type="button" id="add-field" class="btn btn-outline-secondary">插入字段</button></div>
+          </section>
+          <section class="settings-panel">
+            <h2>自定义字段默认值</h2>
+            <p id="defaults-hint" class="settings-note"></p>
+            <div id="field-defaults" class="field-list"></div>
+          </section>
+          <section class="settings-panel">
+            <h2>文件名预览</h2>
+            <label for="sample-name">示例文件</label>
+            <input id="sample-name" class="form-control" value="春季活动方案.docx" maxlength="255">
+            <div id="sample-values" class="field-list"></div>
+            <div class="actions"><button type="button" id="preview" class="btn btn-outline-secondary">预览文件名</button><output id="preview-result" for="rule-pattern sample-name"></output></div>
+          </section>
+          <div class="actions"><button type="submit" class="btn btn-primary">保存命名规则</button><p class="settings-note" id="rule-state" role="status"></p></div>
+        </form>
+    </div>
+  </main>
+</body>
+</html>

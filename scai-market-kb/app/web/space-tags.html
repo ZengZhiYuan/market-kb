@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>标签库 · 宋城企业知识库</title>
+  <link rel="icon" href="{{KB_URL_PREFIX}}/kb/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/vendor/secondary-bootstrap.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/kb.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/secondary.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/space-settings.css">
+  <script type="module" src="{{KB_URL_PREFIX}}/kb/assets/space-tags.js"></script>
+</head>
+<body class="kb-secondary">
+  <header class="secondary-header"><div class="secondary-header-inner">
+    <a class="brand" href="{{KB_URL_PREFIX}}/kb/workspace"><span data-icon="book"></span>宋城企业知识库</a>
+    <a class="btn btn-outline-secondary" id="back-space" href="{{KB_URL_PREFIX}}/kb/workspace"><span data-icon="left"></span>返回空间</a>
+  </div></header>
+  <main class="settings-page">
+    <header class="secondary-page-heading">
+      <div><p id="space-name" class="settings-note"></p><h1>标签库</h1></div>
+      <button id="sync-open" type="button" class="btn btn-outline-secondary" hidden>同步到其他空间</button>
+    </header>
+    <p id="notice" class="alert alert-light" role="status">正在读取空间设置…</p>
+    <a id="login" class="btn btn-primary" href="{{KB_URL_PREFIX}}/kb/login" hidden>登录知识库</a>
+    <div id="settings-content" hidden>
+      <p id="tag-permission" class="settings-note"></p>
+      <div class="settings-toolbar">
+          <label class="search-box"><span data-icon="search"></span><input id="tag-search" type="search" aria-label="搜索类目或标签" placeholder="搜索类目或标签"></label>
+          <div class="actions">
+            <button type="button" id="create-category" class="btn btn-outline-secondary" hidden>新建类目</button>
+            <button type="button" id="create-tag" class="btn btn-primary" hidden>新建标签</button>
+          </div>
+        </div>
+        <p id="tag-count" class="settings-note" role="status"></p>
+        <div id="tag-groups"></div>
+    </div>
+  </main>
+  <dialog id="category-dialog" aria-labelledby="category-heading">
+    <form id="category-form" class="settings-form">
+      <h2 id="category-heading">新建类目</h2>
+      <label>类目名称<input name="name" class="form-control" maxlength="48" required autofocus></label>
+      <p class="form-message" data-message role="status"></p>
+      <div class="actions"><button type="button" data-close class="btn btn-outline-secondary">取消</button><button type="submit" class="btn btn-primary">创建类目</button></div>
+    </form>
+  </dialog>
+  <dialog id="tag-dialog" aria-labelledby="tag-heading">
+    <form id="tag-form" class="settings-form">
+      <h2 id="tag-heading">新建标签</h2>
+      <label>标签名称<input name="name" class="form-control" maxlength="48" required autofocus></label>
+      <label>所属类目<select name="categoryId" class="form-select"></select></label>
+      <fieldset><legend>标签颜色</legend><div id="preset-colors" class="actions"></div>
+        <label class="custom-color">自定义颜色<input name="color" type="color" value="#2563eb"><output id="color-value"></output></label>
+      </fieldset>
+      <label class="check-line"><input name="active" type="checkbox" checked>启用标签</label>
+      <p class="form-message" data-message role="status"></p>
+      <div class="actions"><button type="button" data-close class="btn btn-outline-secondary">取消</button><button type="submit" class="btn btn-primary">保存标签</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

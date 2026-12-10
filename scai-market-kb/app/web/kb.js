@@ -1,6 +1,6 @@
 import { createCommandMenu, icon } from './kb-ui.js';
 import { createIngestWorkspace } from './kb-ingest.js';
-import { bindTagSettings, showSuggestions } from './upload-tags.js';
+import { showSuggestions } from './upload-tags.js';
 import { createStore, internalPath, publicPath, requestApi, requestApiEnvelope } from './vendor/secondary-runtime.js';
 
 const $ = (id) => document.getElementById(id);
@@ -228,10 +228,10 @@ function renderNavigation() {
   const folder = currentFolder();
   const { view, type } = viewState();
   const directory = view === 'directory';
-  const personalTrash = isPersonal() && view === 'trash';
+  const inTrash = view === 'trash';
   const settings = settingsViews.includes(view);
-  $('heading').textContent = settings ? '设置' : personalTrash ? model.space.name : directory ? (folder?.title || model.space?.name || '知识空间') : viewTitles[view];
-  const scoped = model.space && !personalTrash && ['trash', 'search'].includes(view);
+  $('heading').textContent = settings ? '设置' : inTrash ? model.space.name : directory ? (folder?.title || model.space?.name || '知识空间') : viewTitles[view];
+  const scoped = model.space && view === 'search';
   $('view-space').textContent = scoped ? model.space.name : '';
   $('view-space').hidden = !scoped;
   const inFolder = directory && model.space && folder;
@@ -251,12 +251,16 @@ function renderNavigation() {
   }));
   const write = directory && (isPersonal() || isAdmin())
     && (!folder || folder.actions.includes('CREATE_FOLDER'));
+  for (const page of ['tags', 'naming']) {
+    const link = $('space-' + page);
+    link.hidden = !(localWorkspace && directory && (isPersonal() || isAdmin()));
+    if (!link.hidden) link.href = publicPath('/kb/workspace/' + page + '?spaceId=' + encodeURIComponent(model.space.id));
+  }
   $('create-folder').hidden = !write || !allows('create_folder');
   $('upload').hidden = !write || !allows('upload');
   $('upload').disabled = model.uploadBusy;
   $('source-settings').hidden = !localWorkspace || view !== 'ops' || !hasSettingsView('ops');
   $('tabs').querySelector('[data-view="all"]').hidden = !allows('browse');
-  $('tabs').querySelector('[data-view="trash"]').hidden = settings || isPersonal() || !canManageLifecycle();
   $('tabs').querySelector('[data-view="starred"]').hidden = !allows('favorites') || !allows('browse');
   $('settings-panel').hidden = !settings;
   $('admin-tabs').hidden = !settings;
@@ -269,17 +273,17 @@ function renderNavigation() {
     $('settings-space').value = model.space?.id || '';
     $('settings-section').hidden = view !== 'ops' || !(allows('source_tasks') || allows('source_acl'));
   }
-  $('filters').hidden = !(model.space && directory) && !personalTrash && !['all', 'search', 'starred'].includes(view);
-  $('personal-trash').hidden = !(isPersonal() && allows('personal') && (directory || personalTrash));
-  $('personal-trash').setAttribute('aria-pressed', String(personalTrash));
-  $('personal-trash-hint').hidden = !personalTrash;
+  $('filters').hidden = !(model.space && directory) && !inTrash && !['all', 'search', 'starred'].includes(view);
+  $('personal-trash').hidden = !(model.space && canManageLifecycle() && (directory || inTrash));
+  $('personal-trash').setAttribute('aria-pressed', String(inTrash));
+  $('personal-trash-hint').hidden = !inTrash || !isPersonal();
   $('clear-search').hidden = view !== 'search';
-  $('personal-files').setAttribute('aria-current', String(isPersonal() && (directory || personalTrash || view === 'search')));
+  $('personal-files').setAttribute('aria-current', String(isPersonal() && (directory || inTrash || view === 'search')));
   for (const entry of $('spaces').children) entry.setAttribute('aria-current', String(!settings && entry.dataset.spaceId === model.space?.id));
   for (const tab of document.querySelectorAll('.sidebar [data-view]')) {
     tab.setAttribute('aria-pressed', String(tab.dataset.view === view));
   }
-  for (const tab of $('filters').querySelectorAll('[data-type]')) tab.setAttribute('aria-pressed', String(!personalTrash && tab.dataset.type === type));
+  for (const tab of $('filters').querySelectorAll('[data-type]')) tab.setAttribute('aria-pressed', String(!inTrash && tab.dataset.type === type));
 }
 
 function switchSpace(space, folders = [], url = directoryUrl(space, folders.at(-1))) {
@@ -315,6 +319,12 @@ async function openCatalogFolder(item) {
   notice('');
   const target = { space: item.space, trailItem: item, view: 'directory', searchQuery: '', url: directoryUrl(item.space, item) };
   if (await loadCollection({ target })) $('heading').focus();
+}
+
+function openSpaceTrash(space) {
+  notice('');
+  $('query').value = '';
+  return loadCollection({target: {space, folders: [], view: 'trash', searchQuery: '', url: directoryUrl(space) + '&tab=trash'}});
 }
 
 function openPersonalSpace(view = 'directory') {
@@ -829,7 +839,16 @@ function showVersion(item, selected, versions, locator = null) {
   ];
   $('version-meta').replaceChildren(...metadata.filter(([, value]) => value).flatMap(([label, value]) => [node('dt', label), node('dd', value)]));
   const classification = selected.classification;
-  if (classification?.tags.length) $('version-meta').append(node('dt', '标签'), node('dd', classification.tags.join('、')));
+  if (classification?.tagDetails?.length) {
+    const tags = node('dd');
+    for (const tag of classification.tagDetails) {
+      const chip = node('span', tag.name);
+      chip.className = 'version-tag';
+      chip.style.borderInlineStartColor = tag.color;
+      tags.append(chip);
+    }
+    $('version-meta').append(node('dt', '标签'), tags);
+  }
   const suggestions = $('version-tag-suggestions');
   suggestions.replaceChildren();
   if (classification) showSuggestions(suggestions, classification, request, (updated) => {
@@ -1276,7 +1295,7 @@ function transfer(message, refresh = false) {
   $('check-upload').hidden = !refresh;
 }
 
-function editUpload(item) {
+async function editUpload(item) {
   if (model.uploadBusy) return;
   const destination = {
     spaceId: item?.spaceId || model.space.id,
@@ -1285,12 +1304,26 @@ function editUpload(item) {
   if (item) Object.assign(destination, { targetItemId: item.id, expectedVersionId: item.defaultVersionId });
   const file = input('选择文件', 'file', { type: 'file', accept: Object.keys(mimeTypes).map((ext) => `.${ext}`).join(',') });
   const fields = [file];
+  let namingRule;
   if (localWorkspace) {
     const source = Object.assign(node('select'), { name: 'declaredSourcePlatform' });
     source.add(new Option('不填写', ''));
     for (const [platform, name] of Object.entries(declaredSourceNames)) source.add(new Option(name, platform));
     fields.push(field('来源平台（选填）', source));
-    if (!item) fields.push(input('按命名规则生成文件名', 'normalizeName', {type: 'checkbox', required: false, checked: true}));
+    if (!item) {
+      const collection = model.collection;
+      namingRule = (await request('/api/v1/spaces/' + destination.spaceId + '/naming-rule')).data;
+      if (collection !== model.collection) return;
+      const toggle = input('按命名规则生成文件名', 'normalizeName', {type: 'checkbox', required: false, checked: true});
+      const custom = namingRule.fields.map((name) => input(name, 'naming:' + name, {value: Object.hasOwn(namingRule.defaults, name) ? namingRule.defaults[name] : '', maxLength: 255}));
+      toggle.firstElementChild.addEventListener('change', (event) => {
+        for (const label of custom) {
+          label.hidden = !event.target.checked;
+          label.querySelector('input').disabled = !event.target.checked;
+        }
+      });
+      fields.push(toggle, ...custom);
+    }
     fields.push(input('自动解析并添加标签', 'autoTag', {type: 'checkbox', required: false, checked: true}));
   }
   edit(item ? '上传新版本' : '上传文件', item?.title || '', fields, (form) => {
@@ -1298,7 +1331,13 @@ function editUpload(item) {
     if (declaredSourcePlatform) destination.declaredSourcePlatform = declaredSourcePlatform;
     if (localWorkspace) {
       destination.autoTag = form.has('autoTag');
-      if (!item) destination.normalizeName = form.has('normalizeName');
+      if (!item) {
+        destination.normalizeName = form.has('normalizeName');
+        if (destination.normalizeName) {
+          destination.namingRevision = namingRule.revision;
+          destination.namingValues = Object.fromEntries(namingRule.fields.map((name) => [name, form.get('naming:' + name)]));
+        }
+      }
     }
     return upload(destination, form.get('file'));
   });
@@ -1526,7 +1565,6 @@ async function initialize() {
   $('personal-files').hidden = !localWorkspace || !allows('personal');
   $('dingtalk-workspace').hidden = !localWorkspace;
   $('user-admin-link').hidden = !localWorkspace || !model.systemAdmin;
-  $('upload-settings').hidden = !localWorkspace;
   renderSpaces();
   const stored = sessionStorage.getItem(returnKey);
   sessionStorage.removeItem(returnKey);
@@ -1555,6 +1593,7 @@ async function initialize() {
     if (!fromSpace) return showOverview();
     const targetSpace = findSpace(fromSpace);
     if (!targetSpace) throw new RequestFailure('该空间已不可访问。');
+    if (target.searchParams.get('tab') === 'trash') return openSpaceTrash(targetSpace);
     if (!await switchSpace(targetSpace, [], targetUrl)) return;
     await handleEntryAction(target.searchParams.get('action'));
     return;
@@ -1592,7 +1631,7 @@ async function handleEntryAction(action, item = null, versionId = null) {
     if (item && versionId && versionId !== item.defaultVersionId) {
       throw new RequestFailure('上传链接对应的基准版本已更新，请打开当前版本重试。', { code: 'VERSION_CONFLICT' });
     }
-    editUpload(item);
+    await editUpload(item);
   } else if (action === 'manage') {
     throw new RequestFailure('当前账号没有该空间的管理权限。');
   }
@@ -1666,7 +1705,7 @@ document.addEventListener('keydown', (event) => {
 document.addEventListener('click', (event) => {
   if ($('account').open && !$('account').contains(event.target)) $('account').open = false;
 });
-$('personal-trash').addEventListener('click', () => run(() => openPersonalSpace('trash')));
+$('personal-trash').addEventListener('click', () => run(() => openSpaceTrash(model.space)));
 for (const tab of $('filters').querySelectorAll('[data-type]')) {
   tab.addEventListener('click', () => run(async () => {
     notice('');
@@ -1720,6 +1759,5 @@ for (const tab of document.querySelectorAll('.sidebar [data-view]')) {
     await loadCollection({ target: { view: tab.dataset.view } });
   }));
 }
-bindTagSettings(request, () => model.systemAdmin, () => allows('create_tag'));
 for (const placeholder of document.querySelectorAll('[data-icon]')) placeholder.replaceWith(icon(placeholder.dataset.icon));
 run(initialize);

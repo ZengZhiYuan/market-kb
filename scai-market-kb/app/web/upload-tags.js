@@ -1,5 +1,3 @@
-const byId = (id) => document.getElementById(id);
-const denied = '您暂无此权限，请向管理员申请开通后添加';
 function action(label, handler, status) {
   const button = document.createElement('button');
   button.type = 'button';
@@ -36,52 +34,4 @@ export function showSuggestions(host, data, request, redraw) {
     host.append(row);
   }
   host.append(status);
-}
-
-export function bindTagSettings(request, isAdmin, canCreate) {
-  const dialog = byId('tag-settings-dialog');
-  const rule = byId('naming-form');
-  const add = byId('new-tag-form');
-  const status = byId('tag-settings-status');
-  let revision;
-  async function refresh() {
-    const {data} = await request('/api/v1/upload-settings');
-    revision = data.revision;
-    rule.elements.pattern.value = data.pattern;
-    rule.elements.pattern.readOnly = !isAdmin();
-    rule.querySelector('button').hidden = !isAdmin();
-    const list = byId('library-tags');
-    list.replaceChildren();
-    for (const tag of data.tags) {
-      const row = document.createElement('li');
-      row.className = 'list-group-item d-flex align-items-center justify-content-between';
-      row.textContent = tag.name + (tag.active ? '' : '（已停用）');
-      if (isAdmin()) row.append(action(tag.active ? '停用' : '启用', async () => {
-        await request('/api/v1/upload-settings/tags/' + tag.id, {method:'PUT', body:{active:!tag.active}});
-        await refresh();
-      }, status));
-      list.append(row);
-    }
-    if (!data.tags.length) list.textContent = '暂无标签';
-  }
-  byId('upload-settings').onclick = async () => {
-    byId('account').open = false;
-    status.textContent = '';
-    dialog.showModal();
-    try { await refresh(); } catch (error) { status.textContent = error.message; }
-  };
-  for (const form of [rule, add]) form.onsubmit = async (event) => {
-    event.preventDefault();
-    try {
-      if (form === rule) {
-        await request('/api/v1/upload-settings/naming', {method:'PUT', body:{pattern:rule.elements.pattern.value, revision}});
-      } else {
-        if (!canCreate()) { status.textContent = denied; return; }
-        await request('/api/v1/upload-settings/tags', {method:'POST', body:{name:add.elements.name.value}});
-        add.reset();
-      }
-      await refresh();
-      status.textContent = '已保存';
-    } catch (error) { status.textContent = error.message; }
-  };
 }

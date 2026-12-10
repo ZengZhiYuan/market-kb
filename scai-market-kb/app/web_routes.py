@@ -11,6 +11,10 @@ from app.web_auth import KB_WEB_PATH, PRIVATE_HEADERS
 WEB_DIRECTORY = Path(__file__).with_name("web")
 WEB_ASSETS = {
     "favicon.svg": "image/svg+xml",
+    "space-settings.css": "text/css",
+    "space-settings.js": "text/javascript",
+    "space-naming.js": "text/javascript",
+    "space-tags.js": "text/javascript",
     "kb.css": "text/css",
     "kb.js": "text/javascript",
     "upload-tags.js": "text/javascript",
@@ -93,6 +97,14 @@ def register_web(app: FastAPI, *, local_identity: bool = False) -> None:
         def employee_dingtalk_workspace() -> HTMLResponse:
             # 页面资源可先加载，员工和代办操作的实际权限由各业务接口逐次校验。
             return web_page("dingtalk/workspace.html", DINGTALK_WEB_HEADERS)
+
+        @app.get(f"{KB_WEB_PATH}/workspace/tags")
+        def space_tags() -> HTMLResponse:
+            return web_page("space-tags.html")
+
+        @app.get(f"{KB_WEB_PATH}/workspace/naming")
+        def space_naming() -> HTMLResponse:
+            return web_page("space-naming.html")
 
         @app.get(f"{KB_WEB_PATH}/workspace")
         def workspace() -> HTMLResponse:

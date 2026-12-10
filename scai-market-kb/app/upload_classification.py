@@ -1,13 +1,10 @@
-"""Upload naming, agent classification and version-scoped tag suggestions."""
+"""Upload classification and version-scoped tag suggestions."""
 
 import http.client
 import json
 import os
 import re
 from collections import Counter
-from datetime import timedelta, timezone
-from pathlib import PurePosixPath
-from string import Formatter
 from unicodedata import normalize
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -24,51 +21,6 @@ from app.web_auth import AuthError
 
 
 NO_TAG_PERMISSION = "您暂无此权限，请向管理员申请开通后添加"
-NAME_FIELDS = {"原名", "空间", "日期", "上传人"}
-SHANGHAI = timezone(timedelta(hours=8))
-
-
-def validate_pattern(pattern):
-    parts = list(Formatter().parse(pattern))
-    if (
-        not any(field for _, field, _, _ in parts)
-        or any(
-            (field is not None and field not in NAME_FIELDS) or spec or conversion
-            for _, field, spec, conversion in parts
-        )
-        or not pattern.isprintable()
-        or any(c in pattern for c in '/\\:<>|"?*')
-    ):
-        raise ValueError("命名规则包含无效字符或字段")
-
-
-def upload_title(access, spec):
-    (pattern,) = access.connection.execute("SELECT pattern FROM kb_naming_rule WHERE singleton").fetchone()
-    (employee,) = access.connection.execute(
-        "SELECT display_name FROM kb_user WHERE id=%s", (access.user_id,)
-    ).fetchone()
-    suffix = PurePosixPath(spec.title).suffix
-    stem = spec.title.removesuffix(suffix) if suffix else spec.title
-    title = (
-        pattern.format_map(
-            {
-                "原名": stem,
-                "空间": access.space_entry(spec.space_id)["name"],
-                "日期": access.now.astimezone(SHANGHAI).date().isoformat(),
-                "上传人": employee,
-            }
-        )
-        + suffix
-    )
-    if not title.strip() or len(title) > 255 or not title.isprintable() or any(ch in title for ch in "/\\"):
-        raise AuthError(
-            400,
-            "INVALID_ARGUMENT",
-            "UPLOAD_GENERATED_NAME_INVALID",
-            access.trace_id,
-            public_message="生成的文件名无效或超过 255 字，请调整规则或保留原文件名。",
-        )
-    return title
 
 
 class Candidate(BaseModel):
@@ -189,7 +141,9 @@ def classify(connection, task, storage):
             text = "\n".join(section.text for section in extract_blob(blob, storage))
             if not text.strip() or len(text) > MAX_TEXT_CHARS:
                 raise PermanentTaskError("TAG_DOCUMENT_TEXT_UNAVAILABLE")
-            names = [r[0] for r in connection.execute("SELECT name FROM kb_tag WHERE active ORDER BY name_key")]
+            names = [row[0] for row in connection.execute(
+                "SELECT name FROM kb_tag WHERE space_id=%s AND active ORDER BY name_key", (space,)
+            )]
             analysis = analyze(text, names)
         else:
             analysis = Analysis.model_validate(supplied)
@@ -203,7 +157,9 @@ def classify(connection, task, storage):
         raise (RetryableTaskError if exc.retryable else PermanentTaskError)(exc.code) from exc
     for candidate in analysis.tags:
         key = tag_key(candidate.name)
-        row = connection.execute("SELECT id,active FROM kb_tag WHERE name_key=%s FOR SHARE", (key,)).fetchone()
+        row = connection.execute(
+            "SELECT id,active FROM kb_tag WHERE space_id=%s AND name_key=%s FOR SHARE", (space, key)
+        ).fetchone()
         if row is None:
             connection.execute(
                 """INSERT INTO kb_tag_suggestion(version_id,name,name_key,reason) VALUES (%s,%s,%s,%s)

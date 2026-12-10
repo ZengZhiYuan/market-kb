@@ -4,7 +4,7 @@ import json
 from uuid import UUID
 
 from fastapi import Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.uploads import CompleteRequest, PartsRequest, UploadSpec
 from app.tag_routes import Decision
@@ -12,6 +12,10 @@ from app.tag_routes import Decision
 
 class Arguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class Space(Arguments):
+    space_id: UUID = Field(alias="spaceId")
 
 
 class Start(Arguments):
@@ -38,7 +42,8 @@ class Confirm(Session):
 
 
 OPERATIONS = {
-    "list_upload_tags": ("tags", Arguments, "查看已有标签。解析用户提供的文档正文，优先复用这些标签。"),
+    "list_upload_tags": ("tags", Space, "查看目标空间的已有标签。解析用户提供的文档正文，优先复用这些标签。"),
+    "get_upload_naming_rule": ("naming", Space, "读取目标空间的命名规则、自定义字段和默认值。上传时用 namingValues 填写业务字段，namingRevision 指定读取到的版本。"),
     "start_knowledge_upload": (
         "begin",
         Start,

@@ -79,13 +79,23 @@ def store_personal_publication(access: ItemAccess, origin: Item, body: PersonalP
         raise AuthError(409, "ITEM_STATE_CONFLICT", "PERSONAL_PUBLICATION_CONTENT_MISSING", access.trace_id,
                         public_message="选定版本没有可发布的文件原件。")
     version_id, = target
-    connection.execute("""INSERT INTO kb_version_tag(version_id,tag_id)
-                          SELECT %s,tag_id FROM kb_version_tag WHERE version_id=%s""", (version_id, body.version))
+    copy_publication_tags(connection, body.version, version_id, body.space)
     revision, = connection.execute(
         """UPDATE kb_item SET state='ACTIVE',current_version_id=%s,revision=revision+1,updated_at=clock_timestamp()
            WHERE id=%s RETURNING revision""", (version_id, item_id),
     ).fetchone()
     return {"itemId": str(item_id), "versionId": str(version_id), "revision": revision}
+
+
+def copy_publication_tags(connection, source_version, published_version, target_space):
+    connection.execute(
+        """INSERT INTO kb_version_tag(version_id,tag_id)
+           SELECT %s,destination.id FROM kb_version_tag vt
+           JOIN kb_tag source ON source.id=vt.tag_id AND source.active
+           JOIN kb_tag destination ON destination.space_id=%s AND destination.name_key=source.name_key
+           WHERE vt.version_id=%s AND destination.active""",
+        (published_version, target_space, source_version),
+    )
 
 
 def manual_draft(access: ItemAccess, item: Item) -> tuple[UUID, UUID, int] | None:
@@ -202,9 +212,7 @@ def store_publication(access: ItemAccess, item_id: UUID, data: Publication) -> t
     if access.local_source_identity:
         connection.execute("""UPDATE kb_version dst SET upload_content_type=src.upload_content_type
                               FROM kb_version src WHERE src.id=%s AND dst.id=%s""", (data.version, destination_version))
-        connection.execute("""INSERT INTO kb_version_tag(version_id,tag_id)
-                              SELECT %s,tag_id FROM kb_version_tag WHERE version_id=%s""",
-                           (destination_version, data.version))
+        copy_publication_tags(connection, data.version, destination_version, data.space)
     connection.execute(
         """
         INSERT INTO kb_transcript_segment (version_id,segment_no,start_ms,end_ms,speaker_external_key,body_text)

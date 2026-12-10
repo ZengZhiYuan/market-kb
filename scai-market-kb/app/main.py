@@ -34,6 +34,7 @@ from app.source_acl import register_source_acl
 from app.source_scopes import register_source_scopes
 from app.space_access import register_space_access
 from app.uploads import register_uploads
+from app.naming_rules import register_naming_rules
 from app.tag_routes import register_tag_settings
 from app.web_auth import register_web_auth
 from app.web_routes import register_web
@@ -72,6 +73,7 @@ def create_app(
         register_local_spaces(app, database_url)
         register_module_permissions(app, database_url)
         register_tag_settings(app, database_url)
+        register_naming_rules(app, database_url)
     else:
         # An explicitly injected adapter exercises the legacy 0013 fixtures.
         migrations = migrations[:13]

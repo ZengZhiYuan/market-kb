@@ -2,10 +2,9 @@ import json
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Annotated, Literal, NamedTuple
-from unicodedata import normalize
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, FastAPI, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from psycopg import Connection
 from psycopg.types.json import Jsonb
@@ -17,11 +16,12 @@ from app.idempotency import complete_request, request_key_digest, reserve_reques
 from app.item_access import ItemAccess
 from app.item_web_access import lock_item_web_actor, read_item_web_actor
 from app.module_access import require_module
+from app.naming_rules import NamingValues, Revision, original_name, read_rule, upload_title
 from app.object_storage import ObjectStore, StorageError, matches_upload_staging_key, object_key
 from app.outbox import enqueue
 from app.source_contract import Provider
 from app.upload_validation import FORMATS
-from app.upload_classification import Analysis, upload_title
+from app.upload_classification import Analysis
 from app.workbuddy_auth import WorkBuddyConfig, read_agent_actor, UPLOAD_SCOPE
 from app.tag_routes import Decision, classifications, decide
 from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token
@@ -45,6 +45,8 @@ class UploadSpec(BaseModel):
     sha256: Annotated[str, StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$")]
     declared_source_platform: DeclaredSource | None = Field(alias="declaredSourcePlatform", default=None)
     normalize_name: bool = Field(alias="normalizeName", default=True, strict=True)
+    naming_values: NamingValues = Field(alias="namingValues", default_factory=dict)
+    naming_revision: Revision | None = Field(alias="namingRevision", default=None)
     auto_tag: bool = Field(alias="autoTag", default=True, strict=True)
     agent_tags: Analysis | None = Field(alias="analysis", default=None)
 
@@ -293,19 +295,25 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
         if agent and (target.import_id or access.space_entry(target.space_id)["kind"] == "PERSONAL"):
             raise access.denied("AGENT_UPLOAD_DESTINATION_FORBIDDEN")
 
+    if agent:
+        @router.get("/api/v1/spaces/{space_id}/naming-rule")
+        def agent_naming_rule(request: Request, space_id: UUID):
+            with authorized(request, uuid4().hex) as access:
+                if access.space_entry(space_id)["kind"] == "PERSONAL":
+                    raise access.denied("AGENT_UPLOAD_DESTINATION_FORBIDDEN")
+                return result(access.trace_id, read_rule(access, space_id))
+
     @router.post("/api/v1/uploads", status_code=201)
     def initiate(request: Request, spec: UploadSpec):
         trace_id = uuid4().hex
         key = require_key(request, trace_id)
-        spec.title = normalize("NFC", spec.title.strip())
-        if not spec.title or not spec.title.isprintable() or any(ch in spec.title for ch in ("/", "\\")):
-            raise invalid_upload("UPLOAD_FILENAME_INVALID", trace_id)
+        spec.title = original_name(spec.title, trace_id)
         if spec.content_type not in FORMATS or (spec.content_type == "application/json" and spec.size > 16 * 1024 * 1024):
             raise invalid_upload("UPLOAD_FORMAT_NOT_SUPPORTED", trace_id)
         if (spec.target_id is None) != (spec.expected_version is None) or (spec.import_id is not None and spec.target_id is not None):
             raise invalid_upload("UPLOAD_DESTINATION_INVALID", trace_id)
         fields = spec.model_dump(mode="json")
-        for option in ("normalize_name", "auto_tag", "agent_tags"):
+        for option in ("normalize_name", "auto_tag", "agent_tags", "naming_values", "naming_revision"):
             if option not in spec.model_fields_set:
                 fields.pop(option)
         if spec.agent_tags is not None and (not agent or not spec.auto_tag):
@@ -328,6 +336,10 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
                 upload = load_upload(connection, upload_id, trace_id, local_identity=local_identity)
             else:
                 authorize_target(access, spec)
+                apply_naming = local_identity and spec.normalize_name and not (spec.import_id or spec.target_id)
+                if (spec.naming_values or spec.naming_revision is not None) and not apply_naming:
+                    raise invalid_upload("UPLOAD_NAMING_NOT_APPLICABLE", trace_id)
+                file_name = upload_title(access, spec) if apply_naming else spec.title
                 upload_id = uuid4()
                 stage = object_key(f"staging/uploads/{upload_id}")
                 multipart = store.start_multipart(stage, spec.content_type) if spec.size > PART_SIZE else None
@@ -338,8 +350,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
                         staging_key,staging_bucket,multipart_id,expires_at,trace_id)
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+interval '1 hour',%s)
                     """, (upload_id, access.user_id, spec.space_id, spec.parent_id, spec.target_id, spec.expected_version,
-                          spec.import_id, upload_title(access, spec) if local_identity and spec.normalize_name and not spec.import_id
-                          and not spec.target_id else spec.title, spec.content_type, spec.size, spec.sha256, stage, store.bucket, multipart, trace_id),
+                          spec.import_id, file_name, spec.content_type, spec.size, spec.sha256, stage, store.bucket, multipart, trace_id),
                 )
                 if local_identity and spec.import_id is None and spec.auto_tag:
                     connection.execute("UPDATE upload_session SET auto_tag=true,agent_tags=%s WHERE id=%s",
@@ -435,12 +446,17 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
 
     if agent:
         @router.get("/api/v1/upload-tags")
-        def library(request: Request):
+        def library(request: Request, space_id: Annotated[UUID, Query(alias="spaceId")]):
             trace = uuid4().hex
             with authorized(request,trace) as access:
-                tags = [row[0] for row in access.connection.execute("SELECT name FROM kb_tag WHERE active ORDER BY name_key")]
+                destination = access.space_entry(space_id)
+                if destination["kind"] == "PERSONAL" or destination["role"] != "SPACE_ADMIN":
+                    raise access.denied("AGENT_UPLOAD_DESTINATION_FORBIDDEN")
+                tags = [row[0] for row in access.connection.execute(
+                    "SELECT name FROM kb_tag WHERE space_id=%s AND active ORDER BY name_key", (space_id,)
+                )]
                 return result(trace, {"tags": tags})
         app.state.agent_upload_operations[agent.mcp_path] = {
-            "begin": initiate, "parts": parts, "complete": complete, "status": status, "decide": decide_tag, "tags": library,
+            "begin": initiate, "parts": parts, "complete": complete, "status": status, "decide": decide_tag, "tags": library, "naming": agent_naming_rule,
         }
     app.include_router(router)

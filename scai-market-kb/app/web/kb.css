@@ -330,3 +330,12 @@ dialog p { margin-top: 12px; }
   .directory th:nth-child(2) { width: 80px; }
   .directory :is(th, td):nth-child(3) { display: none; }
 }
+
+.version-tag {
+  display: inline-block;
+  border-inline-start: 4px solid;
+  border-radius: 3px;
+  background: var(--bs-tertiary-bg);
+  padding: 2px 8px;
+  margin: 2px 4px 2px 0;
+}

@@ -1,10 +1,13 @@
-import { extractNamingValues } from './naming-extract.js';
-import { bindForm, bindSync, button, byId, el, notice, report, spaceApi, spaceId, start } from './space-settings.js';
+import { bindForm, bindSync, button, byId, el, notice, report, spaceApi, start } from './space-settings.js';
 
 const modeNames = { system: '系统取值', manual: '手动填写', agent: 'Agent 从文件提取' };
 const pattern = byId('rule-pattern');
 const form = byId('naming-form');
-const sampleFile = byId('sample-file');
+const sampleDialog = byId('sample-dialog');
+let selectedSample = null;
+let sampleFolders = [];
+let sampleCursor = null;
+let directoryRequest = 0;
 const fieldDialog = byId('field-dialog');
 const samplesPanel = byId('sample-values');
 const fieldName = /^[\p{L}\p{N} _-]{1,48}$/u;
@@ -88,6 +91,7 @@ function renderLibrary() {
     info.append(el('strong', name), el('span', modeNames[spec.mode], 'library-mode'));
     if (spec.description) info.append(el('p', spec.description, 'settings-note'));
     const edit = button('编辑', () => openField(name));
+    edit.dataset.fieldName = name;
     edit.setAttribute('aria-label', '编辑字段 ' + name);
     row.append(info, edit);
     rows.push(row);
@@ -123,7 +127,8 @@ async function saveField() {
   renderSamples();
   changed();
   fieldDialog.close();
-  notice('已保存字段「' + name + '」。');
+  byId('field-list').querySelector('[data-field-name="' + CSS.escape(name) + '"]').focus();
+  byId('field-library-status').textContent = '已保存字段「' + name + '」。';
 }
 
 function rememberSamples() {
@@ -147,7 +152,59 @@ function renderSamples() {
 }
 
 function canExtract() {
-  return sampleFile.files.length && templateFields().some((name) => fieldDraft(name)?.mode === 'agent');
+  return selectedSample?.actions.includes('AGENT_READ') && templateFields().some((name) => fieldDraft(name)?.mode === 'agent');
+}
+
+function selectSample(item) {
+  selectedSample = item;
+  byId('sample-name').value = item?.title ?? byId('sample-name').defaultValue;
+  byId('sample-name').readOnly = Boolean(item);
+  byId('clear-sample').hidden = !item;
+  sampleValues.clear();
+  renderSamples();
+  changed();
+  if (item && !item.actions.includes('AGENT_READ')) {
+    byId('extract-status').textContent = '可试用文件名。此资料未授权 Agent 读取正文。';
+  }
+  sampleDialog.close();
+  byId('sample-file').focus();
+}
+
+async function listSamples(folders, cursor = null) {
+  const request = ++directoryRequest;
+  const list = byId('sample-items');
+  const status = byId('sample-status');
+  const more = byId('sample-more');
+  if (!cursor) list.replaceChildren();
+  sampleFolders = folders;
+  const parent = folders.at(-1);
+  byId('sample-up').hidden = !parent;
+  byId('sample-path').textContent = [byId('space-name').textContent, ...folders.map(folder => folder.title)].join(' / ');
+  more.hidden = true;
+  status.textContent = '正在读取资料…';
+  const query = new URLSearchParams([['kinds', 'FOLDER'], ['kinds', 'DOCUMENT']]);
+  if (parent) query.set('parentId', parent.id);
+  if (cursor) query.set('cursor', cursor);
+  try {
+    const page = await spaceApi('items?' + query);
+    if (request !== directoryRequest || !sampleDialog.open) return;
+    for (const item of page.items) {
+      const isFolder = item.kind === 'FOLDER';
+      const title = (isFolder ? '文件夹 · ' : '') + item.title;
+      list.append(button(title, () => isFolder ? listSamples([...folders, item]) : selectSample(item)));
+    }
+    status.textContent = list.childElementCount ? '' : '此目录暂无可选资料。';
+    sampleCursor = page.nextCursor;
+    more.hidden = !sampleCursor;
+  } catch (error) {
+    if (request !== directoryRequest || !sampleDialog.open) return;
+    report(error, status);
+    sampleCursor = cursor;
+    more.hidden = false;
+    more.textContent = '重试';
+    return;
+  }
+  more.textContent = '加载更多';
 }
 
 function changed() {
@@ -183,9 +240,8 @@ async function preview() {
   }
 }
 
-async function extract(csrfToken) {
-  const file = sampleFile.files[0];
-  if (!file || !form.reportValidity()) return;
+async function extract() {
+  if (!canExtract() || !form.reportValidity()) return;
   const version = ++draftVersion;
   const status = byId('extract-status');
   extracting = true;
@@ -193,7 +249,9 @@ async function extract(csrfToken) {
   byId('preview-result').textContent = '';
   status.textContent = '正在从文件提取字段…';
   try {
-    const { namingValues, missing } = await extractNamingValues(spaceId, file, { pattern: pattern.value }, csrfToken, saved.revision);
+    const { values: namingValues, missing } = await spaceApi('naming-rule/extract-sample', 'POST', {
+      itemId: selectedSample.id, versionId: selectedSample.defaultVersionId, pattern: pattern.value, revision: saved.revision,
+    });
     if (version !== draftVersion) return;
     rememberSamples();
     for (const name of templateFields()) {
@@ -221,7 +279,7 @@ function insertField(name) {
   pattern.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-start(async (targets, csrfToken) => {
+start(async (targets) => {
   saved = await spaceApi('naming-rule/fields');
   descriptionDefaults = saved.descriptionDefaults;
   pattern.value = saved.pattern;
@@ -229,8 +287,8 @@ start(async (targets, csrfToken) => {
   const libraryToggle = byId('field-library-toggle');
   const library = byId('field-library');
   libraryToggle.onclick = () => {
-    library.hidden = !library.hidden;
-    libraryToggle.setAttribute('aria-expanded', String(!library.hidden));
+    byId('field-library-status').textContent = '';
+    library.showModal();
   };
   byId('field-mode').oninput = showMode;
   byId('restore-description').onclick = () => {
@@ -245,15 +303,15 @@ start(async (targets, csrfToken) => {
     renderSamples();
   };
   form.oninput = changed;
-  sampleFile.onchange = () => {
-    const file = sampleFile.files[0];
-    byId('sample-name').value = file ? file.name : '春季活动方案.docx';
-    byId('sample-name').readOnly = Boolean(file);
-    sampleValues.clear();
-    renderSamples();
-    changed();
+  byId('sample-file').onclick = () => {
+    sampleDialog.showModal();
+    listSamples([]);
   };
-  byId('extract').onclick = () => extract(csrfToken);
+  byId('sample-up').onclick = () => listSamples(sampleFolders.slice(0, -1));
+  byId('sample-more').onclick = () => listSamples(sampleFolders, sampleCursor);
+  byId('close-sample').onclick = () => sampleDialog.close();
+  byId('clear-sample').onclick = () => selectSample(null);
+  byId('extract').onclick = extract;
   byId('preview').onclick = preview;
   bindForm(form, async () => {
     const rule = await spaceApi('naming-rule', 'PUT', { pattern: pattern.value, revision: saved.revision });

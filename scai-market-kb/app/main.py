@@ -75,7 +75,7 @@ def create_app(
         register_module_permissions(app, database_url)
         register_tag_settings(app, database_url)
         register_naming_rules(app, database_url)
-        register_naming_extraction(app, database_url)
+        register_naming_extraction(app, database_url, objects)
     else:
         # An explicitly injected adapter exercises the legacy 0013 fixtures.
         migrations = migrations[:13]

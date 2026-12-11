@@ -66,9 +66,9 @@ button.tag-pill:hover { background: var(--hover); }
 .field-list { grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px; }
 .settings-form legend, .sync-review h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
 .settings-form fieldset { min-width: 0; }
-.field-library { margin-bottom: 16px; }
-.field-library .settings-toolbar { margin-bottom: 12px; }
-#field-library-toggle[aria-expanded="true"] { color: var(--accent); background: var(--hover); }
+#field-library { width: min(calc(100% - 32px), 640px); }
+#field-library .settings-toolbar { margin: 0; }
+#field-list { max-height: 55dvh; overflow-y: auto; overflow-wrap: anywhere; }
 .library-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 12px; border-top: 1px solid var(--line); }
 .library-row > div, #available-fields button { min-width: 0; overflow-wrap: anywhere; }
 .library-row button { flex: none; }
@@ -83,6 +83,9 @@ button.tag-pill:hover { background: var(--hover); }
 .check-line { overflow-wrap: anywhere; min-height: 32px; }
 .check-line input { width: 16px; height: 16px; flex: none; accent-color: var(--accent); }
 .form-message { color: var(--error-ink); overflow-wrap: anywhere; }
+#sample-items { display: grid; gap: 4px; }
+#sample-items button { text-align: start; overflow-wrap: anywhere; }
+#sample-path { overflow-wrap: anywhere; }
 .sync-review { padding: 12px; border-radius: 8px; background: var(--wash); overflow-wrap: anywhere; }
 .settings-form p { margin: 0; }
 dialog:has(> .settings-form) { max-height: calc(100dvh - 32px); overflow: auto; }

@@ -21,17 +21,13 @@
     <header class="secondary-page-heading">
       <div class="settings-title"><h1>文件命名规则</h1><span id="space-name" class="settings-note"></span></div>
       <div class="actions">
-        <button id="field-library-toggle" type="button" class="btn btn-outline-secondary rounded-pill" aria-expanded="false" aria-controls="field-library" hidden>管理命名字段库</button>
+        <button id="field-library-toggle" type="button" class="btn btn-outline-secondary rounded-pill" aria-haspopup="dialog" aria-controls="field-library" hidden>管理命名字段库</button>
         <button id="sync-open" type="button" class="btn btn-outline-secondary" hidden>同步到其他空间</button>
       </div>
     </header>
     <p id="notice" class="alert alert-light" role="status">正在读取空间设置…</p>
     <a id="login" class="btn btn-primary" href="{{KB_URL_PREFIX}}/kb/login" hidden>登录知识库</a>
     <div id="settings-content" hidden>
-      <section class="library-surface field-library" id="field-library" aria-label="命名字段库" hidden>
-        <div class="settings-toolbar"><span class="settings-note">本空间的命名规则共用这些字段。</span><button type="button" id="create-field" class="btn btn-outline-secondary">新建字段</button></div>
-        <div id="field-list"></div>
-      </section>
       <form id="naming-form" class="settings-form" autocomplete="off">
           <section class="settings-panel naming-template">
             <h2>命名格式</h2>
@@ -42,9 +38,8 @@
           </section>
           <section class="settings-panel naming-preview">
             <h2>文件名预览</h2>
-            <label for="sample-file">试用文件</label>
-            <input type="file" id="sample-file" class="form-control" aria-describedby="sample-help">
-            <p id="sample-help" class="settings-note">可用 PDF、DOCX、XLSX、PPTX 或 UTF-8 文本试提取 Agent 字段，文件最大 16 MiB。</p>
+            <div class="actions"><button type="button" id="sample-file" class="btn btn-outline-secondary" aria-haspopup="dialog">从当前空间选择试用文件</button><button type="button" id="clear-sample" class="btn btn-outline-secondary" hidden>清除选择</button></div>
+            <p id="sample-help" class="settings-note">选择已有资料试用命名规则。提取字段支持 16 MiB 以内的 PDF、DOCX、XLSX、PPTX 和 UTF-8 文本。</p>
             <div class="actions"><button type="button" id="extract" class="btn btn-outline-secondary" disabled>从文件提取字段</button></div>
             <p class="settings-note" id="extract-status" role="status"></p>
             <label for="sample-name">原文件名</label>
@@ -56,6 +51,26 @@
         </form>
     </div>
   </main>
+  <dialog id="field-library" aria-labelledby="field-library-title">
+    <form method="dialog" class="settings-form">
+      <div class="settings-toolbar">
+        <h2 id="field-library-title">管理命名字段库</h2>
+        <button type="button" id="create-field" class="btn btn-outline-secondary">新建字段</button>
+      </div>
+      <div id="field-list"></div>
+      <p id="field-library-status" class="settings-note" role="status"></p>
+      <div class="actions"><button type="submit" id="close-field-library" class="btn btn-outline-secondary">关闭</button></div>
+    </form>
+  </dialog>
+  <dialog id="sample-dialog" aria-labelledby="sample-heading">
+    <div class="settings-form">
+      <h2 id="sample-heading">选择空间资料</h2>
+      <div class="actions"><button type="button" id="sample-up" class="btn btn-outline-secondary" hidden>上一级</button><span id="sample-path" class="settings-note"></span></div>
+      <div id="sample-items"></div>
+      <p id="sample-status" role="status"></p>
+      <div class="actions"><button type="button" id="sample-more" class="btn btn-outline-secondary" hidden>加载更多</button><button type="button" id="close-sample" class="btn btn-outline-secondary">关闭</button></div>
+    </div>
+  </dialog>
   <dialog id="field-dialog" aria-labelledby="field-title">
     <form id="field-form" class="settings-form">
       <h2 id="field-title">编辑字段</h2>

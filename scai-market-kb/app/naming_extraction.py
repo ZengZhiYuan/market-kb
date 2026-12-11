@@ -17,8 +17,10 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from app.catalog import CatalogRoute, result
+from app.file_gateway import original
 from app.item_access import ItemAccess
 from app.local_auth import lock_local_web_actor
+from app.module_access import require_module
 from app.naming_rules import (
     FieldRules, NamingValues, Revision, draft_rule, invalid, original_name, require_manager, validate_values,
 )
@@ -26,6 +28,7 @@ from app.outbox import RetryableTaskError
 from app.preview_worker import EXTENSIONS
 from app.search_index import INDEXABLE_BLOBS, MAX_INDEX_BYTES, extract_file_sections
 from app.upload_validation import OFFICE_ENTRIES, InvalidUpload, content_type_for_filename, matches_format
+from app.uploads import require_store, storage_api
 from app.web_auth import AuthError, auth_connection
 
 
@@ -54,6 +57,14 @@ class Metadata(BaseModel):
 class AgentResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
     values: NamingValues
+
+
+class LibrarySample(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    itemId: UUID
+    versionId: UUID
+    pattern: str = Field(max_length=160)
+    revision: Revision
 
 
 def failure(status, code, trace, message, **details):
@@ -91,8 +102,8 @@ async def read_file_request(request, trace):
     return metadata, memoryview(body)[prefix:]
 
 
-def document_text(file_name, data, trace):
-    mime = content_type_for_filename(original_name(file_name, trace))
+def document_text(file_name, data, trace, mime=None):
+    mime = mime or content_type_for_filename(original_name(file_name, trace))
     if mime not in INDEXABLE_BLOBS:
         raise failure(415, "NAMING_EXTRACTION_FORMAT_UNSUPPORTED", trace, "请选择 PDF、Office Open XML 或 UTF-8 文本文件。")
     with TemporaryDirectory(prefix="kb-naming-") as temp:
@@ -165,7 +176,34 @@ def request_agent(text, fields, trace):
     return {"values": values, "missing": [name for name in fields if name not in values]}
 
 
-def register_naming_extraction(app, database_url):
+def sample_content(db, storage, version, trace):
+    blob = original(db, version)
+    if blob is None:
+        data, mime = db.execute(
+            """SELECT substring(convert_to(coalesce(body_text, source_payload::text), 'UTF8') FROM 1 FOR %s),
+                      CASE WHEN body_text IS NOT NULL THEN 'text/plain' ELSE 'application/json' END
+               FROM kb_version WHERE id=%s""", (MAX_FILE_BYTES + 1, version),
+        ).fetchone()
+        if data is None:
+            raise failure(404, "FILE_CONTENT_MISSING", trace, "此版本没有可读取的文件内容。")
+        size = len(data)
+    else:
+        size, mime = blob.size, blob.mime
+    if size > MAX_FILE_BYTES:
+        raise failure(413, "NAMING_EXTRACTION_FILE_TOO_LARGE", trace, "命名提取最多支持 16 MiB 的文件。")
+    if blob is not None:
+        data = bytearray()
+        with storage_api(trace), require_store(storage, trace).open(blob.bucket, blob.key) as chunks:
+            for chunk in chunks:
+                if len(data) + len(chunk) > size:
+                    raise failure(503, "FILE_STREAM_LENGTH_MISMATCH", trace, "原文件长度异常。")
+                data.extend(chunk)
+        if len(data) != size:
+            raise failure(503, "FILE_STREAM_LENGTH_MISMATCH", trace, "原文件长度异常。")
+    return data, mime
+
+
+def register_naming_extraction(app, database_url, storage):
     router = APIRouter(route_class=CatalogRoute)
 
     @contextmanager
@@ -178,21 +216,46 @@ def register_naming_extraction(app, database_url):
         with authorized(request, trace) as access:
             require_manager(access, space)
 
-    def extract(request, space, metadata, data, trace):
-        draft = metadata.draftRule
-        with authorized(request, trace) as access:
-            rule = draft_rule(access, space, pattern=draft.pattern if draft else None, defaults=draft.defaults if draft else None,
-                              field_rules=draft.fieldRules if draft else None, revision=metadata.revision)
+    def extract(rule, space, file_name, data, trace, mime=None):
         fields = {key: spec for key, spec in rule["fieldRules"].items() if spec["mode"] == "agent"}
         if not fields:
             raise invalid("NAMING_EXTRACTION_NO_FIELDS", trace, "此规则未配置由 Agent 提取的字段。")
         LOGGER.info("naming_extract_parsing trace_id=%s space_id=%s size=%d fields=%d", trace, space, len(data), len(fields))
-        content = document_text(metadata.fileName, data, trace)
+        content = document_text(file_name, data, trace, mime)
         LOGGER.info("naming_extract_request trace_id=%s space_id=%s chars=%d", trace, space, len(content))
         extracted = request_agent(content, fields, trace)
         LOGGER.info("naming_extract_complete trace_id=%s space_id=%s found=%d missing=%d",
                     trace, space, len(extracted["values"]), len(extracted["missing"]))
         return result(trace, extracted)
+
+    def extract_uploaded(request, space, metadata, data, trace):
+        draft = metadata.draftRule
+        with authorized(request, trace) as access:
+            rule = draft_rule(access, space, pattern=draft.pattern if draft else None, defaults=draft.defaults if draft else None,
+                              field_rules=draft.fieldRules if draft else None, revision=metadata.revision)
+        return extract(rule, space, metadata.fileName, data, trace)
+
+    @router.post("/api/v1/spaces/{space_id}/naming-rule/extract-sample")
+    def extract_library_sample(space_id: UUID, sample: LibrarySample, request: Request):
+        trace = uuid4().hex
+        if not EXTRACTION_SLOTS.acquire(blocking=False):
+            raise failure(429, "NAMING_EXTRACTION_BUSY", trace, "命名提取正在处理其他文档，请稍后重试。")
+        try:
+            with authorized(request, trace) as access:
+                rule = draft_rule(access, space_id, pattern=sample.pattern, revision=sample.revision)
+                db = access.connection
+                require_module(db, access.user_id, "browse", trace)
+                require_module(db, access.user_id, "preview", trace)
+                item = access.item(sample.itemId)
+                if item.space_id != space_id or item.kind != "DOCUMENT":
+                    raise access.denied("NAMING_SAMPLE_NOT_FOUND")
+                access.read(item.id, "AGENT_READ", sample.versionId)
+                LOGGER.info("naming_sample_read trace_id=%s space_id=%s item_id=%s version_id=%s",
+                            trace, space_id, item.id, sample.versionId)
+                data, mime = sample_content(db, storage, sample.versionId, trace)
+            return extract(rule, space_id, None, data, trace, mime.split(";")[0].strip())
+        finally:
+            EXTRACTION_SLOTS.release()
 
     @router.post("/api/v1/spaces/{space_id}/naming-rule/extract")
     async def extract_fields(space_id: UUID, request: Request):
@@ -202,7 +265,7 @@ def register_naming_extraction(app, database_url):
             raise failure(429, "NAMING_EXTRACTION_BUSY", trace, "命名提取正在处理其他文档，请稍后重试。")
         try:
             metadata, data = await read_file_request(request, trace)
-            return await run_in_threadpool(extract, request, space_id, metadata, data, trace)
+            return await run_in_threadpool(extract_uploaded, request, space_id, metadata, data, trace)
         finally:
             EXTRACTION_SLOTS.release()
 

@@ -226,6 +226,12 @@ start(async (targets, csrfToken) => {
   descriptionDefaults = saved.descriptionDefaults;
   pattern.value = saved.pattern;
   byId('create-field').onclick = () => openField();
+  const libraryToggle = byId('field-library-toggle');
+  const library = byId('field-library');
+  libraryToggle.onclick = () => {
+    library.hidden = !library.hidden;
+    libraryToggle.setAttribute('aria-expanded', String(!library.hidden));
+  };
   byId('field-mode').oninput = showMode;
   byId('restore-description').onclick = () => {
     byId('field-description').value = defaultDescription(editingMode);
@@ -274,4 +280,5 @@ start(async (targets, csrfToken) => {
       revision: saved.revision, targetSpaceIds: selected.map((space) => space.id), targetRevisions: revisions,
     }),
   });
+  libraryToggle.hidden = false;
 });

@@ -66,8 +66,9 @@ button.tag-pill:hover { background: var(--hover); }
 .field-list { grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px; }
 .settings-form legend, .sync-review h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
 .settings-form fieldset { min-width: 0; }
-.field-library { margin-top: 8px; border-top: 1px solid var(--line); }
-.field-library summary { padding-top: 12px; cursor: pointer; font-weight: 600; }
+.field-library { margin-bottom: 16px; }
+.field-library .settings-toolbar { margin-bottom: 12px; }
+#field-library-toggle[aria-expanded="true"] { color: var(--accent); background: var(--hover); }
 .library-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 12px; border-top: 1px solid var(--line); }
 .library-row > div, #available-fields button { min-width: 0; overflow-wrap: anywhere; }
 .library-row button { flex: none; }

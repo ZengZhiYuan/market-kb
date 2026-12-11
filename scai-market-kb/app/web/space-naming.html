@@ -20,11 +20,18 @@
   <main class="settings-page">
     <header class="secondary-page-heading">
       <div class="settings-title"><h1>文件命名规则</h1><span id="space-name" class="settings-note"></span></div>
-      <button id="sync-open" type="button" class="btn btn-outline-secondary" hidden>同步到其他空间</button>
+      <div class="actions">
+        <button id="field-library-toggle" type="button" class="btn btn-outline-secondary rounded-pill" aria-expanded="false" aria-controls="field-library" hidden>管理命名字段库</button>
+        <button id="sync-open" type="button" class="btn btn-outline-secondary" hidden>同步到其他空间</button>
+      </div>
     </header>
     <p id="notice" class="alert alert-light" role="status">正在读取空间设置…</p>
     <a id="login" class="btn btn-primary" href="{{KB_URL_PREFIX}}/kb/login" hidden>登录知识库</a>
     <div id="settings-content" hidden>
+      <section class="library-surface field-library" id="field-library" aria-label="命名字段库" hidden>
+        <div class="settings-toolbar"><span class="settings-note">本空间的命名规则共用这些字段。</span><button type="button" id="create-field" class="btn btn-outline-secondary">新建字段</button></div>
+        <div id="field-list"></div>
+      </section>
       <form id="naming-form" class="settings-form" autocomplete="off">
           <section class="settings-panel naming-template">
             <h2>命名格式</h2>
@@ -32,11 +39,6 @@
             <input name="pattern" id="rule-pattern" class="form-control" maxlength="160" required aria-describedby="pattern-help">
             <p class="settings-note" id="pattern-help">点击字段插入到光标位置，可搭配文字和分隔符。文件扩展名自动保留。</p>
             <div class="actions" id="available-fields" aria-label="插入命名字段"></div>
-            <details class="field-library" id="field-library">
-              <summary>管理命名字段库</summary>
-              <div class="settings-toolbar"><span class="settings-note">本空间的命名规则共用这些字段。</span><button type="button" id="create-field" class="btn btn-outline-secondary">新建字段</button></div>
-              <div id="field-list"></div>
-            </details>
           </section>
           <section class="settings-panel naming-preview">
             <h2>文件名预览</h2>

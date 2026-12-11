@@ -241,6 +241,20 @@ def register_tag_settings(app, database_url):
         with manage(request, trace, [space_id]) as access:
             return result(trace, save_tag(access, space_id, body, tag_id))
 
+    @router.delete("/tags/{tag_id}")
+    def remove(request: Request, space_id: UUID, tag_id: UUID):
+        trace = uuid4().hex
+        with manage(request, trace, [space_id]) as access:
+            db = access.connection
+            tag = db.execute("SELECT name FROM kb_tag WHERE space_id=%s AND id=%s FOR UPDATE",
+                             (space_id, tag_id)).fetchone()
+            if tag is None:
+                raise access.denied("TAG_NOT_FOUND")
+            detached = db.execute("DELETE FROM kb_version_tag WHERE tag_id=%s", (tag_id,)).rowcount
+            db.execute("DELETE FROM kb_tag WHERE space_id=%s AND id=%s", (space_id, tag_id))
+            audit_change(access, "TAG_LIBRARY_DELETE", space_id, tag_id, {"name": tag[0], "versionsDetached": detached})
+            return result(trace, {"id": str(tag_id), "versionsDetached": detached})
+
     @router.post("/tags/sync")
     def sync(request: Request, space_id: UUID, body: SyncTargets):
         trace = uuid4().hex

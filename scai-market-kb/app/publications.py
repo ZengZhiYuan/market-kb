@@ -93,7 +93,7 @@ def copy_publication_tags(connection, source_version, published_version, target_
            SELECT %s,destination.id FROM kb_version_tag vt
            JOIN kb_tag source ON source.id=vt.tag_id AND source.active
            JOIN kb_tag destination ON destination.space_id=%s AND destination.name_key=source.name_key
-           WHERE vt.version_id=%s AND destination.active""",
+           WHERE vt.version_id=%s AND destination.active FOR KEY SHARE OF destination""",
         (published_version, target_space, source_version),
     )
 

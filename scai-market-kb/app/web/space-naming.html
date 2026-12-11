@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>文件命名规则 · 宋城企业知识库</title>
+  <meta name="description" content="配置空间的文件名模板、维护命名字段并预览文件名。">
   <link rel="icon" href="{{KB_URL_PREFIX}}/kb/assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/vendor/secondary-bootstrap.css">
   <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/kb.css">
@@ -18,14 +19,14 @@
   </div></header>
   <main class="settings-page">
     <header class="secondary-page-heading">
-      <div><p id="space-name" class="settings-note"></p><h1>文件命名规则</h1></div>
+      <div class="settings-title"><h1>文件命名规则</h1><span id="space-name" class="settings-note"></span></div>
       <button id="sync-open" type="button" class="btn btn-outline-secondary" hidden>同步到其他空间</button>
     </header>
     <p id="notice" class="alert alert-light" role="status">正在读取空间设置…</p>
     <a id="login" class="btn btn-primary" href="{{KB_URL_PREFIX}}/kb/login" hidden>登录知识库</a>
     <div id="settings-content" hidden>
       <form id="naming-form" class="settings-form" autocomplete="off">
-          <section class="settings-panel">
+          <section class="settings-panel naming-template">
             <h2>命名格式</h2>
             <label for="rule-pattern">文件名模板</label>
             <input name="pattern" id="rule-pattern" class="form-control" maxlength="160" required aria-describedby="pattern-help">
@@ -37,7 +38,7 @@
               <div id="field-list"></div>
             </details>
           </section>
-          <section class="settings-panel">
+          <section class="settings-panel naming-preview">
             <h2>文件名预览</h2>
             <label for="sample-file">试用文件</label>
             <input type="file" id="sample-file" class="form-control" aria-describedby="sample-help">

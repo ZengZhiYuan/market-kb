@@ -11,6 +11,14 @@ const colorInput = tagForm.elements.color;
 const collapsed = new Set();
 let library;
 let editing;
+let deleting;
+
+function confirmDelete(tag) {
+  deleting = tag;
+  byId('delete-description').textContent = '删除「' + tag.name + '」后，本空间资料上的该标签也会移除。资料文件和其他空间的标签将保留。';
+  byId('delete-form').querySelector('[data-message]').textContent = '';
+  byId('delete-dialog').showModal();
+}
 
 function dot(color) {
   const swatch = el('span', undefined, 'color-dot');
@@ -33,6 +41,7 @@ function editTag(tag, categoryId = '') {
     return;
   }
   editing = tag;
+  byId('delete-edited-tag').hidden = !tag || !library.canManage;
   tagForm.reset();
   byId('tag-heading').textContent = tag ? '编辑标签' : '新建标签';
   tagForm.querySelector('[data-message]').textContent = '';
@@ -61,7 +70,7 @@ function renderLibrary() {
     const group = el('details', undefined, 'tag-group');
     group.open = Boolean(term) || !collapsed.has(category.id);
     const summary = el('summary');
-    const count = el('span', tags.length, 'group-count');
+    const count = el('span', tags.length + ' 个标签', 'group-count');
     summary.append(category.name, count);
     group.append(summary);
     group.ontoggle = () => {
@@ -81,7 +90,15 @@ function renderLibrary() {
         pill.setAttribute('aria-label', '编辑标签 ' + tag.name + (tag.active ? '' : '（已停用）'));
         pill.append(icon('right'));
       }
-      list.append(pill);
+      const entry = el('div', undefined, 'tag-entry');
+      entry.append(pill);
+      if (library.canManage) {
+        const remove = button('删除', () => confirmDelete(tag));
+        remove.className = 'tag-delete';
+        remove.setAttribute('aria-label', '删除标签 ' + tag.name);
+        entry.append(remove);
+      }
+      list.append(entry);
     }
     group.append(list);
     const section = el('section', undefined, 'tag-category');
@@ -92,7 +109,7 @@ function renderLibrary() {
     groups.append(section);
     tagCount += tags.length;
   }
-  byId('tag-count').textContent = groups.children.length + ' 个类目 · ' + tagCount + ' 个标签';
+  byId('tag-count').textContent = groups.children.length + ' 个类目，' + tagCount + ' 个标签';
   if (!groups.childElementCount) groups.append(el('p', term ? '没有匹配的类目或标签。' : '当前空间暂无类目或标签。', 'empty-list'));
 }
 
@@ -111,6 +128,17 @@ start(async (targets) => {
   colorInput.oninput = () => chooseColor(colorInput.value);
   byId('tag-search').oninput = renderLibrary;
   byId('create-tag').onclick = () => editTag(null);
+  byId('delete-edited-tag').onclick = () => confirmDelete(editing);
+  bindForm(byId('delete-form'), async () => {
+    const tag = deleting;
+    await spaceApi('tags/' + tag.id, 'DELETE');
+    library.tags = library.tags.filter((row) => row.id !== tag.id);
+    byId('delete-dialog').close();
+    if (byId('tag-dialog').open) byId('tag-dialog').close();
+    renderLibrary();
+    byId('tag-search').focus();
+    notice('已删除标签「' + tag.name + '」。');
+  });
   byId('create-category').onclick = () => {
     categoryForm.reset();
     categoryForm.querySelector('[data-message]').textContent = '';

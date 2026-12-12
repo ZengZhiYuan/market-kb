@@ -10,6 +10,7 @@ from app.item_access import ItemAccess
 from app.local_auth import lock_local_web_actor, read_local_session
 from app.module_access import effective_modules
 from app.upload_classification import require_tag_creator, tag_key
+from app.upload_validation import INDEXABLE_BLOBS, MAX_INDEX_BYTES
 from app.web_auth import SESSION_COOKIE, AuthError, auth_connection
 
 
@@ -50,7 +51,9 @@ class Decision(BaseModel):
 def classifications(connection, versions, user):
     rows = connection.execute(
         """
-        SELECT v.id, e.state, e.error_code, CASE WHEN u.user_id=%s THEN u.id END,
+        SELECT v.id, coalesce(e.state, CASE WHEN u.auto_tag AND u.agent_tags IS NULL AND
+               (u.declared_content_type <> ALL(%s::text[]) OR u.declared_size_bytes > %s) THEN 'SKIPPED' ELSE 'OFF' END),
+               e.error_code, CASE WHEN u.user_id=%s THEN u.id END,
                (SELECT jsonb_agg(jsonb_build_object('id',t.id,'name',t.name,'color',t.color,'categoryId',t.category_id)
                         ORDER BY t.name_key) FROM kb_version_tag vt JOIN kb_tag t ON t.id=vt.tag_id
                 WHERE vt.version_id=v.id AND t.space_id=i.space_id AND t.active),
@@ -59,11 +62,11 @@ def classifications(connection, versions, user):
         FROM kb_version v JOIN kb_item i ON i.id=v.item_id LEFT JOIN upload_session u ON u.result_version_id=v.id
         LEFT JOIN outbox_event e ON e.dedupe_key='classify:'||v.id::text WHERE v.id=ANY(%s::uuid[])
         """,
-        (user, user, versions),
+        (list(INDEXABLE_BLOBS), MAX_INDEX_BYTES, user, user, versions),
     )
     return {
         version: {
-            "state": state or "OFF",
+            "state": state,
             "errorCode": error,
             "tags": [tag["name"] for tag in details or []],
             "tagDetails": details or [],

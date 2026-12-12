@@ -70,8 +70,8 @@ def store_personal_publication(access: ItemAccess, origin: Item, body: PersonalP
         (body.space, body.parent, title, name_key, access.user_id),
     ).fetchone()
     target = connection.execute(
-        """INSERT INTO kb_version (item_id,version_no,blob_id,upload_content_type,declared_source_platform,content_at,released_at,created_by)
-           SELECT %s,1,blob_id,upload_content_type,declared_source_platform,content_at,clock_timestamp(),%s FROM kb_version
+        """INSERT INTO kb_version (item_id,version_no,blob_id,upload_content_type,declared_source_platform,original_file_name,content_at,released_at,created_by)
+           SELECT %s,1,blob_id,upload_content_type,declared_source_platform,original_file_name,content_at,clock_timestamp(),%s FROM kb_version
            WHERE id=%s AND item_id=%s AND blob_id IS NOT NULL AND source_revision_key IS NULL RETURNING id""",
         (item_id, access.user_id, body.version, origin.id),
     ).fetchone()
@@ -210,7 +210,8 @@ def store_publication(access: ItemAccess, item_id: UUID, data: Publication) -> t
         """, (destination_version, target_id, target_id, access.user_id, data.version),
     )
     if access.local_source_identity:
-        connection.execute("""UPDATE kb_version dst SET upload_content_type=src.upload_content_type
+        connection.execute("""UPDATE kb_version dst SET upload_content_type=src.upload_content_type,
+                              original_file_name=src.original_file_name,declared_source_platform=src.declared_source_platform
                               FROM kb_version src WHERE src.id=%s AND dst.id=%s""", (data.version, destination_version))
         copy_publication_tags(connection, data.version, destination_version, data.space)
     connection.execute(

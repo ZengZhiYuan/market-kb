@@ -166,13 +166,15 @@ export function createIngestWorkspace(ui) {
       choice('产物类型', 'kind', kinds), input('范围内的来源 ID', 'selectorId', { maxLength: 256 }),
       input('产物 ID', 'sourceId', { maxLength: 256 }), input('源版本标识', 'sourceRevision', { maxLength: 256 }),
       time('来源时间', 'sourceTime'), input('资料标题', 'title', { maxLength: 255 }), input('授权依据', 'authorizationRef', { maxLength: 512 }),
-      textArea('获准正文', 'bodyText'), input('原件文件', 'file', { type: 'file', required: false }),
+      textArea('获准正文', 'bodyText'),
+      ...(allows('upload') ? [input('原件文件', 'file', { type: 'file', required: false })]
+        : [node('p', '当前可导入正文或逐字稿，导入原件需要上传权限。')]),
       textArea('消息、逐字稿或会议元数据 JSON（选填）', 'metadata'),
     ], async (form) => {
       const { metadata: extra, file, bodyText, ...entry } = Object.fromEntries(form);
       entry.sourceTime = iso(form, 'sourceTime');
       Object.assign(entry, metadata(extra, ['message', 'meeting', 'attachmentOf', 'transcript']));
-      if (!file.size) {
+      if (!file?.name) {
         if (bodyText) entry.bodyText = bodyText;
         const result = await register(entry);
         await showNewRun(result);

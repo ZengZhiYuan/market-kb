@@ -114,7 +114,7 @@ def item_metadata(access: ItemAccess, decisions: list[ItemRead]) -> list[dict]:
     source_column = "v.declared_source_platform" if access.local_source_identity else "NULL"
     rows = access.connection.execute(
         f"""
-        SELECT i.id, i.title, c.provider, {source_column}
+        SELECT i.id, i.title, c.provider, {source_column}, {("v.original_file_name" if access.local_source_identity else "NULL")}
         FROM unnest(%s::uuid[], %s::uuid[]) AS allowed(item_id, version_id)
         JOIN kb_item i ON i.id = allowed.item_id
         LEFT JOIN kb_version v ON v.id = allowed.version_id AND v.item_id = i.id
@@ -129,7 +129,7 @@ def item_metadata(access: ItemAccess, decisions: list[ItemRead]) -> list[dict]:
     items = []
     for decision in decisions:
         item = access.item(decision.item_id)
-        title, platform, declared_source = metadata[item.id]
+        title, platform, declared_source, original_name = metadata[item.id]
         actions = list(decision.actions)
         if item.kind == "FOLDER":
             actions = ["VIEW"]
@@ -154,6 +154,7 @@ def item_metadata(access: ItemAccess, decisions: list[ItemRead]) -> list[dict]:
             "id": str(item.id), "spaceId": str(item.space_id), "parentId": str(item.parent_id) if item.parent_id else None,
             "kind": item.kind, "title": title, "sourcePlatform": platform, "revision": item.revision, "actions": actions,
             "declaredSourcePlatform": declared_source,
+            **({"originalFileName": original_name} if access.local_source_identity and access.can_write_space(item.space_id) else {}),
             "defaultVersionId": str(decision.version_id) if decision.version_id else None,
             "createdAt": item.created_at.isoformat(), "updatedAt": item.updated_at.isoformat(),
         })

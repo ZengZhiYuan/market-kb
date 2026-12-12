@@ -14,12 +14,10 @@ from app.object_storage import OSSStorage, ObjectStore, StorageError
 from app.outbox import OutboxTask, PermanentTaskError, RetryableTaskError, enqueue
 from app.preview_worker import EXTENSIONS, convert
 from app.search_terms import terms
-from app.upload_validation import InvalidUpload, OFFICE_ENTRIES, TEXT_TYPES, validate_bytes
+from app.upload_validation import INDEXABLE_BLOBS, MAX_INDEX_BYTES, InvalidUpload, TEXT_TYPES, validate_bytes
 
 
 INDEX_CONTENT = "INDEX_DOCUMENT_CONTENT"
-INDEXABLE_BLOBS = TEXT_TYPES | OFFICE_ENTRIES.keys() | {"application/pdf"}
-MAX_INDEX_BYTES = 64 * 1024 * 1024
 MAX_TEXT_CHARS = 2_000_000
 CHUNK_LENGTH = 300
 CHUNK_STEP = 240

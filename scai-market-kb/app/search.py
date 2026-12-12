@@ -16,6 +16,7 @@ from app.item_web_access import item_web_access
 from app.module_access import effective_modules
 from app.search_terms import terms
 from app.space_access import list_accessible_spaces, personal_space
+from app.upload_classification import tag_key
 from app.web_auth import AuthError
 
 
@@ -40,7 +41,7 @@ def invalid_search(trace_id: str, reason: str) -> AuthError:
 
 
 def cursor_context(spec: SearchRequest, query: str, access: ItemAccess, agent: bool, *, preview_enabled: bool = True) -> bytes:
-    context = ["kb-search-v2", access.corp_id, str(access.user_id), agent, preview_enabled, query,
+    context = ["kb-search-v3", access.corp_id, str(access.user_id), agent, preview_enabled, query, tag_key(spec.q),
                sorted({str(key) for key in spec.spaces}), sorted(set(spec.kinds)),
                spec.since.isoformat() if spec.since else None, spec.until.isoformat() if spec.until else None]
     if spec.include_personal and not agent:
@@ -67,24 +68,33 @@ def cursor_position(token: str, context: bytes, secret: str, trace: str) -> Sear
         raise invalid_search(trace, "SEARCH_CURSOR_INVALID") from None
 
 
-def candidate_versions(access: ItemAccess, spaces: list[UUID], kinds: list[str], query: str, *, agent: bool, preview_enabled: bool):
+def matching_tag_versions(access: ItemAccess) -> str:
+    if not access.local_source_identity:
+        return "SELECT NULL::uuid WHERE false"
+    return """SELECT vt.version_id FROM kb_tag t JOIN kb_version_tag vt ON vt.tag_id=t.id
+              WHERE t.active AND t.space_id=ANY(%(spaces)s::uuid[]) AND strpos(t.name_key,%(tag)s)>0"""
+
+
+def candidate_versions(access: ItemAccess, spaces: list[UUID], kinds: list[str], query: str, tag: str, *, agent: bool, preview_enabled: bool):
     ids, include_body = [], []
     withheld: dict[str, int] = {}
     with access.connection.cursor(name="kb_search_candidates") as cursor:
         cursor.itersize = 128
         cursor.execute(
-            """
+            f"""
             WITH matched AS (
                 SELECT id FROM kb_version WHERE search_title_terms @@ to_tsquery('simple', %(query)s)
                 UNION
                 SELECT version_id FROM kb_search_chunk WHERE %(preview_enabled)s AND terms @@ to_tsquery('simple', %(query)s)
+                UNION
+                {matching_tag_versions(access)}
             )
             SELECT DISTINCT i.id FROM matched JOIN kb_version v ON matched.id=v.id
             JOIN kb_item i ON i.id=v.item_id
             WHERE i.state='ACTIVE' AND i.kind <> 'FOLDER' AND i.space_id=ANY(%(spaces)s::uuid[])
               AND v.released_at <= %(now)s
               AND (cardinality(%(kinds)s::text[]) = 0 OR i.kind=ANY(%(kinds)s::text[]))
-            """, {"query": query, "spaces": spaces, "now": access.now, "kinds": kinds, "preview_enabled": preview_enabled},
+            """, {"query": query, "spaces": spaces, "now": access.now, "kinds": kinds, "preview_enabled": preview_enabled, "tag": tag},
         )
         for (item,) in cursor:
             try:
@@ -102,9 +112,9 @@ def candidate_versions(access: ItemAccess, spaces: list[UUID], kinds: list[str],
     return ids, include_body
 
 
-def rank_versions(access: ItemAccess, versions, include_body, query: str, spec: SearchRequest, position: SearchPosition | None):
+def rank_versions(access: ItemAccess, versions, include_body, query: str, spaces: list[UUID], spec: SearchRequest, position: SearchPosition | None):
     return access.connection.execute(
-        """
+        f"""
         WITH query AS (SELECT to_tsquery('simple', %(terms)s) AS value), permitted AS MATERIALIZED (
             SELECT permitted.id, permitted.preview FROM unnest(%(versions)s::uuid[], %(body)s::boolean[]) permitted(id, preview)
         ), relevant AS (
@@ -121,7 +131,7 @@ def rank_versions(access: ItemAccess, versions, include_body, query: str, spec: 
                 WHERE permitted.preview AND c.version_id=v.id AND c.terms @@ query.value
                 ORDER BY score DESC, c.ordinal ASC LIMIT 1
             ) chunk ON true
-            WHERE (v.search_title_terms @@ query.value OR chunk.ordinal IS NOT NULL)
+            WHERE (v.search_title_terms @@ query.value OR chunk.ordinal IS NOT NULL OR v.id IN ({matching_tag_versions(access)}))
               AND (%(since)s::timestamptz IS NULL OR coalesce(v.content_at, v.created_at) >= %(since)s)
               AND (%(until)s::timestamptz IS NULL OR coalesce(v.content_at, v.created_at) < %(until)s)
         )
@@ -130,7 +140,7 @@ def rank_versions(access: ItemAccess, versions, include_body, query: str, spec: 
         FROM relevant WHERE (%(rank)s::bigint IS NULL OR (rank,content_time,item) < (%(rank)s,%(time)s,%(anchor)s))
         ORDER BY rank DESC, content_time DESC, item DESC LIMIT %(limit)s
         """,
-        {"terms": query, "versions": versions, "body": include_body, "since": spec.since, "until": spec.until,
+        {"terms": query, "versions": versions, "body": include_body, "tag": tag_key(spec.q), "spaces": spaces, "since": spec.since, "until": spec.until,
          "rank": position[0] if position else None, "time": position[1] if position else None,
          "anchor": position[2] if position else None, "limit": spec.limit + 1},
     ).fetchall()
@@ -198,7 +208,7 @@ def render_match(access: ItemAccess, row) -> dict:
 
 def search(access: ItemAccess, spec: SearchRequest, signing_secret: str, *, agent: bool = False) -> dict:
     query = " & ".join(dict.fromkeys(terms(spec.q, query=True)))
-    if not query or any(date is not None and date.utcoffset() is None for date in (spec.since, spec.until)):
+    if (not query and not access.local_source_identity) or any(date is not None and date.utcoffset() is None for date in (spec.since, spec.until)):
         raise invalid_search(access.trace_id, "SEARCH_FILTER_INVALID")
     if spec.since is not None and spec.until is not None and spec.since >= spec.until:
         raise invalid_search(access.trace_id, "SEARCH_DATE_RANGE_INVALID")
@@ -215,10 +225,11 @@ def search(access: ItemAccess, spec: SearchRequest, signing_secret: str, *, agen
         accessible.intersection_update(spec.spaces)
     if not accessible:
         return page([])
-    versions, include_body = candidate_versions(access, list(accessible), spec.kinds, query, agent=agent, preview_enabled=preview_enabled)
+    spaces = list(accessible)
+    versions, include_body = candidate_versions(access, spaces, spec.kinds, query, tag_key(spec.q), agent=agent, preview_enabled=preview_enabled)
     if not versions:
         return page([])
-    rows = rank_versions(access, versions, include_body, query, spec, position)
+    rows = rank_versions(access, versions, include_body, query, spaces, spec, position)
     selected = rows[:spec.limit]
     cursor = None
     if len(rows) > spec.limit:

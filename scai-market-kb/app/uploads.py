@@ -20,7 +20,7 @@ from app.naming_rules import NamingValues, Revision, original_name, read_rule, u
 from app.object_storage import ObjectStore, StorageError, matches_upload_staging_key, object_key
 from app.outbox import enqueue
 from app.source_contract import Provider
-from app.upload_validation import FORMATS
+from app.upload_validation import FORMATS, MAX_JSON_BYTES
 from app.upload_classification import Analysis
 from app.workbuddy_auth import WorkBuddyConfig, read_agent_actor, UPLOAD_SCOPE
 from app.tag_routes import Decision, classifications, decide
@@ -308,7 +308,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
         trace_id = uuid4().hex
         key = require_key(request, trace_id)
         spec.title = original_name(spec.title, trace_id)
-        if spec.content_type not in FORMATS or (spec.content_type == "application/json" and spec.size > 16 * 1024 * 1024):
+        if spec.content_type not in FORMATS or (spec.content_type == "application/json" and spec.size > MAX_JSON_BYTES):
             raise invalid_upload("UPLOAD_FORMAT_NOT_SUPPORTED", trace_id)
         if (spec.target_id is None) != (spec.expected_version is None) or (spec.import_id is not None and spec.target_id is not None):
             raise invalid_upload("UPLOAD_DESTINATION_INVALID", trace_id)
@@ -352,9 +352,11 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
                     """, (upload_id, access.user_id, spec.space_id, spec.parent_id, spec.target_id, spec.expected_version,
                           spec.import_id, file_name, spec.content_type, spec.size, spec.sha256, stage, store.bucket, multipart, trace_id),
                 )
-                if local_identity and spec.import_id is None and spec.auto_tag:
-                    connection.execute("UPDATE upload_session SET auto_tag=true,agent_tags=%s WHERE id=%s",
-                                       (Jsonb(spec.agent_tags.model_dump()) if spec.agent_tags else None, upload_id))
+                if local_identity:
+                    connection.execute("""UPDATE upload_session SET original_file_name=%s,auto_tag=%s,agent_tags=%s
+                                          WHERE id=%s""",
+                                       (spec.title, spec.import_id is None and spec.auto_tag,
+                                        Jsonb(spec.agent_tags.model_dump()) if spec.agent_tags else None, upload_id))
                 if spec.declared_source_platform is not None:
                     connection.execute("UPDATE upload_session SET declared_source_platform=%s WHERE id=%s",
                                        (spec.declared_source_platform, upload_id))

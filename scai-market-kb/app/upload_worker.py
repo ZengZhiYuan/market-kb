@@ -12,7 +12,7 @@ from app.item_access import ItemAccess
 from app.object_storage import OSSStorage, ObjectStore, StorageError, matches_upload_staging_key, object_key
 from app.outbox import OutboxTask, PermanentTaskError, RetryableTaskError, enqueue
 from app.source_scopes import load_scope
-from app.upload_validation import InvalidUpload, validate_bytes
+from app.upload_validation import INDEXABLE_BLOBS, MAX_INDEX_BYTES, InvalidUpload, validate_bytes
 from app.upload_cleanup import CLEANUP_UPLOAD, GRACE_MINUTES
 from app.uploads import ImportTarget, Upload, authorize_target, load_upload, lock_destination
 from app.web_auth import AuthError
@@ -114,7 +114,7 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
         return
 
     if imported is not None and imported.locator is not None:
-        finish_export_upload(connection, task, upload, imported, final_key, store)
+        finish_export_upload(connection, task, upload, imported, final_key, store, local_identity=corp is None)
         return
 
     if shared_blob:
@@ -148,9 +148,14 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
         """,
         (item, blob, upload.user_id, imported.revision if imported else None, publish, item),
     ).fetchone()
+    if corp is None:
+        connection.execute("""UPDATE kb_version SET upload_content_type=%s,original_file_name=u.original_file_name
+                              FROM upload_session u WHERE kb_version.id=%s AND u.id=%s""",
+                           (upload.content_type, version, upload.id))
     if corp is None and imported is None:
-        connection.execute("UPDATE kb_version SET upload_content_type=%s WHERE id=%s", (upload.content_type, version))
-        if connection.execute("SELECT auto_tag FROM upload_session WHERE id=%s", (upload.id,)).fetchone()[0]:
+        requested, supplied = connection.execute("SELECT auto_tag,agent_tags IS NOT NULL FROM upload_session WHERE id=%s",
+                                                 (upload.id,)).fetchone()
+        if requested and (supplied or (upload.content_type in INDEXABLE_BLOBS and upload.size <= MAX_INDEX_BYTES)):
             enqueue(connection, event_type="CLASSIFY_UPLOAD", aggregate_id=upload.id, dedupe_key=f"classify:{version}",
                     payload={"versionId": str(version)}, trace_id=task.trace_id)
     if upload.declared_source_platform is not None:
@@ -188,7 +193,7 @@ def verify_upload(connection: Connection, task: OutboxTask, store: ObjectStore) 
 
 
 def finish_export_upload(connection: Connection, task: OutboxTask, upload: Upload, imported: ImportTarget,
-                         final_key: str, store: ObjectStore) -> None:
+                         final_key: str, store: ObjectStore, *, local_identity: bool) -> None:
     run = run_record(connection, imported.run_id)
     try:
         scope = load_scope(connection, imported.scope_id, task.trace_id)
@@ -207,6 +212,10 @@ def finish_export_upload(connection: Connection, task: OutboxTask, upload: Uploa
         return
     connection.execute("UPDATE upload_session SET state='COMPLETED',result_version_id=%s,error_code=NULL WHERE id=%s",
                        (version, upload.id))
+    if local_identity:
+        connection.execute("""UPDATE kb_version SET original_file_name=u.original_file_name FROM upload_session u
+                              WHERE kb_version.id=%s AND u.id=%s AND kb_version.original_file_name IS NULL""",
+                           (version, upload.id))
     connection.execute("""UPDATE ingest_item SET state='STORED',item_id=%s,version_id=%s,error_code=NULL,phase='UPLOAD_VERIFY',
                           updated_at=clock_timestamp() WHERE id=%s""", (item, version, upload.import_id))
     advance_run_if_done(connection, imported.run_id)

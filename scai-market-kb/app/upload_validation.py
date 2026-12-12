@@ -19,6 +19,9 @@ OFFICE_ENTRIES = {
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": "ppt/presentation.xml",
 }
 TEXT_TYPES = {"text/plain", "text/markdown", "text/csv", "text/tab-separated-values", "application/json"}
+INDEXABLE_BLOBS = TEXT_TYPES | OFFICE_ENTRIES.keys() | {"application/pdf"}
+MAX_INDEX_BYTES = 64 * 1024 * 1024
+MAX_JSON_BYTES = 16 * 1024 * 1024
 FORMATS = TEXT_TYPES | OFFICE_ENTRIES.keys() | {
     "application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "audio/mpeg",
     "audio/wav", "audio/amr", "video/mp4", "audio/mp4", "video/webm", "audio/webm", "application/zip",

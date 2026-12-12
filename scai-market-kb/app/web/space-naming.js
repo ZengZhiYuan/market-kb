@@ -157,8 +157,11 @@ function canExtract() {
 
 function selectSample(item) {
   selectedSample = item;
-  byId('sample-name').value = item?.title ?? byId('sample-name').defaultValue;
-  byId('sample-name').readOnly = Boolean(item);
+  const name = byId('sample-name');
+  name.value = item ? item.originalFileName ?? '' : name.defaultValue;
+  name.readOnly = Boolean(item?.originalFileName);
+  name.placeholder = item && !name.readOnly ? '此版本未记录原文件名，请填写试用的原文件名' : '';
+  byId('sample-file').textContent = item ? '试用文件 · ' + item.title : '从当前空间选择试用文件';
   byId('clear-sample').hidden = !item;
   sampleValues.clear();
   renderSamples();
@@ -219,6 +222,11 @@ function changed() {
 
 async function preview() {
   if (!form.reportValidity()) return;
+  if (!byId('sample-name').value.trim()) {
+    byId('preview-result').textContent = '请填写试用的原文件名。';
+    byId('sample-name').focus();
+    return;
+  }
   const version = draftVersion;
   const request = ++previewRequest;
   const target = byId('preview-result');
@@ -279,7 +287,11 @@ function insertField(name) {
   pattern.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-start(async (targets) => {
+start(async (targets, space) => {
+  if (space.kind === 'PERSONAL') {
+    byId('sample-help').textContent = '个人空间的已入库资料仅供本人查阅。试用命名规则时，请手动填写提取字段的示例值。';
+    byId('extract').hidden = true;
+  }
   saved = await spaceApi('naming-rule/fields');
   descriptionDefaults = saved.descriptionDefaults;
   pattern.value = saved.pattern;

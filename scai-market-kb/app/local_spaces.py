@@ -14,6 +14,7 @@ from app.local_auth import AuthInput, LocalAuthRoute, auth_result, lock_local_we
 from app.policy_routes import key_digest, replay_response
 from app.module_access import effective_modules, require_any_module, require_module
 from app.space_access import SPACE_ROLE_PATH, binding_data, list_accessible_spaces, local_role_assignments, personal_space
+from app.upload_validation import INDEXABLE_BLOBS, MAX_INDEX_BYTES
 from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token
 
 Role = Literal["VIEWER", "EDITOR", "SPACE_ADMIN"]
@@ -89,7 +90,8 @@ def register_local_spaces(app: FastAPI, database_url: str) -> None:
             owned = personal_space(connection, session.user_id) if "personal" in modules else None
         return auth_result({"userId": str(session.user_id), "displayName": session.display_name,
                             "systemAdmin": session.system_admin, "scopes": [], "spaces": spaces,
-                            "personalSpace": owned, "modules": modules}, trace)
+                            "personalSpace": owned, "modules": modules,
+                            "autoTagLimits": {"contentTypes": sorted(INDEXABLE_BLOBS), "maxBytes": MAX_INDEX_BYTES}}, trace)
 
     @router.post("/api/v1/me/personal-space")
     def open_personal_space(request: Request) -> JSONResponse:

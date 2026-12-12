@@ -13,7 +13,7 @@ from app.ingest import FAILED_INCREMENTAL_CHECKPOINTS, RunRequest, begin_run, lo
 from app.ingest_ops import RetryRequest, retry_artifacts
 from app.item_access import ItemAccess
 from app.item_web_access import lock_item_web_actor, read_item_web_actor
-from app.module_access import require_any_module
+from app.module_access import require_any_module, require_module
 from app.policy_routes import expected_revision, key_digest, replay_response
 from app.source_contract import CaptureScope
 from app.source_scopes import check_config_revision, load_scope, require_system_admin, source_invalid, source_missing
@@ -139,6 +139,8 @@ def register_ingest(app: FastAPI, app_url: str, oauth: DingTalkClient | None) ->
         with auth_connection(app_url, trace, failure_reason="INGEST_IMPORT_DATABASE_ERROR") as connection, connection.transaction():
             actor = lock_item_web_actor(connection, oauth, request, trace, module="source_tasks")
             target = load_scope(connection, identity, trace, require_active=False)
+            if oauth is None and any(entry.file is not None for entry in spec.items):
+                require_module(connection, actor.user_id, "upload", trace)
             access = ItemAccess(connection, corp_id, actor.user_id, trace)
             if access.space_role(target.space_id) != "SPACE_ADMIN":
                 raise AuthError(403, "ACTION_FORBIDDEN", "INGEST_IMPORT_ADMIN_REQUIRED", trace)

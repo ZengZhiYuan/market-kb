@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from datetime import datetime
 from uuid import UUID, uuid4
@@ -21,6 +22,7 @@ from app.space_access import list_accessible_spaces
 from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token
 
 PURGE_ITEM = "PURGE_ITEM"
+LOGGER = logging.getLogger(__name__)
 
 
 class ItemStateRequest(BaseModel):
@@ -172,7 +174,7 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
             lifecycle_enabled = personal_trash or oauth is not None or "lifecycle" in modules
             publishing_enabled = oauth is not None or "publishing" in modules
             rows = connection.execute(
-                """SELECT id FROM kb_item WHERE space_id=ANY(%s::uuid[]) AND (%s OR state IN ('ACTIVE','PENDING'))
+                """SELECT id,trashed_from_state FROM kb_item WHERE space_id=ANY(%s::uuid[]) AND (%s OR state IN ('ACTIVE','PENDING'))
                    AND (%s::text IS NULL OR state=%s)
                    AND (NOT %s OR retention_hold OR retain_until > clock_timestamp())
                    AND (%s::uuid IS NULL OR id=%s) AND (%s::uuid IS NULL OR source_object_id=%s)
@@ -181,10 +183,19 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
                  personal_trash, item_id, item_id, source, source, cursor, cursor, limit + 1),
             ).fetchall()
             items = []
-            for (key,) in rows[:limit]:
+            for key, prior_state in rows[:limit]:
                 metadata = access.management_metadata(key, personal_trash=personal_trash)
-                if personal_trash:
-                    metadata["title"], = connection.execute("SELECT title FROM kb_item WHERE id=%s", (key,)).fetchone()
+                if metadata["state"] == "TRASHED":
+                    try:
+                        visible = personal_trash or (prior_state == "ACTIVE" and access.can_view_trashed_title(access.item(key)))
+                    except AuthError as error:
+                        if error.status not in {403, 404, 503}:
+                            raise
+                        if error.status == 503:
+                            LOGGER.warning("trash_title_unavailable trace_id=%s item_id=%s reason=%s", trace, key, error.reason)
+                        visible = False
+                    if visible:
+                        metadata["title"], = connection.execute("SELECT title FROM kb_item WHERE id=%s", (key,)).fetchone()
                     items.append(metadata)
                     continue
                 try:
@@ -228,8 +239,10 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
                                               (cursor, spaces)).fetchone()
                 if position is None:
                     raise AuthError(400, "INVALID_ARGUMENT", "AUDIT_CURSOR_INVALID", trace, public_message="审计游标无效。")
+            actor_table = "kb_user" if access.local_source_identity else "org_user"
             rows = connection.execute(
-                """SELECT id,created_at,action,result,reason_code,trace_id,actor_user_id,resource_id,version_id,space_id
+                f"""SELECT id,created_at,action,result,reason_code,trace_id,actor_user_id,resource_id,version_id,space_id,
+                          actor_kind,(SELECT u.display_name FROM {actor_table} u WHERE u.id=audit_event.actor_user_id)
                    FROM audit_event WHERE space_id=ANY(%s::uuid[]) AND (%s::text IS NULL OR action=%s)
                    AND (%s::uuid IS NULL OR resource_id=%s) AND (%s::timestamptz IS NULL OR created_at <%s)
                    AND (%s::timestamptz IS NULL OR created_at >=%s) AND (%s::uuid IS NULL OR (created_at,id)<(%s,%s))
@@ -237,10 +250,10 @@ def register_item_lifecycle(app: FastAPI, database_url: str, oauth: DingTalkClie
                                                                     after, after, cursor, position[0] if position else None, cursor, limit + 1),
             ).fetchall()
             items = []
-            for event, when, kind, outcome, code, event_trace, user, item, version, event_space in rows[:limit]:
+            for event, when, kind, outcome, code, event_trace, user, item, version, event_space, actor_kind, actor_name in rows[:limit]:
                 metadata = {"id": str(event), "spaceId": str(event_space), "createdAt": when.isoformat(), "action": kind, "result": outcome,
                             "reasonCode": code, "traceId": event_trace, "actorUserId": str(user) if user else None,
-                            "resourceId": str(item) if item else None}
+                            "actorKind": actor_kind, "actorDisplayName": actor_name, "resourceId": str(item) if item else None}
                 if item is not None and version is not None:
                     try:
                         access.read(item, "VIEW", version)

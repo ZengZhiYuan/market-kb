@@ -1,5 +1,5 @@
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID
@@ -193,6 +193,13 @@ class ItemAccess:
             "id": str(item.id), "spaceId": str(item.space_id), "kind": item.kind, "state": item.state,
             "revision": item.revision, "createdAt": item.created_at.isoformat(), "updatedAt": item.updated_at.isoformat(),
         }
+
+    def can_view_trashed_title(self, item: Item) -> bool:
+        # Only evaluate the title. Content access continues to require an active item.
+        path = (replace(item, state="ACTIVE"), *self._path(item)[1:])
+        if item.kind == "FOLDER":
+            return self._visibility(path, None)[0] is None
+        return any(self._visibility(path, version)[0] is None for version in self.released_versions(item.id))
 
     def released_versions(self, item_id: UUID) -> tuple[Version, ...]:
         if self.item(item_id).kind == "FOLDER":

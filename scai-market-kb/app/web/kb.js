@@ -530,7 +530,9 @@ function statusBadge(label, state) {
 
 function auditRow(event) {
   const row = node('tr');
-  const values = [readableDate(event.createdAt), findSpace(event.spaceId)?.name || event.spaceId, event.action, event.reasonCode || event.result, event.resourceId || '—', event.traceId];
+  const actor = event.actorDisplayName || event.actorUserId;
+  const operator = event.actorKind === 'SYSTEM' ? (actor ? '系统任务（' + actor + '）' : '系统任务') : actor || event.actorKind;
+  const values = [readableDate(event.createdAt), findSpace(event.spaceId)?.name || event.spaceId, operator, event.action, event.reasonCode || event.result, event.resourceId || '—', event.traceId];
   for (const value of values) cell(row, value);
   return row;
 }
@@ -609,7 +611,7 @@ async function loadCollection({ next = false, type = 'all', target } = {}) {
     starred: { headings: fileHeadings, render: directoryRow, empty: '暂无可访问的收藏。' },
     trash: { path: '/items', headings: ['资料', '状态', '更新时间', '操作'], render: adminRow, empty: '暂无已删除资料。' },
     manage: { path: '/items', headings: ['资料', '所属空间', '状态', '更新时间', '操作'], render: adminRow, empty: '暂无资料。' },
-    audit: { path: '/audit', headings: ['时间', '所属空间', '操作', '结果', '资料 ID', '追踪号'], render: auditRow, empty: '暂无审计记录。' },
+    audit: { path: '/audit', headings: ['时间', '所属空间', '操作人', '操作', '结果', '资料 ID', '追踪号'], render: auditRow, empty: '暂无审计记录。' },
     search: { headings: ['资料', '空间', '类型'], render: searchRow, empty: '没有匹配且可查用的资料。' },
     jobs: { headings: ['任务', '所属空间', '平台', '状态', '采集窗口', '错误码'], render: jobRow, empty: '暂无采集任务。' },
   };
@@ -1410,7 +1412,24 @@ async function editUpload(item) {
       if (collection !== model.collection) return;
       fields.push(...uploadNamingFields(namingRule, file.querySelector('input')));
     }
-    fields.push(input('自动解析并添加标签', 'autoTag', {type: 'checkbox', required: false, checked: true}));
+    const autoTag = input('自动解析并添加标签', 'autoTag', {type: 'checkbox', required: false, checked: true});
+    const toggle = autoTag.querySelector('input');
+    const hint = node('small');
+    hint.setAttribute('role', 'status');
+    let preference = true;
+    toggle.onchange = () => { preference = toggle.checked; };
+    file.querySelector('input').addEventListener('change', (event) => {
+      const selected = event.target.files[0];
+      const limits = model.autoTagLimits;
+      const mime = selected && mimeTypes[selected.name.split('.').at(-1).toLowerCase()];
+      const unsupported = selected && !limits.contentTypes.includes(mime);
+      const oversized = selected && selected.size > limits.maxBytes;
+      toggle.disabled = Boolean(unsupported || oversized);
+      toggle.checked = preference && !toggle.disabled;
+      hint.textContent = unsupported ? '此格式暂不支持自动提取标签。'
+        : oversized ? '文件超过自动提取标签的大小上限。' : '';
+    });
+    fields.push(autoTag, hint);
   }
   edit(item ? '上传新版本' : '上传文件', item?.title || '', fields, (form) => {
     const declaredSourcePlatform = form.get('declaredSourcePlatform');
@@ -1644,6 +1663,7 @@ async function initialize() {
   const { data } = await request('/api/v1/me');
   model.spaces = data.spaces;
   model.personalSpace = data.personalSpace ?? null;
+  model.autoTagLimits = data.autoTagLimits;
   if (localWorkspace) model.modules = new Set(data.modules);
   model.systemAdmin = data.systemAdmin;
   $('avatar').textContent = Array.from(model.session.displayName)[0] || '';

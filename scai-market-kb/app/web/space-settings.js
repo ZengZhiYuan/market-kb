@@ -56,7 +56,7 @@ export async function start(load) {
     byId('space-name').textContent = source.name;
     if (source.kind === 'PERSONAL') byId('back-space').href = publicPath('/kb/workspace?view=personal');
     const targets = spaces.filter((space) => space.id !== spaceId && (space.role === 'SPACE_ADMIN' || space.kind === 'PERSONAL'));
-    await load(targets, csrfToken);
+    await load(targets, source);
     byId('settings-content').hidden = false;
     notice('');
   } catch (error) { report(error); }

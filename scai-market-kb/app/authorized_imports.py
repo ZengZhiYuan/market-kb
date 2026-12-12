@@ -12,7 +12,7 @@ from app.outbox import PermanentTaskError
 from app.policy_routes import validate_evidence
 from app.source_contract import Artifact, ArtifactKind, CaptureScope, ExternalID, FileInfo, MeetingInfo, MessageInfo, TimedSegment
 from app.source_scopes import ConfigModel, Proof, source_invalid
-from app.upload_validation import FORMATS
+from app.upload_validation import FORMATS, MAX_JSON_BYTES
 from app.web_auth import AuthError
 
 
@@ -45,6 +45,8 @@ class ImportEntry(ConfigModel):
             raise ValueError("Only available records have archive content")
         if self.file is not None and (self.file.mime not in FORMATS or self.body is not None or self.transcript):
             raise ValueError("Register the original file and text artifacts separately")
+        if self.file is not None and self.file.mime == "application/json" and self.file.size > MAX_JSON_BYTES:
+            raise ValueError("导入的 JSON 原件最多支持 16 MiB。")
         return self
 
 

@@ -17,6 +17,7 @@ export function showSuggestions(host, data, request, redraw) {
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
   if (data.state === 'FAILED') status.textContent = '文件已入库，自动打标签失败（' + data.errorCode + '）。';
+  if (data.state === 'SKIPPED') status.textContent = '文件已入库，格式或大小超出自动提取标签的范围。';
   if (['RUNNING','QUEUED'].includes(data.state)) status.textContent = '正在解析标签…';
   for (const suggestion of data.suggestions) {
     const row = document.createElement('div');

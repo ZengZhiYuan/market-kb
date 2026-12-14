@@ -1,0 +1,122 @@
+// Jenkins 流水线任务选择 Pipeline script from SCM，使用 Gitee 仓库和只读凭据。
+// 分支 */master，Script Path 填 scai-market-kb/Jenkinsfile。
+// 测试机 /opt/scai-kb-test/repo-master/scai-market-kb 是共享副本。
+// 在独立工作区构建，保留本机镜像并推送到阿里云 ACR，不修改共享副本或服务。
+// 需要 Git Parameter 和 Credentials Binding 插件。首次运行后从“参数化构建”选择 TAG。
+pipeline {
+    agent { label 'linux-docker' }
+
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        timeout(time: 45, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+    }
+
+    environment {
+        REGISTRY_HOST = 'scyy-prod-registry.cn-hangzhou.cr.aliyuncs.com'
+        REGISTRY_REPOSITORY = 'scai-ai/scai-market-kb'
+        ACR_CREDENTIALS_ID = 'aliyun-acr-scai-ai'
+    }
+
+    parameters {
+        gitParameter(
+            name: 'TAG',
+            type: 'PT_TAG',
+            tagFilter: '*',
+            sortMode: 'DESCENDING_SMART',
+            quickFilterEnabled: true,
+            listSize: '0',
+            selectedValue: 'NONE',
+            defaultValue: '',
+            description: '选择 Gitee 标签。本机和阿里云镜像使用同名标签，未选择时仅刷新参数。'
+        )
+        booleanParam(name: 'REFRESH_ONLY', defaultValue: false,
+                     description: '仅刷新参数，跳过源码检出和镜像构建。')
+    }
+
+    stages {
+        stage('刷新构建参数') {
+            when { expression { params.REFRESH_ONLY || !params.TAG?.trim() } }
+            steps {
+                echo '仅刷新参数，未构建或推送镜像。请在“参数化构建”中选择 Gitee 标签。'
+            }
+        }
+
+        stage('检出 Gitee 代码') {
+            when { expression { !params.REFRESH_ONLY && params.TAG?.trim() } }
+            steps {
+                script {
+                    def tag = params.TAG?.trim()
+                    if (!(tag ==~ /[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}/)) {
+                        error '该 Git 标签不能用作镜像标签。请选择 1–128 位字母、数字、下划线、点或短横线组成的标签，不能以点或短横线开头。'
+                    }
+                    def ref = "refs/tags/${tag}"
+                    echo "构建来源 ${ref}"
+                    checkout([
+                        $class: 'GitSCM',
+                        branches: [[name: ref]],
+                        userRemoteConfigs: scm.userRemoteConfigs,
+                        extensions: [[$class: 'PruneStaleBranch'], [$class: 'PruneStaleTag', pruneTags: true],
+                                     [$class: 'CleanCheckout']]
+                    ])
+                    env.BUILD_COMMIT = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                    sh 'test "$(git rev-parse --verify "refs/tags/$TAG^{commit}")" = "$BUILD_COMMIT"'
+                    env.KB_IMAGE = "scai-market-kb:${tag}"
+                    env.REMOTE_IMAGE = "${env.REGISTRY_HOST}/${env.REGISTRY_REPOSITORY}:${tag}"
+                    currentBuild.description = "${tag} / ${env.BUILD_COMMIT.take(12)}"
+                    echo "构建提交 ${env.BUILD_COMMIT}"
+                }
+            }
+        }
+
+        stage('构建并核对本机镜像') {
+            when { expression { !params.REFRESH_ONLY && params.TAG?.trim() } }
+            steps {
+                dir('scai-market-kb') {
+                    sh '''
+                        set -eu
+                        test -f Dockerfile
+                        test -f .dockerignore
+                        docker build --label "org.opencontainers.image.revision=$BUILD_COMMIT" -t "$KB_IMAGE" .
+                    '''
+                    script {
+                        env.VERIFIED_IMAGE_ID = sh(returnStdout: true, script: '''
+                            set -eu
+                            image_id=$(docker image inspect --format '{{.Id}}' "$KB_IMAGE")
+                            revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image_id")
+                            test "$revision" = "$BUILD_COMMIT"
+                            printf '%s' "$image_id"
+                        ''').trim()
+                    }
+                }
+                echo "构建完成，测试机部署配置可使用 KB_IMAGE=${env.KB_IMAGE}"
+            }
+        }
+
+        stage('推送到阿里云 ACR') {
+            when { expression { !params.REFRESH_ONLY && params.TAG?.trim() } }
+            steps {
+                withCredentials([usernamePassword(
+                    credentialsId: env.ACR_CREDENTIALS_ID,
+                    usernameVariable: 'ACR_USERNAME',
+                    passwordVariable: 'ACR_PASSWORD'
+                )]) {
+                    sh '''
+                        set +x
+                        set -eu
+                        docker tag "$VERIFIED_IMAGE_ID" "$REMOTE_IMAGE"
+                        umask 077
+                        acr_config=$(mktemp -d)
+                        trap 'rm -f "$acr_config/config.json"; rmdir "$acr_config"' EXIT
+                        printf '%s' "$ACR_PASSWORD" | docker --config "$acr_config" login "$REGISTRY_HOST" --username "$ACR_USERNAME" --password-stdin
+                        docker --config "$acr_config" push "$REMOTE_IMAGE"
+                        echo "REMOTE_IMAGE=$REMOTE_IMAGE" > pushed-image.txt
+                    '''
+                }
+                archiveArtifacts artifacts: 'pushed-image.txt', fingerprint: true
+                echo "已推送 ${env.REMOTE_IMAGE}"
+            }
+        }
+    }
+}

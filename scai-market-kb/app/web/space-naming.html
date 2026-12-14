@@ -41,6 +41,15 @@
             <div class="actions"><button type="button" id="sample-file" class="btn btn-outline-secondary" aria-haspopup="dialog">从当前空间选择试用文件</button><button type="button" id="clear-sample" class="btn btn-outline-secondary" hidden>清除选择</button></div>
             <p id="sample-help" class="settings-note">选择已有资料试用命名规则。提取字段支持 16 MiB 以内的 PDF、DOCX、XLSX、PPTX 和 UTF-8 文本。</p>
             <div class="actions"><button type="button" id="extract" class="btn btn-outline-secondary" disabled>从文件提取字段</button></div>
+            <div id="wb-controls" hidden>
+              <div class="actions">
+                <button type="button" id="wb-connect" class="btn btn-outline-secondary">连接我的 WorkBuddy</button>
+                <button type="button" id="wb-test" class="btn btn-outline-secondary" hidden>测试 WorkBuddy 连接</button>
+                <button type="button" id="wb-extract" class="btn btn-outline-secondary" hidden>用我的 WorkBuddy 提取</button>
+                <button type="button" id="wb-disconnect" class="btn btn-link" hidden>断开连接</button>
+              </div>
+              <p class="settings-note" id="wb-status" role="status"></p>
+            </div>
             <p class="settings-note" id="extract-status" role="status"></p>
             <label for="sample-name">原文件名</label>
             <input id="sample-name" class="form-control" value="春季活动方案.docx" maxlength="255">

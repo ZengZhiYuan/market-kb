@@ -26,6 +26,8 @@ from app.mcp_api import register_mcp
 from app.migrate import MigrationError, load_migrations, verify_schema
 from app.module_permissions import register_module_permissions
 from app.naming_extraction import register_naming_extraction
+from app.workbuddy_local_naming import register_local_naming
+from app.workbuddy_local_client import LocalAssistant
 from app.object_storage import OSSStorage, ObjectStore
 from app.policy_routes import register_policy_routes
 from app.publications import register_publications
@@ -52,6 +54,7 @@ def create_app(
     storage: ObjectStore | None = None,
     workbuddy: WorkBuddyConfig | None = None,
     codex: CodexConfig | None = None,
+    local_assistant: LocalAssistant | None = None,
 ) -> FastAPI:
     validate_settings()
     prefix = public_prefix()
@@ -76,6 +79,7 @@ def create_app(
         register_tag_settings(app, database_url)
         register_naming_rules(app, database_url)
         register_naming_extraction(app, database_url, objects)
+        register_local_naming(app, database_url, objects, local_assistant or LocalAssistant.configured(app.state.local_public_origin, prefix))
     else:
         # An explicitly injected adapter exercises the legacy 0013 fixtures.
         migrations = migrations[:13]

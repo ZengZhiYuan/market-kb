@@ -203,6 +203,17 @@ def sample_content(db, storage, version, trace):
     return data, mime
 
 
+def sample_rule(access, space, sample):
+    rule = draft_rule(access, space, pattern=sample.pattern, revision=sample.revision)
+    require_module(access.connection, access.user_id, "browse", access.trace_id)
+    require_module(access.connection, access.user_id, "preview", access.trace_id)
+    item = access.item(sample.itemId)
+    if item.space_id != space or item.kind != "DOCUMENT":
+        raise access.denied("NAMING_SAMPLE_NOT_FOUND")
+    access.read(item.id, "AGENT_READ", sample.versionId)
+    return rule
+
+
 def register_naming_extraction(app, database_url, storage):
     router = APIRouter(route_class=CatalogRoute)
 
@@ -242,16 +253,10 @@ def register_naming_extraction(app, database_url, storage):
             raise failure(429, "NAMING_EXTRACTION_BUSY", trace, "命名提取正在处理其他文档，请稍后重试。")
         try:
             with authorized(request, trace) as access:
-                rule = draft_rule(access, space_id, pattern=sample.pattern, revision=sample.revision)
+                rule = sample_rule(access, space_id, sample)
                 db = access.connection
-                require_module(db, access.user_id, "browse", trace)
-                require_module(db, access.user_id, "preview", trace)
-                item = access.item(sample.itemId)
-                if item.space_id != space_id or item.kind != "DOCUMENT":
-                    raise access.denied("NAMING_SAMPLE_NOT_FOUND")
-                access.read(item.id, "AGENT_READ", sample.versionId)
                 LOGGER.info("naming_sample_read trace_id=%s space_id=%s item_id=%s version_id=%s",
-                            trace, space_id, item.id, sample.versionId)
+                            trace, space_id, sample.itemId, sample.versionId)
                 data, mime = sample_content(db, storage, sample.versionId, trace)
             return extract(rule, space_id, None, data, trace, mime.split(";")[0].strip())
         finally:

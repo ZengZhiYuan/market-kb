@@ -21,6 +21,62 @@ let saved;
 let draftVersion = 0;
 let previewRequest = 0;
 let extracting = false;
+let wbConnected = false;
+let wbBusy = false;
+let awaitingAuthorization = false;
+
+function wbButtons() {
+  byId('wb-connect').hidden = wbConnected;
+  for (const id of ['wb-test', 'wb-extract', 'wb-disconnect']) byId(id).hidden = !wbConnected;
+  byId('wb-extract').disabled = extracting || wbBusy || !canExtract();
+  byId('wb-test').disabled = extracting || wbBusy;
+}
+
+async function wbStatus() {
+  const state = await spaceApi('naming-rule/workbuddy/status', 'POST');
+  byId('wb-controls').hidden = !state.configured;
+  wbConnected = state.connected;
+  wbButtons();
+}
+
+async function wbConnect() {
+  const tab = window.open('about:blank', '_blank');
+  const status = byId('wb-status');
+  if (!tab) { status.textContent = '请允许打开 WorkBuddy 授权标签页。'; return; }
+  tab.opener = null;
+  try {
+    const { url } = await spaceApi('naming-rule/workbuddy/connect', 'POST');
+    awaitingAuthorization = true;
+    tab.location.replace(url);
+    status.textContent = '请在新标签页完成授权，然后返回此页。';
+  } catch (error) { tab.close(); report(error, status); }
+}
+
+async function wbJob(sample, active) {
+  const path = 'naming-rule/workbuddy/jobs';
+  const { jobId } = await spaceApi(path, 'POST', { requestId: crypto.randomUUID(), confirmed: true, sample });
+  const until = Date.now() + 300000;
+  while (active() && Date.now() < until) {
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    if (!active()) return null;
+    const reply = await spaceApi(path + '/' + jobId, 'POST');
+    if (!reply.pending) return reply;
+  }
+  if (active()) throw new Error('等待 WorkBuddy 回复超时，请在客户端查看任务。');
+  return null;
+}
+
+async function wbTest() {
+  const status = byId('wb-status');
+  wbBusy = true;
+  wbButtons();
+  status.textContent = '正在向本地助理发送连接测试消息…';
+  try {
+    await wbJob(null, () => wbConnected);
+    if (wbConnected) status.textContent = '已收到本地助理的测试回复。';
+  } catch (error) { report(error, status); }
+  finally { wbBusy = false; wbButtons(); }
+}
 
 function templateFields() {
   const fields = new Set();
@@ -215,6 +271,7 @@ function changed() {
   byId('preview-result').textContent = '';
   byId('extract-status').textContent = '';
   byId('extract').disabled = extracting || !canExtract();
+  wbButtons();
   const modified = pattern.value !== saved.pattern;
   byId('rule-state').textContent = modified ? '有未保存的更改，请先保存再同步。' : '';
   byId('sync-open').disabled = modified;
@@ -248,19 +305,24 @@ async function preview() {
   }
 }
 
-async function extract() {
+async function extract(useWorkBuddy = false) {
   if (!canExtract() || !form.reportValidity()) return;
+  if (useWorkBuddy && !window.confirm('将《' + selectedSample.title + '》所选版本的正文和字段说明发送给你已授权的 WorkBuddy，用于本次命名预览。确认发送？')) return;
   const version = ++draftVersion;
   const status = byId('extract-status');
   extracting = true;
   byId('extract').disabled = true;
+  wbButtons();
   byId('preview-result').textContent = '';
   status.textContent = '正在从文件提取字段…';
   try {
-    const { values: namingValues, missing } = await spaceApi('naming-rule/extract-sample', 'POST', {
+    const sample = {
       itemId: selectedSample.id, versionId: selectedSample.defaultVersionId, pattern: pattern.value, revision: saved.revision,
-    });
-    if (version !== draftVersion) return;
+    };
+    const response = useWorkBuddy ? await wbJob(sample, () => version === draftVersion && wbConnected)
+      : await spaceApi('naming-rule/extract-sample', 'POST', sample);
+    if (!response || version !== draftVersion) return;
+    const { values: namingValues, missing } = response;
     rememberSamples();
     for (const name of templateFields()) {
       if (fieldDraft(name)?.mode === 'agent') sampleValues.set(name, Object.hasOwn(namingValues, name) ? namingValues[name] : '');
@@ -273,6 +335,7 @@ async function extract() {
   } finally {
     extracting = false;
     byId('extract').disabled = !canExtract();
+    wbButtons();
   }
 }
 
@@ -287,7 +350,7 @@ function insertField(name) {
   pattern.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-start(async (targets, space) => {
+start(async (targets, space, modules) => {
   if (space.kind === 'PERSONAL') {
     byId('sample-help').textContent = '个人空间的已入库资料仅供本人查阅。试用命名规则时，请手动填写提取字段的示例值。';
     byId('extract').hidden = true;
@@ -323,7 +386,31 @@ start(async (targets, space) => {
   byId('sample-more').onclick = () => listSamples(sampleFolders, sampleCursor);
   byId('close-sample').onclick = () => sampleDialog.close();
   byId('clear-sample').onclick = () => selectSample(null);
-  byId('extract').onclick = extract;
+  byId('extract').onclick = () => extract();
+  if (space.kind !== 'PERSONAL' && modules.includes('workbuddy')) {
+    const status = byId('wb-status');
+    const refresh = async () => {
+      try {
+        const previous = wbConnected;
+        await wbStatus();
+        if (wbConnected) awaitingAuthorization = false;
+        if (previous !== wbConnected) status.textContent = wbConnected ? '当前会话已连接 WorkBuddy。' : '请重新连接 WorkBuddy。';
+      } catch (error) { byId('wb-controls').hidden = false; report(error, status); }
+    };
+    byId('wb-connect').onclick = wbConnect;
+    byId('wb-test').onclick = wbTest;
+    byId('wb-extract').onclick = () => extract(true);
+    byId('wb-disconnect').onclick = async () => {
+      try {
+        await spaceApi('naming-rule/workbuddy/disconnect', 'POST');
+        ++draftVersion;
+        await wbStatus();
+        status.textContent = '当前会话已断开 WorkBuddy。';
+      } catch (error) { report(error, status); }
+    };
+    await refresh();
+    window.addEventListener('focus', () => { if (awaitingAuthorization || wbConnected) void refresh(); });
+  }
   byId('preview').onclick = preview;
   bindForm(form, async () => {
     const rule = await spaceApi('naming-rule', 'PUT', { pattern: pattern.value, revision: saved.revision });

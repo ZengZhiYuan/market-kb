@@ -1,0 +1,129 @@
+{
+  "generatedFrom": [
+    "deploy/compose.pilot.yaml",
+    "app/worker.py",
+    "db/migrations/0031_upload_classification.sql"
+  ],
+  "notes": "与 deploy/compose.pilot.yaml 的 --handler 参数及 app.worker.load_handlers() 核对。当前源码与部署清单未发现 ITEM_POLICY_CHANGED、SOURCE_USER_LINK_CHANGED 的消费者，登记为 UNASSIGNED 并在只读报告中单列。",
+  "events": [
+    {
+      "eventType": "UPLOAD_VERIFY",
+      "owner": "file-worker",
+      "handler": "app.upload_worker:handle_upload",
+      "purpose": "复核上传人权限、目标空间和基准版本，校验原件大小/格式/摘要并登记版本",
+      "failureDisposition": "可重试错误回队列，永久错误标记 upload_session FAILED 并写失败审计"
+    },
+    {
+      "eventType": "CLASSIFY_UPLOAD",
+      "owner": "file-worker",
+      "handler": "app.upload_classification:handle_classification",
+      "purpose": "解析上传版本正文并向空间标签库提出新标签建议",
+      "failureDisposition": "可重试错误回队列，永久错误记录事件失败及 tag 建议状态"
+    },
+    {
+      "eventType": "CONSOLIDATE_UPLOAD",
+      "owner": "file-worker",
+      "handler": "app.upload_consolidation:handle_consolidation",
+      "purpose": "合并历史重复手工上传原件引用并清理重复对象",
+      "failureDisposition": "可重试错误回队列，永久错误保留审计；复核两个对象后才改引用"
+    },
+    {
+      "eventType": "UPLOAD_STAGING_CLEANUP",
+      "owner": "file-worker",
+      "handler": "app.upload_cleanup:handle_cleanup",
+      "purpose": "清理过期暂存对象和未完成分片，清理前复核对象未被正式引用",
+      "failureDisposition": "可重试错误回队列，永久错误保留事件与追踪号"
+    },
+    {
+      "eventType": "PREVIEW_CONVERT",
+      "owner": "file-worker",
+      "handler": "app.preview_worker:handle_preview",
+      "purpose": "将 Office/音视频版本转换为可预览产物",
+      "failureDisposition": "可重试错误回队列，转换失败记录 kb_preview 失败状态"
+    },
+    {
+      "eventType": "ITEM_VERSION_STORED",
+      "owner": "file-worker",
+      "handler": "app.search_index:index_title",
+      "purpose": "更新版本标题检索词，并按存入事件创建正文索引任务",
+      "failureDisposition": "可重试错误回队列，永久错误事件 FAILED 供排查"
+    },
+    {
+      "eventType": "ITEM_VERSION_RELEASED",
+      "owner": "file-worker",
+      "handler": "app.search_index:index_title",
+      "purpose": "版本发布后刷新标题检索词",
+      "failureDisposition": "可重试错误回队列，永久错误事件 FAILED 供排查"
+    },
+    {
+      "eventType": "INDEX_DOCUMENT_CONTENT",
+      "owner": "file-worker",
+      "handler": "app.search_index:handle_index_content",
+      "purpose": "提取正文/逐字稿并生成检索文本块",
+      "failureDisposition": "可重试错误回队列，超限/格式不支持等永久错误记录事件失败"
+    },
+    {
+      "eventType": "PURGE_ITEM",
+      "owner": "file-worker",
+      "handler": "app.purge_worker:purge_item",
+      "purpose": "到期回收资料版本、预览与引用记录，并为无引用对象生成清理事件",
+      "failureDisposition": "核对保留锁、修订号和剩余引用；可重试错误回队列"
+    },
+    {
+      "eventType": "DELETE_PRIVATE_BLOB",
+      "owner": "file-worker",
+      "handler": "app.purge_worker:handle_delete_blob",
+      "purpose": "删除无有效数据库引用的私有对象",
+      "failureDisposition": "对象重新出现引用时不删除并重试，丢失记录时回队列重试"
+    },
+    {
+      "eventType": "INGEST_DISCOVER",
+      "owner": "source-worker",
+      "handler": "app.source_worker:handle_discovery",
+      "purpose": "按批准来源范围发现外部资源并登记采集项",
+      "failureDisposition": "失败保留游标，按来源告警与定向重试处理"
+    },
+    {
+      "eventType": "INGEST_ARCHIVE",
+      "owner": "source-worker",
+      "handler": "app.source_worker:handle_archive",
+      "purpose": "拉取/归档外部对象并登记来源资料版本",
+      "failureDisposition": "失败项保留状态和错误码，仅服务端判定可重试时允许定向重试"
+    },
+    {
+      "eventType": "DWS_EMPLOYEE_ARCHIVE",
+      "owner": "source-worker",
+      "handler": "app.dingtalk.employee.archive:handle_selection",
+      "purpose": "执行员工钉钉主动归档，个人副本仅向来源员工授权",
+      "failureDisposition": "失败保留归档记录与错误码，不开放给通用 Agent 或个人空间访问"
+    },
+    {
+      "eventType": "SOURCE_CONNECTION_CHANGED",
+      "owner": "source-worker",
+      "handler": "app.source_worker:handle_configuration",
+      "purpose": "按来源连接修订同步外部连接状态和配置",
+      "failureDisposition": "可重试错误回队列，配置冲突按修订号核对"
+    },
+    {
+      "eventType": "SOURCE_SCOPE_CHANGED",
+      "owner": "source-worker",
+      "handler": "app.source_worker:handle_configuration",
+      "purpose": "按来源范围修订同步采集范围变更",
+      "failureDisposition": "可重试错误回队列，范围暂停/撤销由后续执行期复核拦截"
+    },
+    {
+      "eventType": "ITEM_POLICY_CHANGED",
+      "owner": "UNASSIGNED",
+      "handler": null,
+      "purpose": "资料策略/状态变更通知；当前 Compose 与 K8s 清单及源码未登记消费者",
+      "failureDisposition": "保留在 outbox_event 并在 worker_report 单列；需发布负责人确认订阅方或补实际处理器，不得视为撤权已完成"
+    },
+    {
+      "eventType": "SOURCE_USER_LINK_CHANGED",
+      "owner": "UNASSIGNED",
+      "handler": null,
+      "purpose": "来源员工绑定变更通知；当前 Compose 与 K8s 清单及源码未登记消费者",
+      "failureDisposition": "保留在 outbox_event 并在 worker_report 单列；需发布负责人确认订阅方或补实际处理器，不得视为撤权已完成"
+    }
+  ]
+}

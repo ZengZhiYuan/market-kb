@@ -20,6 +20,7 @@ RUN /usr/local/bin/python -m pip install --no-cache-dir uv==0.11.16 \
     && /usr/local/bin/python -m pip uninstall -y uv
 COPY app/ ./app/
 COPY db/migrations/ ./db/migrations/
+COPY deploy/worker-events.json ./deploy/worker-events.json
 
 USER 10001:10001
 EXPOSE 8000

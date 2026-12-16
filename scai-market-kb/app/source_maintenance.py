@@ -101,30 +101,61 @@ def update_alerts(connection: Connection, scopes: list[UUID], backlog_seconds: i
                WHERE resolved_at IS NULL AND scope_id=ANY(%s::uuid[]) AND NOT (id=ANY(%s::uuid[]))""",
             (scopes, seen),
         )
+        connection.execute(
+            """INSERT INTO ingest_scope_check (scope_id, checked_at)
+               SELECT scope_id, clock_timestamp() FROM unnest(%s::uuid[]) AS scope_id
+               ON CONFLICT (scope_id) DO UPDATE SET checked_at = EXCLUDED.checked_at""",
+            (scopes,),
+        )
     return pending
 
 
-def acknowledge(connection: Connection, alert_id: UUID, reference: str, trace: str) -> bool:
-    if not reference or reference != reference.strip() or len(reference) > 160 or not reference.isprintable():
+def validate_ack_reference(reference: str) -> None:
+    if (not isinstance(reference, str) or not reference or reference != reference.strip()
+            or len(reference) > 160 or not reference.isprintable()):
         raise ValueError("INGEST_ALERT_ACK_REFERENCE_INVALID")
+
+
+def acknowledge_locked(
+    connection: Connection, alert_id: UUID, reference: str, trace: str, *,
+    actor_kind: str = "SYSTEM", actor_user_id: UUID | None = None,
+) -> tuple[bool, dict]:
+    """在调用方事务内确认告警；已确认时返回 changed=False 且不新增成功审计。"""
+    validate_ack_reference(reference)
+    row = connection.execute(
+        """SELECT a.resolved_at,a.acknowledged_at,a.trace_id,s.space_id
+           FROM ingest_alert a JOIN source_scope s ON s.id=a.scope_id
+           WHERE a.id=%s FOR UPDATE OF a""", (alert_id,),
+    ).fetchone()
+    if row is None:
+        raise ValueError("INGEST_ALERT_NOT_FOUND")
+    resolved, acknowledged, source_trace, space = row
+    if acknowledged is not None:
+        return False, {"alertId": str(alert_id), "changed": False,
+                       "acknowledgedAt": acknowledged.isoformat()}
+    if resolved is not None:
+        raise ValueError("INGEST_ALERT_ALREADY_RESOLVED")
+    acknowledged_at, = connection.execute(
+        "UPDATE ingest_alert SET acknowledged_at=clock_timestamp() WHERE id=%s RETURNING acknowledged_at",
+        (alert_id,),
+    ).fetchone()
+    response = {"alertId": str(alert_id), "changed": True, "acknowledgedAt": acknowledged_at.isoformat()}
+    append_audit(connection, actor_kind=actor_kind, actor_user_id=actor_user_id, space_id=space,
+                 resource_id=alert_id, action="INGEST_ALERT_ACKNOWLEDGE", result="SUCCESS",
+                 trace_id=trace, details={"reference": reference, "sourceTraceId": source_trace, "response": response})
+    return True, response
+
+
+def acknowledge(
+    connection: Connection, alert_id: UUID, reference: str, trace: str, *,
+    actor_kind: str = "SYSTEM", actor_user_id: UUID | None = None,
+) -> bool:
+    validate_ack_reference(reference)
     with connection.transaction():
-        row = connection.execute(
-            """SELECT a.resolved_at,a.acknowledged_at,a.trace_id,s.space_id
-               FROM ingest_alert a JOIN source_scope s ON s.id=a.scope_id
-               WHERE a.id=%s FOR UPDATE OF a""", (alert_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError("INGEST_ALERT_NOT_FOUND")
-        resolved, acknowledged, source_trace, space = row
-        if acknowledged is not None:
-            return False
-        if resolved is not None:
-            raise ValueError("INGEST_ALERT_ALREADY_RESOLVED")
-        connection.execute("UPDATE ingest_alert SET acknowledged_at=clock_timestamp() WHERE id=%s", (alert_id,))
-        append_audit(connection, actor_kind="SYSTEM", space_id=space, resource_id=alert_id,
-                     action="INGEST_ALERT_ACKNOWLEDGE", result="SUCCESS", trace_id=trace,
-                     details={"reference": reference, "sourceTraceId": source_trace})
-    return True
+        changed, _ = acknowledge_locked(
+            connection, alert_id, reference, trace, actor_kind=actor_kind, actor_user_id=actor_user_id,
+        )
+    return changed
 
 
 def sweep(connection: Connection, settings: list[Schedule], *, backlog_seconds: int) -> list[Alert]:

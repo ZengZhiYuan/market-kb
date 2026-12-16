@@ -70,6 +70,35 @@ pipeline {
             }
         }
 
+        // 构建前校验当前账号回归与网页用例。构建节点需要 uv（已安装 .venv 或可离线同步）、
+        // Node.js，以及指向隔离 PostgreSQL 的 TEST_IDENTITY_ADMIN_DATABASE_URL；
+        // 缺少隔离库时关键集成用例被跳过，脚本会返回非零并阻止继续构建和推送。
+        stage('运行自动化校验') {
+            when { expression { !params.REFRESH_ONLY && params.TAG?.trim() } }
+            steps {
+                dir('scai-market-kb') {
+                    sh '''
+                        set -eu
+                        if ! command -v uv >/dev/null 2>&1; then
+                            echo '构建节点缺少 uv，无法执行自动化校验' >&2
+                            exit 1
+                        fi
+                        if ! command -v node >/dev/null 2>&1; then
+                            echo '构建节点缺少 node，无法执行网页用例' >&2
+                            exit 1
+                        fi
+                        uv run --locked python -m tests.run_kb_checks
+                        web_tests=$(find tests -maxdepth 1 -type f -name 'test_*.mjs' | sort)
+                        if [ -z "$web_tests" ]; then
+                            echo '未发现网页测试' >&2
+                            exit 1
+                        fi
+                        node --test $web_tests
+                    '''
+                }
+            }
+        }
+
         stage('构建并核对本机镜像') {
             when { expression { !params.REFRESH_ONLY && params.TAG?.trim() } }
             steps {

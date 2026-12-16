@@ -24,6 +24,8 @@ let extracting = false;
 let wbConnected = false;
 let wbBusy = false;
 let awaitingAuthorization = false;
+let wbGeneration = 0;
+let wbJobState = null;
 
 function wbButtons() {
   byId('wb-connect').hidden = wbConnected;
@@ -35,6 +37,10 @@ function wbButtons() {
 async function wbStatus() {
   const state = await spaceApi('naming-rule/workbuddy/status', 'POST');
   byId('wb-controls').hidden = !state.configured;
+  if (wbConnected !== state.connected) {
+    wbGeneration += 1;
+    wbJobState = null;
+  }
   wbConnected = state.connected;
   wbButtons();
 }
@@ -52,17 +58,82 @@ async function wbConnect() {
   } catch (error) { tab.close(); report(error, status); }
 }
 
+function wbContextKey(sample) {
+  const spaceId = new URLSearchParams(location.search).get('spaceId') || '';
+  return JSON.stringify([spaceId, wbGeneration, sample]);
+}
+
 async function wbJob(sample, active) {
   const path = 'naming-rule/workbuddy/jobs';
-  const { jobId } = await spaceApi(path, 'POST', { requestId: crypto.randomUUID(), confirmed: true, sample });
-  const until = Date.now() + 300000;
-  while (active() && Date.now() < until) {
-    await new Promise(resolve => setTimeout(resolve, 2500));
-    if (!active()) return null;
-    const reply = await spaceApi(path + '/' + jobId, 'POST');
-    if (!reply.pending) return reply;
+  const contextKey = wbContextKey(sample);
+  if (!wbJobState || wbJobState.contextKey !== contextKey || wbJobState.finished) {
+    wbJobState = { contextKey, requestId: crypto.randomUUID(), jobId: null, startedAt: Date.now(), finished: false };
   }
-  if (active()) throw new Error('等待 WorkBuddy 回复超时，请在客户端查看任务。');
+  const state = wbJobState;
+  const isActive = () => active() && !state.finished && state.contextKey === wbContextKey(sample);
+  const uncertain = () => new Error('发送结果未确认，请先在 WorkBuddy 核对原消息。');
+  const settle = () => {
+    state.finished = true;
+    if (wbJobState === state) wbJobState = null;
+  };
+  const until = state.startedAt + 300000;
+  if (!state.jobId) {
+    try {
+      const response = await spaceApi(path, 'POST', { requestId: state.requestId, confirmed: true, sample });
+      state.jobId = response.jobId;
+    } catch (error) {
+      if (error.code === 'WORKBUDDY_DUPLICATE_JOB') {
+        settle();
+        throw uncertain();
+      }
+      const ambiguous = !error.status || error.status >= 500 || [
+        'WORKBUDDY_CONNECTION_FAILED', 'WORKBUDDY_RESPONSE_INVALID', 'WORKBUDDY_REJECTED', 'WORKBUDDY_RECEIPT_MISSING',
+      ].includes(error.code);
+      if (!ambiguous) {
+        settle();
+        throw error;
+      }
+      // 首次回包丢失：用原 requestId 查询原任务，不换编号重新发送正文。
+      try {
+        const reply = await spaceApi(path + '/' + state.requestId, 'POST');
+        if (!reply.pending) {
+          settle();
+          return reply;
+        }
+        state.jobId = state.requestId;
+      } catch (pollError) {
+        if ([404, 409].includes(pollError.status)
+          || ['WORKBUDDY_JOB_EXPIRED', 'WORKBUDDY_DUPLICATE_JOB'].includes(pollError.code)) {
+          settle();
+          throw uncertain();
+        }
+        throw pollError;
+      }
+    }
+  }
+  while (isActive() && Date.now() < until) {
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    if (!isActive()) return null;
+    let reply;
+    try {
+      reply = await spaceApi(path + '/' + state.jobId, 'POST');
+    } catch (error) {
+      if ([404, 409].includes(error.status) || ['WORKBUDDY_JOB_EXPIRED', 'WORKBUDDY_DUPLICATE_JOB'].includes(error.code)) {
+        settle();
+        throw uncertain();
+      }
+      throw error;
+    }
+    if (!isActive()) return null;
+    if (!reply.pending) {
+      settle();
+      return reply;
+    }
+  }
+  if (isActive()) {
+    settle();
+    throw new Error('等待 WorkBuddy 回复超时，请在客户端查看任务。');
+  }
   return null;
 }
 

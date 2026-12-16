@@ -17,6 +17,14 @@
     <form class="search" id="search-form" role="search" hidden>
       <span data-icon="search"></span>
       <input type="search" id="query" name="q" maxlength="128" required aria-label="搜索知识库" placeholder="搜索资料">
+      <span class="search-period-label" id="search-period-label">中国标准时间</span>
+      <label class="search-period" for="search-from">
+        <input type="date" id="search-from" aria-label="开始日期（中国标准时间）" aria-describedby="search-period-label">
+      </label>
+      <span class="search-period-sep" aria-hidden="true">至</span>
+      <label class="search-period" for="search-to">
+        <input type="date" id="search-to" aria-label="结束日期（中国标准时间）" aria-describedby="search-period-label">
+      </label>
     </form>
     <details class="account" id="account" hidden>
       <summary class="profile" aria-label="账号菜单"><span id="avatar" class="avatar" aria-hidden="true"></span><span id="username"></span><span data-icon="down"></span></summary>
@@ -74,6 +82,7 @@
           <button id="selection-toggle" type="button" class="btn btn-outline-secondary" aria-pressed="false" aria-controls="selection-actions" hidden>多选</button>
           <button type="button" id="upload" class="btn btn-primary" hidden><span data-icon="upload"></span>上传文件</button>
           <button type="button" id="source-settings" class="btn btn-primary" hidden><span data-icon="layers"></span>来源与范围</button>
+          <button type="button" id="source-reviews" class="btn btn-outline-secondary" hidden>待审核资料</button>
         </div>
         <button type="button" id="clear-search" class="btn btn-outline-secondary" hidden><span data-icon="left"></span>回到目录</button>
       </div>

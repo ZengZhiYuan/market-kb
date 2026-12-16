@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 from datetime import datetime
 from typing import Literal
 from urllib.parse import urlencode, urlsplit
@@ -7,23 +8,35 @@ from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from app.catalog import folder_in_space, require_folder_creation
+from app.agent_actions import execute_knowledge_action, prepare_knowledge_action
 from app.agent_upload_tools import OPERATIONS, invoke
 from app.dingtalk import DingTalkClient
+from app.document_read import (
+    DOCUMENT_READ_DEFAULT_LIMIT, DOCUMENT_READ_MAX_LIMIT, DOCUMENT_READ_TOOL, read_document,
+)
 from app.item_access import ItemAccess
 from app.module_access import require_any_module, require_module
+from app.object_storage import ObjectStore
 from app.search import SearchKind, SearchRequest, citation_path, excerpt, search
 from app.space_access import list_accessible_spaces
 from app.web_auth import PRIVATE_HEADERS, AuthError, auth_connection
-from app.workbuddy_auth import MCP_PATH, OAuthFailure, WorkBuddyConfig, read_agent_actor, required
+from app.workbuddy_auth import (
+    MANAGE_SCOPE, MCP_PATH, OAuthFailure, WorkBuddyConfig, manage_pilot_enabled, read_agent_actor, required,
+)
 
 
 LOGGER = logging.getLogger(__name__)
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 MAX_REQUEST = 64 * 1024
+DOCUMENT_READ_PILOT_ENV = "KB_AGENT_DOCUMENT_READ_PILOT"
+
+
+def document_read_pilot_enabled() -> bool:
+    return os.environ.get(DOCUMENT_READ_PILOT_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 class ToolInput(BaseModel):
@@ -74,6 +87,41 @@ class OpenInput(ToolInput):
         if (self.item_id is None and self.action in {"preview", "download"}) or (self.item_id is not None and self.action == "manage"):
             raise ValueError("Action does not support this target")
         return self
+
+
+class ReadDocumentInput(ToolInput):
+    item_id: UUID
+    version_id: UUID
+    cursor: str | None = Field(None, max_length=512)
+    limit: int = Field(DOCUMENT_READ_DEFAULT_LIMIT, ge=1, le=DOCUMENT_READ_MAX_LIMIT)
+
+
+class PrepareActionInput(ToolInput):
+    action: Literal["create_folder", "rename", "move"]
+    space_id: UUID | None = Field(default=None, validation_alias=AliasChoices("space_id", "spaceId"))
+    item_id: UUID | None = Field(default=None, validation_alias=AliasChoices("item_id", "itemId"))
+    parent_id: UUID | None = Field(default=None, validation_alias=AliasChoices("parent_id", "parentId"))
+    target_parent_id: UUID | None = Field(
+        default=None, validation_alias=AliasChoices("target_parent_id", "targetParentId"),
+    )
+    title: str | None = None
+
+    @model_validator(mode="after")
+    def required_fields(self):
+        if self.action == "create_folder":
+            if self.space_id is None or self.title is None:
+                raise ValueError("create_folder requires space_id and title")
+        elif self.action == "rename":
+            if self.item_id is None or self.title is None:
+                raise ValueError("rename requires item_id and title")
+        elif self.item_id is None or "target_parent_id" not in self.model_fields_set:
+            raise ValueError("move requires item_id and target_parent_id")
+        return self
+
+
+class ExecuteActionInput(ToolInput):
+    approval_id: UUID = Field(validation_alias=AliasChoices("approval_id", "approvalId"))
+    request_key: str = Field(min_length=1, max_length=128, validation_alias=AliasChoices("request_key", "requestKey"))
 
 
 def spaces_tool(access: ItemAccess, _arguments: ToolInput, _config: WorkBuddyConfig) -> dict:
@@ -174,6 +222,26 @@ TOOLS = {
     "open_knowledge_page": (OpenInput, open_tool, "返回知识库网页入口。上传、预览、下载和管理在网页中再次核对权限。"),
 }
 
+# 试点工具默认不开放，需显式配置 KB_AGENT_DOCUMENT_READ_PILOT=true 后才出现在工具列表并可调用。
+PILOT_READ_TOOLS = {
+    DOCUMENT_READ_TOOL: (
+        ReadDocumentInput,
+        "按固定版本连续读取获准正文，按字符分页，返回位置、下一页标记、是否读到可读末尾和解析完整性。",
+    ),
+}
+
+# 对话内写入试点需要独立 knowledge.manage 授权及 KB_AGENT_KNOWLEDGE_MANAGE_PILOT=true。
+PILOT_MANAGE_TOOLS = {
+    "prepare_knowledge_action": (
+        PrepareActionInput,
+        "准备新建目录、重命名或同空间移动的待确认清单；不会直接写入，需员工在网页独立确认后再调用 execute_knowledge_action。",
+    ),
+    "execute_knowledge_action": (
+        ExecuteActionInput,
+        "仅使用已由员工在网页确认的批准编号和请求键执行一次性写入；目标或权限变化会拒绝执行。",
+    ),
+}
+
 
 def rpc_ok(message_id: str | int, result: dict, trace: str) -> JSONResponse:
     return JSONResponse({"jsonrpc": "2.0", "id": message_id, "result": result}, headers={**PRIVATE_HEADERS, "X-Trace-Id": trace})
@@ -193,8 +261,33 @@ def reject_json_constant(value: str):
     raise ValueError("Invalid JSON constant")
 
 
+def invoke_manage_action(request: Request, database_url: str, config: WorkBuddyConfig, message_id,
+                         trace: str, name: str, arguments: dict, storage: ObjectStore | None = None):
+    try:
+        with auth_connection(database_url, trace, failure_reason="AGENT_ACTION_DATABASE_ERROR") as connection, connection.transaction():
+            user_id, _ = read_agent_actor(connection, request, config, None, trace, required_scope=MANAGE_SCOPE)
+            if name == "prepare_knowledge_action":
+                result = prepare_knowledge_action(
+                    connection, user_id=user_id, client_id=config.client_id,
+                    client_module=config.permission_module, action=arguments["action"],
+                    params=arguments, trace=trace,
+                )
+            else:
+                result = execute_knowledge_action(
+                    connection, user_id=user_id, client_id=config.client_id,
+                    client_module=config.permission_module, approval_id=arguments["approval_id"],
+                    request_key=arguments["request_key"], trace=trace,
+                )
+    except AuthError as error:
+        LOGGER.warning("mcp_manage_action_failed trace_id=%s tool=%s reason=%s", trace, name, error.reason)
+        return rpc_ok(message_id, tool_result({"code": error.code, "message": error.public_message, "traceId": trace}, error=True), trace)
+    payload = {**result}
+    payload.setdefault("traceId", trace)
+    return rpc_ok(message_id, tool_result(payload), trace)
+
+
 def dispatch(request: Request, body: bytes | None, database_url: str, oauth: DingTalkClient | None,
-             configured: WorkBuddyConfig | None):
+             configured: WorkBuddyConfig | None, storage: ObjectStore | None = None):
     trace = uuid4().hex
     config = required(configured, trace)
     corp = oauth.config.corp_id if oauth is not None else None
@@ -203,6 +296,7 @@ def dispatch(request: Request, body: bytes | None, database_url: str, oauth: Din
     trusted_origins = {config.issuer, f"{callback.scheme}://{callback.netloc}"}
     if origin and (len(origin) != 1 or origin[0] not in trusted_origins):
         raise OAuthFailure(trace, "access_denied", "MCP_ORIGIN_INVALID", status=403)
+    deferred_manage = None
     with auth_connection(database_url, trace, failure_reason="MCP_DATABASE_ERROR") as connection, connection.transaction():
         connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         user_id, _ = read_agent_actor(connection, request, config, corp, trace)
@@ -244,6 +338,16 @@ def dispatch(request: Request, body: bytes | None, database_url: str, oauth: Din
             tools = [{"name": name, "description": description, "inputSchema": schema.model_json_schema(),
                       "annotations": {"readOnlyHint": True, "openWorldHint": False}}
                      for name, (schema, _, description) in TOOLS.items()]
+            if document_read_pilot_enabled():
+                for name, (schema, description) in PILOT_READ_TOOLS.items():
+                    tools.append({"name": name, "description": description,
+                                  "inputSchema": schema.model_json_schema(),
+                                  "annotations": {"readOnlyHint": True, "openWorldHint": False}})
+            if manage_pilot_enabled() and getattr(request.state, "agent_manage_authorized", False):
+                for name, (schema, description) in PILOT_MANAGE_TOOLS.items():
+                    tools.append({"name": name, "description": description,
+                                  "inputSchema": schema.model_json_schema(),
+                                  "annotations": {"readOnlyHint": False, "openWorldHint": False}})
             if uploads:
                 tools.extend({"name": n, "description": d, "inputSchema": s.model_json_schema(),
                               "annotations": {"readOnlyHint": op in {"tags","status"}}}
@@ -252,8 +356,53 @@ def dispatch(request: Request, body: bytes | None, database_url: str, oauth: Din
         if method != "tools/call":
             return rpc_error(message_id, -32601, "Method not found", trace)
         name = params.get("name")
-        if not isinstance(name, str) or (name not in TOOLS and not (uploads and name in OPERATIONS)):
+        pilot_read = document_read_pilot_enabled() and name == DOCUMENT_READ_TOOL
+        manage_tool = manage_pilot_enabled() and isinstance(name, str) and name in PILOT_MANAGE_TOOLS
+        if not isinstance(name, str) or (name not in TOOLS and not pilot_read and not manage_tool
+                                         and not (uploads and name in OPERATIONS)):
             return rpc_error(message_id, -32602, "Unknown tool", trace)
+        if manage_tool:
+            if oauth is not None:
+                raise OAuthFailure(trace, "access_denied", "AGENT_ACTIONS_LOCAL_IDENTITY_REQUIRED", status=403)
+            schema, _ = PILOT_MANAGE_TOOLS[name]
+            try:
+                arguments = schema.model_validate(params.get("arguments", {}))
+            except ValidationError:
+                return rpc_error(message_id, -32602, "Invalid action arguments", trace)
+            read_agent_actor(connection, request, config, corp, trace, required_scope=MANAGE_SCOPE)
+            deferred_manage = (name, arguments.model_dump(exclude_unset=True), trace)
+        if pilot_read:
+            try:
+                arguments = ReadDocumentInput.model_validate(params.get("arguments", {}))
+            except ValidationError:
+                return rpc_error(message_id, -32602, "Invalid tool arguments", trace)
+
+            def recheck_document():
+                with auth_connection(
+                    database_url, trace, failure_reason="MCP_DOCUMENT_READ_DATABASE_ERROR",
+                ) as fresh, fresh.transaction():
+                    fresh.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                    fresh_user, _ = read_agent_actor(fresh, request, config, corp, trace)
+                    fresh_access = ItemAccess(fresh, corp, fresh_user, trace)
+                    if fresh_access.local_source_identity:
+                        require_module(fresh, fresh_user, "preview", trace)
+                    fresh_decision = fresh_access.read(arguments.item_id, "AGENT_READ", arguments.version_id)
+                    if fresh_decision.version_id != arguments.version_id:
+                        raise fresh_access.denied("DOCUMENT_READ_VERSION_UNAVAILABLE")
+
+            try:
+                access = ItemAccess(connection, corp, user_id, trace)
+                result = read_document(
+                    access, arguments.item_id, arguments.version_id, cursor=arguments.cursor,
+                    limit=arguments.limit, signing_secret=config.client_secret,
+                    client_id=config.client_id, client_module=config.permission_module,
+                    client_path=f"{config.public_base}{config.mcp_path}",
+                    mount_path=config.mount_path, storage=storage, recheck=recheck_document,
+                )
+            except AuthError as error:
+                LOGGER.warning("mcp_document_read_failed trace_id=%s reason=%s", trace, error.reason)
+                return rpc_ok(message_id, tool_result({"code": error.code, "message": error.public_message, "traceId": trace}, error=True), trace)
+            return rpc_ok(message_id, tool_result({**result, "traceId": trace}), trace)
         if name in TOOLS:
             schema, handler, _ = TOOLS[name]
             try:
@@ -266,6 +415,11 @@ def dispatch(request: Request, body: bytes | None, database_url: str, oauth: Din
                 LOGGER.warning("mcp_tool_failed trace_id=%s tool=%s reason=%s", trace, name, error.reason)
                 return rpc_ok(message_id, tool_result({"code": error.code, "message": error.public_message, "traceId": trace}, error=True), trace)
             return rpc_ok(message_id, tool_result({**result, "traceId": trace}), trace)
+    if deferred_manage is not None:
+        return invoke_manage_action(
+            request, database_url, config, message_id, trace,
+            deferred_manage[0], deferred_manage[1], storage,
+        )
     try:
         envelope = invoke(request, uploads, name, params.get("arguments", {}))
     except ValidationError:
@@ -276,7 +430,8 @@ def dispatch(request: Request, body: bytes | None, database_url: str, oauth: Din
     return rpc_ok(message_id, tool_result(envelope), trace)
 
 
-def register_mcp(app: FastAPI, database_url: str, oauth: DingTalkClient | None, config: WorkBuddyConfig | None) -> None:
+def register_mcp(app: FastAPI, database_url: str, oauth: DingTalkClient | None, config: WorkBuddyConfig | None,
+                 storage: ObjectStore | None = None) -> None:
     @app.api_route(config.mcp_path if config is not None else MCP_PATH, methods=["POST", "GET", "DELETE"])
     async def mcp(request: Request):
         body: bytearray | None = bytearray()
@@ -286,4 +441,6 @@ def register_mcp(app: FastAPI, database_url: str, oauth: DingTalkClient | None, 
                     body = None
                     break
                 body.extend(chunk)
-        return await run_in_threadpool(dispatch, request, bytes(body) if body is not None else None, database_url, oauth, config)
+        return await run_in_threadpool(
+            dispatch, request, bytes(body) if body is not None else None, database_url, oauth, config, storage,
+        )

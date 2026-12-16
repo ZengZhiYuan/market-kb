@@ -246,6 +246,29 @@ def replay_target(connection: Connection, user_id: UUID, action: str, trace: str
     return row[0]
 
 
+def upload_release_state(connection: Connection, upload: Upload) -> str:
+    row = connection.execute(
+        """
+        SELECT v.released_at, i.state, i.access_mode, i.kind, i.current_version_id,
+               (i.source_object_id IS NOT NULL OR i.message_source_object_id IS NOT NULL OR i.meeting_id IS NOT NULL),
+               (SELECT id FROM kb_version WHERE item_id = i.id ORDER BY version_no DESC LIMIT 1),
+               (SELECT blob_id FROM kb_version WHERE item_id = i.id ORDER BY version_no DESC LIMIT 1),
+               EXISTS (SELECT 1 FROM kb_version WHERE item_id = i.id AND derived_from_version_id IS NOT NULL)
+        FROM kb_version v JOIN kb_item i ON i.id = v.item_id WHERE v.id = %s
+        """,
+        (upload.version_id,),
+    ).fetchone()
+    if row is None:
+        return "UNKNOWN"
+    released_at, state, access_mode, kind, current, has_source, tail, tail_blob, has_derived = row
+    if released_at is not None:
+        return "RELEASED"
+    if (state == "ACTIVE" and kind == "DOCUMENT" and access_mode == "PUBLISHED" and not has_source
+            and not has_derived and current is not None and tail_blob is not None and tail == upload.version_id):
+        return "PENDING_RELEASE"
+    return "UNKNOWN"
+
+
 def upload_status(connection: Connection, upload: Upload, now: datetime) -> dict:
     state, error = upload.state, upload.error_code
     if state == "CREATED" and upload.expires <= now:
@@ -427,6 +450,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
             authorize_target(access, upload, check_revision=False)
             data = upload_status(access.connection, upload, access.now)
             if local_identity and upload.import_id is None and upload.version_id is not None:
+                data["releaseState"] = upload_release_state(access.connection, upload)
                 # A draft can be pending release. Its uploader can check upload progress;
                 # classification details follow the version read permission.
                 if any(v.version_id == upload.version_id for v in access.readable_versions(UUID(data["itemId"]))):

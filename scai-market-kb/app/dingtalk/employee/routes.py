@@ -14,6 +14,7 @@ from app.dingtalk.employee.archive import ArchiveRequest, checked_grant, submit,
 from app.dingtalk.employee.auth import mark_grant_invalid, touch_grant
 from app.dingtalk.employee.content import DwsContentError, EmployeeContent
 from app.idempotency import request_key_digest
+from app.item_access import ItemAccess
 from app.local_auth import LocalAuthRoute, auth_result, lock_local_web_actor, read_local_session
 from app.web_auth import AuthError, PRIVATE_HEADERS, SESSION_COOKIE, auth_connection
 
@@ -138,7 +139,7 @@ def register_employee_content(app: FastAPI, database_url: str):
     def archives(owner: UUID, request: Request, job: UUID | None = None):
         trace = request.state.trace_id
         with auth_connection(database_url, trace) as connection, connection.transaction():
-            archive_actor(connection, request, owner)
+            actor = archive_actor(connection, request, owner)
             rows = connection.execute(
                 """SELECT a.id,a.actor_id,u.display_name,a.owner_id,w.display_name,a.space_id,p.name,a.created_at,p.kind
                    FROM dws_archive a JOIN kb_user u ON u.id=a.actor_id
@@ -156,8 +157,22 @@ def register_employee_content(app: FastAPI, database_url: str):
                    FROM dws_archive_selection s JOIN outbox_event o ON o.id=s.outbox_id
                    LEFT JOIN dws_archive_output d ON d.selection_id=s.id AND d.is_selected
                    WHERE s.archive_id=%s ORDER BY s.position""", (job,)).fetchall()
-            items = [dict(kind=k, state=state, errorCode=err, itemId=str(i) if i else None,
-                          versionId=str(v) if v else None) for k,state,err,i,v in entries]
+            access = ItemAccess(connection, None, actor.user_id, trace)
+            items = []
+            for kind, state, error_code, item_id, version_id in entries:
+                can_read = False
+                if state in {"COMPLETED", "STORED"} and item_id is not None and version_id is not None:
+                    try:
+                        access.read(item_id, "VIEW", version_id)
+                    except AuthError:
+                        can_read = False
+                    else:
+                        can_read = True
+                items.append(dict(
+                    kind=kind, state=state, errorCode=error_code, canRead=can_read,
+                    itemId=str(item_id) if can_read and item_id else None,
+                    versionId=str(version_id) if can_read and version_id else None,
+                ))
         return auth_result({**summaries[0], "items": items}, trace)
 
     app.include_router(router)

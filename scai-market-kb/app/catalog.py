@@ -184,16 +184,32 @@ def version_metadata(access: ItemAccess, decisions: tuple[ItemRead, ...]) -> lis
     if access.local_source_identity:
         from app.tag_routes import classifications
         tag_info = classifications(access.connection, list(versions), access.user_id)
+    from app.version_processing import content_states
+    if access.local_source_identity:
+        preview_allowed = "preview" in set(effective_modules(access.connection, access.user_id))
+    else:
+        preview_allowed = True
+    content_info = {}
+    if preview_allowed:
+        content_ids = [
+            decision.version_id for decision in decisions
+            if decision.version_id is not None and "PREVIEW" in decision.actions
+        ]
+        if content_ids:
+            content_info = content_states(access.connection, content_ids)
     result = []
     for decision in decisions:
         number, created_at, released_at, content_at, declared_source, content_type, size_bytes = versions[decision.version_id]
-        result.append({
+        entry = {
             "id": str(decision.version_id), "versionNo": number, "contentType": content_type, "sizeBytes": size_bytes,
             "createdAt": created_at.isoformat(), "releasedAt": released_at.isoformat(),
             "declaredSourcePlatform": declared_source,
             "classification": tag_info.get(decision.version_id),
             "contentAt": content_at.isoformat() if content_at is not None else None, "actions": list(decision.actions),
-        })
+        }
+        if decision.version_id in content_info:
+            entry["contentIndex"] = content_info[decision.version_id]
+        result.append(entry)
     return result
 
 

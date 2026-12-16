@@ -18,6 +18,12 @@ WEB_ASSETS = {
     "space-tags.js": "text/javascript",
     "kb.css": "text/css",
     "kb.js": "text/javascript",
+    "write-attempt.mjs": "text/javascript",
+    "upload-checkpoint.mjs": "text/javascript",
+    "source-review.mjs": "text/javascript",
+    "search-period.mjs": "text/javascript",
+    "item-policy.js": "text/javascript",
+    "agent-action.js": "text/javascript",
     "upload-tags.js": "text/javascript",
     "kb-ui.js": "text/javascript",
     "kb-ingest.js": "text/javascript",
@@ -106,6 +112,10 @@ def register_web(app: FastAPI, *, local_identity: bool = False) -> None:
         @app.get(f"{KB_WEB_PATH}/workspace/naming")
         def space_naming() -> HTMLResponse:
             return web_page("space-naming.html")
+
+        @app.get(f"{KB_WEB_PATH}/actions/{{approval_id}}")
+        def agent_action_confirm(approval_id: UUID) -> HTMLResponse:
+            return web_page("agent-action.html")
 
         @app.get(f"{KB_WEB_PATH}/workspace")
         def workspace() -> HTMLResponse:

@@ -7,5 +7,7 @@
 !db/
 !db/migrations/
 !db/migrations/*.sql
+!deploy/
+!deploy/worker-events.json
 **/__pycache__/
 **/*.pyc

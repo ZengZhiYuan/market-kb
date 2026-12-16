@@ -1047,12 +1047,14 @@ async function archiveStatus(id) {
       badge(receipts[item.state] || item.state, receiptTones[item.state] || 'muted'),
     );
     if (item.errorCode) row.append(element('span', item.errorCode, 'dws-mono muted'));
-    if (item.itemId && item.versionId) {
+    if (item.canRead && item.itemId && item.versionId) {
       const link = element('a', '查看资料', 'action quiet');
       link.href = publicPath('/kb/workspace?' + new URLSearchParams({
         itemId: item.itemId, versionId: item.versionId, spaceId: receipt.spaceId,
       }));
       row.append(link);
+    } else if (['STORED', 'COMPLETED'].includes(item.state)) {
+      row.append(element('span', '已归档，当前账号无查阅权限', 'muted'));
     }
     list.append(row);
   }

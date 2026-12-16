@@ -1,0 +1,60 @@
+# 只读检查，不建表。确认日志中的数据库、schema 和版本数量后再单独提交 02。
+# 在 ACK default 命名空间单独创建。目标为 songcheng-new 库内的 scai_market_kb Schema。
+# 与应用使用相同的发布镜像。DATABASE_URL 来自独立的迁移账号 Secret，不依赖主清单的 ConfigMap。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: scai-market-kb-check-2026121501
+  namespace: default
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 900
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      imagePullSecrets:
+        - name: acr-pull-secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: check
+          image: scyy-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/scai-ai/scai-market-kb:v1.0.0-prod.2026121501
+          imagePullPolicy: Always
+          command: ["python", "-m", "app.migrate"]
+          args: ["--expected-database", "songcheng-new", "--expected-schema", "scai_market_kb", "--check"]
+          env:
+            - name: KB_DATABASE_SCHEMA
+              value: "scai_market_kb"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: scai-market-kb-migrate-env
+                  key: DATABASE_URL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

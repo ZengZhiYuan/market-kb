@@ -1,0 +1,335 @@
+# ACK 生产部署。按 README.md 依次完成 01 预检、02 建表和 03 授权，再单独提交本文件。
+# 三个应用 Secret 的 DATABASE_URL 均使用 kb_app 连接 songcheng-new，Schema 由下方 ConfigMap 统一指定。
+# 在 default 中准备拉取凭据 acr-pull-secret 和以下三个应用 Secret。
+# 各 Secret 使用独立的环境变量键（kubectl create secret generic ... --from-env-file=...）。
+# DATABASE_URL 必填，值不要加引号。按角色配置 OSS_REGION、OSS_BUCKET、OSS_ENDPOINT
+# 和 OSS_ACCESS_KEY_ID、OSS_ACCESS_KEY_SECRET 等。三者指向同一数据库及同一私有桶。
+#   scai-market-kb-web-env     参照 deploy/test-server/web.env.example
+#   scai-market-kb-files-env   参照 deploy/test-server/files.env.example
+#   scai-market-kb-source-env  参照 deploy/test-server/source.env.example
+# 共享域名下不要配置 CODEX_MCP_*，钉钉扫码回调使用 /knowledge/auth/dingtalk/callback。
+# 默认不挂载第三方工具。启用员工钉钉归档前，给 API 和 source-worker 提供 DWS_EXECUTABLE，
+# 并将同一私有可写持久卷挂到两者的 /var/lib/kb-employee-dws，设置 DWS_EMPLOYEE_STATE_DIR。
+# 其他来源所需的 SDK、密钥文件按实际配置只读挂载到 source-worker 的 /run/kb-sources。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: scai-market-kb-config
+  namespace: default
+data:
+  KB_PUBLIC_ORIGIN: "https://scai.songcn.vip"
+  KB_URL_PREFIX: "/knowledge"
+  KB_DATABASE_SCHEMA: "scai_market_kb"
+  # 若生产桶使用对象前缀，在此统一设置 OSS_OBJECT_PREFIX，保持与已有对象一致。
+  PREVIEW_OFFICE_COMMAND: "/usr/bin/libreoffice"
+  PREVIEW_FFMPEG_COMMAND: "/usr/bin/ffmpeg"
+  SEARCH_PDFTEXT_COMMAND: "/usr/bin/pdftotext"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scai-market-kb
+  namespace: default
+  labels:
+    app.kubernetes.io/name: scai-market-kb
+    app.kubernetes.io/component: api
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 600
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: scai-market-kb
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: scai-market-kb
+        app.kubernetes.io/component: api
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 50
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      imagePullSecrets:
+        - name: acr-pull-secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: scyy-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/scai-ai/scai-market-kb:v1.0.0-prod.2026121501
+          imagePullPolicy: Always
+          # 使用镜像默认的 Uvicorn 启动命令。
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          envFrom:
+            - secretRef:
+                name: scai-market-kb-web-env
+            - configMapRef:
+                name: scai-market-kb-config
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          # /healthz 会访问数据库。数据库短暂异常时只暂停接流量，避免反复重启。
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 3
+            failureThreshold: 40
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /knowledge/healthz
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 7
+            failureThreshold: 3
+          terminationMessagePolicy: FallbackToLogsOnError
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scai-market-kb-file-worker
+  namespace: default
+  labels:
+    app.kubernetes.io/name: scai-market-kb
+    app.kubernetes.io/component: file-worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 600
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: scai-market-kb
+      app.kubernetes.io/component: file-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: scai-market-kb
+        app.kubernetes.io/component: file-worker
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      imagePullSecrets:
+        - name: acr-pull-secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: file-worker
+          image: scyy-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/scai-ai/scai-market-kb:v1.0.0-prod.2026121501
+          imagePullPolicy: Always
+          command: ["python", "-m", "app.worker"]
+          args:
+            - --lease-seconds
+            - "1200"
+            - --handler
+            - UPLOAD_VERIFY=app.upload_worker:handle_upload
+            - --handler
+            - CLASSIFY_UPLOAD=app.upload_classification:handle_classification
+            - --handler
+            - CONSOLIDATE_UPLOAD=app.upload_consolidation:handle_consolidation
+            - --handler
+            - UPLOAD_STAGING_CLEANUP=app.upload_cleanup:handle_cleanup
+            - --handler
+            - PREVIEW_CONVERT=app.preview_worker:handle_preview
+            - --handler
+            - ITEM_VERSION_STORED=app.search_index:index_title
+            - --handler
+            - ITEM_VERSION_RELEASED=app.search_index:index_title
+            - --handler
+            - INDEX_DOCUMENT_CONTENT=app.search_index:handle_index_content
+            - --handler
+            - PURGE_ITEM=app.purge_worker:purge_item
+            - --handler
+            - DELETE_PRIVATE_BLOB=app.purge_worker:handle_delete_blob
+          envFrom:
+            - secretRef:
+                name: scai-market-kb-files-env
+            - configMapRef:
+                name: scai-market-kb-config
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          terminationMessagePolicy: FallbackToLogsOnError
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 8Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scai-market-kb-source-worker
+  namespace: default
+  labels:
+    app.kubernetes.io/name: scai-market-kb
+    app.kubernetes.io/component: source-worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 600
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: scai-market-kb
+      app.kubernetes.io/component: source-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: scai-market-kb
+        app.kubernetes.io/component: source-worker
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      imagePullSecrets:
+        - name: acr-pull-secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: source-worker
+          image: scyy-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/scai-ai/scai-market-kb:v1.0.0-prod.2026121501
+          imagePullPolicy: Always
+          command: ["python", "-m", "app.worker"]
+          args:
+            - --lease-seconds
+            - "1200"
+            - --handler
+            - INGEST_DISCOVER=app.source_worker:handle_discovery
+            - --handler
+            - INGEST_ARCHIVE=app.source_worker:handle_archive
+            - --handler
+            - DWS_EMPLOYEE_ARCHIVE=app.dingtalk.employee.archive:handle_selection
+            - --handler
+            - SOURCE_CONNECTION_CHANGED=app.source_worker:handle_configuration
+            - --handler
+            - SOURCE_SCOPE_CHANGED=app.source_worker:handle_configuration
+          envFrom:
+            - secretRef:
+                name: scai-market-kb-source-env
+            - configMapRef:
+                name: scai-market-kb-config
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          terminationMessagePolicy: FallbackToLogsOnError
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 4Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: scai-market-kb
+  namespace: default
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: scai-market-kb
+    app.kubernetes.io/component: api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+      protocol: TCP
+---
+# 复用已有的 ALB、HTTPS 443 监听和证书。保留 /knowledge 前缀，交由应用处理。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: scai-market-kb
+  namespace: default
+  annotations:
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/backend-protocol: "http"
+    alb.ingress.kubernetes.io/healthcheck-enabled: "true"
+    alb.ingress.kubernetes.io/healthcheck-path: "/knowledge/healthz"
+    alb.ingress.kubernetes.io/healthcheck-method: "GET"
+    alb.ingress.kubernetes.io/healthcheck-code: "http_2xx"
+spec:
+  ingressClassName: alb
+  tls:
+    - hosts:
+        - scai.songcn.vip
+  rules:
+    - host: scai.songcn.vip
+      http:
+        paths:
+          - path: /knowledge/
+            pathType: Prefix
+            backend:
+              service:
+                name: scai-market-kb
+                port:
+                  number: 8000

@@ -9,7 +9,7 @@ from psycopg import Connection
 
 from app.audit import append_audit
 from app.file_gateway import Blob, CONVERSIONS, original
-from app.object_storage import OSSStorage, ObjectStore, StorageError, object_key
+from app.object_storage import configured_storage, ObjectStore, StorageError, object_key
 from app.outbox import OutboxTask, RetryableTaskError
 from app.upload_validation import InvalidUpload, matches_format, validate_bytes
 
@@ -122,7 +122,7 @@ def produce_preview(connection: Connection, task: OutboxTask, storage: ObjectSto
 
 
 def handle_preview(connection: Connection, task: OutboxTask) -> None:
-    storage = OSSStorage.from_env()
+    storage = configured_storage()
     if storage is None:
         raise RetryableTaskError("PREVIEW_OSS_NOT_CONFIGURED")
     produce_preview(connection, task, storage)

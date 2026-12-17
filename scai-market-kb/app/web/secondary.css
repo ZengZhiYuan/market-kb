@@ -410,8 +410,18 @@
 .kb-app #editor-error { margin: 0 0 12px; }
 .kb-app #editor-fields > .field:first-child { margin-top: 0; }
 .kb-app #editor-fields > .field:last-child { margin-bottom: 0; }
-.publication-location > legend { float: none; width: auto; margin: 0; padding-inline: 4px; font-size: 14px; font-weight: 600; }
-.publication-location .move-picker { margin-top: 4px; }
+.publication-location > legend, .upload-location > legend { float: none; width: auto; margin: 0; padding-inline: 4px; font-size: 14px; font-weight: 600; }
+.publication-location .move-picker, .upload-location .move-picker { margin-top: 4px; }
+/* 固定目录选择器的路径、列表和状态区域高度，切换目录时不改变弹窗与控件尺寸。 */
+.upload-location .move-picker > .actions { flex-wrap: nowrap; align-items: center; min-height: 36px; overflow-x: auto; scrollbar-width: none; }
+.upload-location .move-picker > .actions::-webkit-scrollbar { display: none; }
+.upload-location .move-picker > .actions > .btn,
+.upload-location .move-segment button { flex: none; white-space: nowrap; }
+.upload-location .move-segment { flex: none; }
+.upload-location .move-folders { height: min(30vh, 200px); max-height: none; overflow-y: auto; }
+.upload-location .move-folders[aria-busy="true"] { opacity: .6; }
+.upload-location .move-more { display: flex; align-items: center; min-height: 36px; }
+.upload-location .move-picker > p { min-height: 20px; margin: 4px 0 0; line-height: 20px; }
 
 .identity-surface { width: min(100% - 32px, 480px); margin: clamp(24px, 8vh, 64px) auto; padding: 24px; border-radius: 16px; background: var(--wash); overflow-wrap: anywhere; }
 .identity-surface h1 { font-size: 24px; line-height: 32px; }

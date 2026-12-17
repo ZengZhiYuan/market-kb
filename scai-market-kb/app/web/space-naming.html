@@ -1,25 +1,6 @@
-<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>文件命名规则 · 宋城企业知识库</title>
-  <meta name="description" content="配置空间的文件名模板、维护命名字段并预览文件名。">
-  <link rel="icon" href="{{KB_URL_PREFIX}}/kb/assets/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/vendor/secondary-bootstrap.css">
-  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/kb.css">
-  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/secondary.css">
-  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/space-settings.css">
-  <script type="module" src="{{KB_URL_PREFIX}}/kb/assets/space-naming.js"></script>
-</head>
-<body class="kb-secondary">
-  <header class="secondary-header"><div class="secondary-header-inner">
-    <a class="brand" href="{{KB_URL_PREFIX}}/kb/workspace"><span data-icon="book"></span>宋城企业知识库</a>
-    <a class="btn btn-outline-secondary" id="back-space" href="{{KB_URL_PREFIX}}/kb/workspace"><span data-icon="left"></span>返回空间</a>
-  </div></header>
-  <main class="settings-page">
+<main class="settings-page">
     <header class="secondary-page-heading">
-      <div class="settings-title"><h1>文件命名规则</h1><span id="space-name" class="settings-note"></span></div>
+      <div class="settings-title"><a class="btn btn-outline-secondary" id="back-space" href="{{KB_URL_PREFIX}}/kb/workspace"><span data-icon="left"></span>返回空间</a><h1>文件命名规则</h1><span id="space-name" class="settings-note"></span></div>
       <div class="actions">
         <button id="field-library-toggle" type="button" class="btn btn-outline-secondary rounded-pill" aria-haspopup="dialog" aria-controls="field-library" hidden>管理命名字段库</button>
         <button id="sync-open" type="button" class="btn btn-outline-secondary" hidden>同步到其他空间</button>
@@ -95,5 +76,4 @@
       <div class="actions"><button type="button" class="btn btn-outline-secondary" data-close>取消</button><button type="submit" class="btn btn-primary">保存字段</button></div>
     </form>
   </dialog>
-</body>
-</html>
+

@@ -32,6 +32,37 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(health.body["database"], "ready")
         self.assertEqual(health.body["schemaVersion"], migrations[-1].version)
 
+    def test_overview_root_paging_keeps_nested_items_in_flat_catalog(self):
+        park = self.app.space_id("park-p")
+        group = self.app.space_id("group-g")
+        self.app.set_space_roles(self.admin, self.app.admin_user_id, {park: "SPACE_ADMIN", group: "SPACE_ADMIN"})
+
+        def folder(space, title, parent=None):
+            response = self.admin.idempotent(
+                "POST", f"/api/v1/spaces/{space}/folders", {"title": title, "parentId": parent},
+            )
+            self.assertEqual(response.status, 201, response.body)
+            return response.data["id"]
+
+        roots = {folder(park, "共享目录"), folder(group, "共享目录")}
+        parent = folder(park, "活动")
+        nested = folder(park, "子目录", parent)
+        roots.add(parent)
+        first = self.admin.get("/api/v1/items?rootOnly=true&limit=2").data
+        cursor = first["nextCursor"]
+        self.assertTrue(cursor)
+        last = self.admin.get(f"/api/v1/items?rootOnly=true&limit=2&cursor={cursor}").data
+        self.assertIsNone(last["nextCursor"])
+        rows = first["items"] + last["items"]
+        self.assertEqual(len(rows), len(roots))
+        self.assertEqual({row["id"] for row in rows}, roots)
+        self.assertEqual({row["space"]["id"] for row in rows}, {park, group})
+        self.assertEqual(self.admin.get(f"/api/v1/items?cursor={cursor}").status, 400)
+        flat = self.admin.get("/api/v1/items").data["items"]
+        self.assertEqual({row["id"] for row in flat}, roots | {nested})
+        children = self.admin.get(f"/api/v1/spaces/{park}/items?parentId={parent}").data["items"]
+        self.assertEqual([row["id"] for row in children], [nested])
+
     def test_login_disable(self):
         employee, me = self.app.create_user(self.admin, "staff_disable", "停用测试员工")
         self.assertEqual(employee.get("/api/v1/me").status, 200)

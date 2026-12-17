@@ -13,7 +13,7 @@ from app.feishu_drive import FeishuDrive
 from app.feishu_minutes import FeishuMinutes
 from app.ingest import discover_page, fail_run, run_record
 from app.ingest_archive import archive_item
-from app.object_storage import OSSStorage
+from app.object_storage import configured_storage
 from app.outbox import OutboxTask, PermanentTaskError
 from app.remote_media import RemoteMedia
 from app.source_contract import Artifact, CaptureScope, SourceAdapter
@@ -68,7 +68,7 @@ def handle_discovery(connection: Connection, task: OutboxTask) -> None:
 
 
 def handle_archive(connection: Connection, task: OutboxTask) -> None:
-    archive_item(connection, task, configured_adapters(), OSSStorage.from_env())
+    archive_item(connection, task, configured_adapters(), configured_storage())
 
 
 def handle_configuration(connection: Connection, task: OutboxTask) -> None:

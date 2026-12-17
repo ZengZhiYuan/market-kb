@@ -7,7 +7,7 @@ from app.database import connect_database
 from app.audit import append_audit
 from app.config import require_database_url
 from app.migrate import load_migrations, verify_schema
-from app.object_storage import OSSStorage, ObjectStore, StorageError, matches_upload_staging_key
+from app.object_storage import configured_storage, ObjectStore, StorageError, matches_upload_staging_key
 from app.outbox import OutboxTask, PermanentTaskError, RetryableTaskError, enqueue
 
 
@@ -78,7 +78,7 @@ def clean_staging(connection: Connection, task: OutboxTask, store: ObjectStore) 
 
 
 def handle_cleanup(connection: Connection, task: OutboxTask) -> None:
-    store = OSSStorage.from_env()
+    store = configured_storage()
     if store is None:
         raise RetryableTaskError("UPLOAD_CLEANUP_OSS_NOT_CONFIGURED")
     clean_staging(connection, task, store)

@@ -20,6 +20,7 @@ data:
   KB_PUBLIC_ORIGIN: "https://scai.songcn.vip"
   KB_URL_PREFIX: "/knowledge"
   KB_DATABASE_SCHEMA: "scai_market_kb"
+  KB_STORAGE_BACKEND: "oss"
   # 若生产桶使用对象前缀，在此统一设置 OSS_OBJECT_PREFIX，保持与已有对象一致。
   PREVIEW_OFFICE_COMMAND: "/usr/bin/libreoffice"
   PREVIEW_FFMPEG_COMMAND: "/usr/bin/ffmpeg"

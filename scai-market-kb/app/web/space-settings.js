@@ -2,7 +2,7 @@ import { icon } from './kb-ui.js';
 import { publicPath, requestApi } from './vendor/secondary-runtime.js';
 
 export const byId = (id) => document.getElementById(id);
-export const spaceId = new URLSearchParams(location.search).get('spaceId');
+let spaceId;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 let csrfToken;
 
@@ -22,6 +22,7 @@ export function button(text, handler) {
 
 export function notice(message, error = false) {
   const target = byId('notice');
+  if (!target) return;
   target.textContent = message;
   target.hidden = !message;
   target.className = error ? 'alert alert-danger' : 'alert alert-light';
@@ -31,7 +32,11 @@ export function report(error, message) {
   const detail = [error.message, error.code, error.traceId && '追踪号 ' + error.traceId].filter(Boolean).join(' · ');
   if (message) message.textContent = detail;
   else notice(detail, true);
-  if (error.status === 401) byId('login').hidden = false;
+  if (error.status === 401) {
+    window.dispatchEvent(new CustomEvent('kb:auth-lost'));
+    const login = byId('login');
+    if (login) login.hidden = false;
+  }
 }
 
 export function spaceApi(suffix, method = 'GET', body, id = spaceId) {
@@ -42,6 +47,7 @@ export function spaceApi(suffix, method = 'GET', body, id = spaceId) {
 
 export async function start(load) {
   for (const placeholder of document.querySelectorAll('[data-icon]')) placeholder.replaceWith(icon(placeholder.dataset.icon));
+  spaceId = new URLSearchParams(location.search).get('spaceId');
   try {
     if (!uuid.test(spaceId)) throw new Error('此链接缺少有效的空间编号。请从工作台打开空间设置。');
     const workspace = '/kb/workspace?spaceId=' + encodeURIComponent(spaceId);
@@ -120,6 +126,7 @@ export function bindSync({ targets, description, prepare, send }) {
   form.append(title, el('p', description, 'settings-note'), choices, summary, status, actions);
   dialog.append(form);
   document.body.append(dialog);
+  window.addEventListener('kb:viewhide', () => dialog.remove(), { once: true });
   let prepared = null;
   function resetReview() {
     prepared = null;

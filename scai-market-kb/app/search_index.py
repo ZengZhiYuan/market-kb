@@ -10,7 +10,7 @@ from psycopg import Connection
 
 from app.audit import append_audit
 from app.file_gateway import Blob, original
-from app.object_storage import OSSStorage, ObjectStore, StorageError
+from app.object_storage import configured_storage, ObjectStore, StorageError
 from app.outbox import OutboxTask, PermanentTaskError, RetryableTaskError, enqueue
 from app.preview_worker import EXTENSIONS, convert
 from app.search_terms import terms
@@ -176,4 +176,4 @@ def index_content(connection: Connection, task: OutboxTask, storage: ObjectStore
 
 
 def handle_index_content(connection: Connection, task: OutboxTask) -> None:
-    index_content(connection, task, OSSStorage.from_env())
+    index_content(connection, task, configured_storage())

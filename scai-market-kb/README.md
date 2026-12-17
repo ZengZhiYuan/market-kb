@@ -12,44 +12,121 @@
 
 ## 本地启动
 
-安装 Python 3.12+、`uv` 和 Docker Compose。以下 PowerShell 命令从 **`scai-market-kb/` 项目目录**执行。
+在 **`scai-market-kb/` 目录**（包含 `pyproject.toml` 和 `compose.yaml`）打开 PowerShell。首次使用按下面的顺序操作。已有本地账号时，直接从[日常启动](#日常启动)开始。服务已在运行时，见[修改代码后查看效果](#修改代码后查看效果)。
+
+### 首次准备
+
+安装 Python 3.12+、`uv` 和带 Compose 的 Docker Desktop。只调试首页、登录和搜索时，无需配置钉钉或对象存储（OSS），也无需单独启动前端服务。
 
 ```powershell
 if (-not (Test-Path -LiteralPath '.env')) {
     Copy-Item -LiteralPath '.env.example' -Destination '.env'
 }
 uv sync --locked
-docker compose -p scai-market-kb-local --env-file .env up -d --wait postgres
-uv run --locked --env-file .env python -m app.migrate
-uv run --locked --env-file .env uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
-PostgreSQL 默认监听 `127.0.0.1:55432`。服务启动后，在另一个终端检查数据库和迁移状态。
+默认 PostgreSQL 地址为 `127.0.0.1:55432`。上面的命令会保留已有的 `.env`。如果复用旧配置，请先确认 `DATABASE_URL` 指向本地开发库，因为下一步会更新数据库表结构。
+
+如果需要在本机上传文件，启动前在 `.env` 中设置 `KB_STORAGE_BACKEND=local`，再按[本地文件上传](#本地文件上传)启动文件处理进程。
+
+### 日常启动
+
+先打开 Docker Desktop，等引擎就绪。在 **终端 1** 逐行执行下面三条命令，分别启动 PostgreSQL、更新数据库表结构、启动开发服务。第二条命令只执行尚未应用的迁移。
+
+```powershell
+docker compose -p scai-market-kb-local --env-file .env up -d --wait postgres
+uv run --locked --env-file .env python -m app.migrate
+uv run --locked --env-file .env uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000 --reload --reload-dir app
+```
+
+看到 `Application startup complete` 后，保持终端 1 运行。已有账号可直接打开[登录页](http://127.0.0.1:8000/kb/login)，登录后进入[知识库工作台](http://127.0.0.1:8000/kb/workspace)。
+
+首次启动或遇到问题时，在同一项目目录另开 **终端 2**，检查数据库连接和迁移状态。
 
 ```powershell
 Invoke-RestMethod -Uri 'http://127.0.0.1:8000/healthz'
 ```
 
-健康响应包含 `status=ok`、`database=ready` 和当前 `schemaVersion`。如果返回 `503`，检查数据库连接和迁移状态，再用响应中的 `traceId` 查询服务日志。
+正常时返回 `status=ok`、`database=ready` 和当前 `schemaVersion`。
 
-### 钉钉相关表的迁移约定
-
-新建钉钉相关表时，在同一份迁移 SQL 中用 `COMMENT ON TABLE` 说明表的业务用途，用 `COMMENT ON COLUMN` 说明每个字段的含义。已有表新增字段或修改字段含义时，同步写入对应注释。已发布的迁移按内容校验，历史表的注释通过新编号迁移补充。SQL 中沿用 `public.` 前缀，执行时由 `app.migrate` 替换成配置的 schema。
+- 如果启动数据库时提示无法连接 `dockerDesktopLinuxEngine`，确认 Docker Desktop 已启动并使用 Linux 容器，然后重试第一条命令。
+- 如果健康检查返回 `503`，检查终端 1 中数据库启动和迁移命令的输出，再用响应中的 `traceId` 查询服务日志。
 
 ### 首次开户
 
-首次使用本地数据库时，在另一个终端进入项目目录，创建配置管理员。
+新数据库只需在 **终端 2** 创建一次管理员。已有管理员的数据库跳过这一步。
 
 ```powershell
 uv run --locked --env-file .env python -m app.local_accounts --login-name operator --display-name '配置管理员'
 ```
 
-打开[登录页](http://127.0.0.1:8000/kb/login)，在「激活或重置密码」中输入命令返回的一次性凭据，设置密码后登录。需要开通其他员工时，进入[账号管理](http://127.0.0.1:8000/kb/admin/users)。
+复制命令输出中 `token` 的值（不含引号）。打开[登录页](http://127.0.0.1:8000/kb/login)，点击「激活或重置密码」，粘贴一次性凭据并设置密码。随后用登录名 `operator` 和新密码登录。需要开通其他员工时，进入[账号管理](http://127.0.0.1:8000/kb/admin/users)。
 
 | 入口 | 用途 |
 | --- | --- |
 | [知识库工作台](http://127.0.0.1:8000/kb/workspace) | 浏览空间、管理资料和搜索 |
 | [采集工作台](http://127.0.0.1:8000/kb/workspace?view=jobs) | 查看来源任务，按权限配置采集、授权导入或重试 |
+
+### 本地文件上传
+
+开发时在项目根目录的 `.env` 中设置以下两行。第一行开启本地存储，第二行指定目录，可省略。相对路径从项目根目录算起。
+
+```dotenv
+KB_STORAGE_BACKEND=local
+KB_LOCAL_STORAGE_DIR=.local-storage
+```
+
+修改配置后重新启动 Web 服务和文件处理进程。两者应使用同一份 `.env`，本机 Web 服务只运行一个进程并监听 `127.0.0.1`。在 **终端 2** 运行以下命令并保持窗口打开，按 `Ctrl+C` 可停止。
+
+```powershell
+$events = (Get-Content -Raw -Encoding UTF8 ./deploy/worker-events.json | ConvertFrom-Json).events
+$handlers = foreach ($event in $events) {
+    if ($event.owner -eq 'file-worker') {
+        '--handler'
+        "$($event.eventType)=$($event.handler)"
+    }
+}
+uv run --locked --env-file .env python -m app.worker --lease-seconds 1200 @handlers
+```
+
+在[个人空间](http://127.0.0.1:8000/kb/workspace?view=personal)选择「上传文件」。出现「版本已入库」后可在详情页下载原件。若一直显示「正在校验并入库」，请先检查终端 2 是否在运行。
+
+上传时先写入 `.local-storage/staging/`，校验通过后原件保存在 `.local-storage/final/uploads/`。系统用内部编号和文件摘要保存原件，原文件名和权限记录在数据库中。备份时请同时保留数据库和存储目录。默认目录已被 Git 忽略。
+
+测试和生产部署使用 `KB_STORAGE_BACKEND=oss`。未设置时也默认使用 OSS，缺少 OSS 配置会提示「尚未配置文件存储」。切换模式不会迁移已有文件。
+
+### 修改代码后查看效果
+
+**改首页时，保存文件后在[知识库工作台](http://127.0.0.1:8000/kb/workspace)按 `Ctrl+R` 刷新即可。** 例如，调整搜索框和日期筛选的布局时，可以修改 [index.html](./app/web/index.html) 或 [kb.css](./app/web/kb.css)，刷新后输入关键词检查效果。页面还会加载 [secondary.css](./app/web/secondary.css)。
+
+| 修改内容 | 保存后怎么做 |
+| --- | --- |
+| `app/web/` 下直接加载的 HTML、CSS、JS、MJS | 刷新对应页面，无需重启或打包。仍显示旧内容时按 `Ctrl+Shift+R` 强制刷新。 |
+| `app/` 下已有的 Python 服务文件 | `--reload` 会监听文件修改。等终端 1 再次出现 `Application startup complete`，再刷新页面或重新发起请求。浏览器不会自动刷新。 |
+| `.env` 或 `dingtalk.toml` | 在终端 1 按 `Ctrl+C`，重新执行上面的 `uvicorn` 启动命令。若切换了数据库，重新执行[日常启动](#日常启动)全部步骤。 |
+| `db/migrations/` 新增 SQL 文件 | 停止 Web 服务，重新执行[日常启动](#日常启动)，让数据库和服务都使用最新表结构。 |
+| `frontend/secondary-runtime.js` 或前端依赖 | 按下方命令重新打包，再刷新页面。不要直接修改 `app/web/vendor/secondary-*` 生成文件。 |
+
+**如果 Python 改动没生效**，例如终端一直停在 `Reloading...`，按 `Ctrl+C` 停止服务，等终端返回命令提示符后，重新执行[日常启动](#日常启动)中的第三条命令。数据库仍在运行时，无需重复启动数据库。
+
+**重新打包前端依赖**需要 Node.js 和 npm。在终端 2 从项目目录执行以下命令。首次打包或依赖变化时执行两行，以后只改 `frontend/secondary-runtime.js` 时执行第二行即可。
+
+```powershell
+npm --prefix frontend ci
+npm --prefix frontend run build
+```
+
+### 停止本地服务
+
+在终端 1 按 `Ctrl+C` 停止 Web 服务。需要一并停止 PostgreSQL 时，执行以下命令。数据库中的账号和资料会保留。
+
+```powershell
+docker compose -p scai-market-kb-local --env-file .env stop postgres
+```
+
+### 钉钉相关表的迁移约定
+
+新建钉钉相关表时，在同一份迁移 SQL 中用 `COMMENT ON TABLE` 说明表的业务用途，用 `COMMENT ON COLUMN` 说明每个字段的含义。已有表新增字段或修改字段含义时，同步写入对应注释。已发布的迁移按内容校验，历史表的注释通过新编号迁移补充。SQL 中沿用 `public.` 前缀，执行时由 `app.migrate` 替换成配置的 schema。
 
 ### 钉钉员工工作台
 
@@ -91,7 +168,7 @@ uv run --locked --env-file .env python -m app.local_accounts --login-name operat
 1. 员工登录知识库后进入[钉钉工作台](http://127.0.0.1:8000/kb/dingtalk)。未绑定的密码账号在「我的授权」阅读代办说明，点「绑定并授权钉钉」和「前往钉钉确认」，使用本人的企业钉钉账号确认一次。核验成功后，系统同时保存身份绑定和工作台授权。已有绑定的员工使用原绑定账号确认即可。
 2. 员工在「群聊」「单聊」「会议听记」中查看本人可访问的内容。管理员从看板选择一名已授权员工后代办。直接浏览和下载原件可独立使用。
 3. 勾选要保存的消息、附件、AI 纪要或逐字稿，核对操作人、授权员工和目标空间。默认保存到所属员工的个人空间，保存到共享空间需要写权限，归档后的共享资料沿用来源审核。
-4. 在项目目录另开终端运行下列 worker 消费归档请求。本地保存二进制附件另需配置私有 OSS；任务状态可在工作台查看。停止 worker 使用 Ctrl+C。已有试点来源 worker 已注册此处理器。
+4. 在项目目录另开终端运行下列 worker 消费归档请求。保存二进制附件时使用与 Web 服务相同的存储配置。任务状态可在工作台查看。停止 worker 使用 Ctrl+C。已有试点来源 worker 已注册此处理器。
 
 ```powershell
 uv run --locked --env-file .env python -m app.worker --lease-seconds 1200 --handler DWS_EMPLOYEE_ARCHIVE=app.dingtalk.employee.archive:handle_selection
@@ -106,7 +183,7 @@ uv run --locked --env-file .env python -m app.worker --lease-seconds 1200 --hand
 | [来源运维 Compose](./deploy/compose.source-ops.yaml) | 按批准清单排程、对账并记录授权到期、积压和失败告警 |
 | [来源排程清单样例](./deploy/source-schedule.example.json) | 声明采集范围 ID、起始时间、窗口长度和延迟 |
 
-本地启动命令提供登录、目录和健康检查。完整的上传、预览及来源采集还需私有 OSS、相应 worker 和获准来源账号。部署时由环境配置注入实际凭据。启用钉钉扫码前需登记企业应用及回调地址。线上 Web 入口使用 HTTPS，并将 `KB_PUBLIC_ORIGIN` 设为用户实际访问的站点。
+本机开发可使用[本地文件上传](#本地文件上传)。测试和生产环境需配置私有 OSS 和相应的后台进程，来源采集还需获准的来源账号。部署时由环境配置注入实际凭据。启用钉钉扫码前需登记企业应用及回调地址。线上 Web 入口使用 HTTPS，并将 `KB_PUBLIC_ORIGIN` 设为用户实际访问的站点。
 
 增量发现任务耗尽重试后，从采集工作台按原窗口补跑。处理失败时，使用任务 ID、错误码和 `traceId` 核对后台日志。
 

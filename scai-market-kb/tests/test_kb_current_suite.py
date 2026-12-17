@@ -15,6 +15,7 @@ MODULES = (
     "test_access_lifecycle",
     "test_worker_registry",
     "test_storage_recovery",
+    "test_local_storage",
     "test_search_period",
     "test_workbuddy_local_naming",
     "test_version_processing",
@@ -24,6 +25,7 @@ MODULES = (
     "test_mcp_capabilities",
     "test_agent_document_read",
     "test_agent_actions",
+    "test_personal_tags",
 )
 
 

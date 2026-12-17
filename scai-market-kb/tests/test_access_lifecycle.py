@@ -48,6 +48,48 @@ class AccessLifecycleTests(unittest.TestCase):
         self.assertEqual(status.data["state"], "COMPLETED", status.body)
         return status.data
 
+    def test_folders_first_across_spaces_children_and_page_boundaries(self):
+        app = self.new_app()
+        admin = app.admin_client()
+        park = app.space_id("park-p")
+        app.set_space_roles(admin, app.admin_user_id, {park: "SPACE_ADMIN"})
+        personal = admin.post("/api/v1/me/personal-space").data["id"]
+
+        def populate(space, parent=None):
+            folder_ids = []
+            for title in ("Z-folder", "Y-folder"):
+                created = admin.idempotent(
+                    "POST", f"/api/v1/spaces/{space}/folders", {"title": title, "parentId": parent},
+                )
+                self.assertEqual(created.status, 201, created.body)
+                folder_ids.append(created.data["id"])
+            for title in ("B.txt", "A.txt"):
+                self.upload_and_verify(app, admin, space, title, b"sample", parentId=parent)
+            return folder_ids[0]
+
+        def pages(path, limit):
+            rows = []
+            cursor = None
+            while True:
+                url = path + ("&" if "?" in path else "?") + f"limit={limit}"
+                response = admin.get(url + (f"&cursor={cursor}" if cursor else ""))
+                self.assertEqual(response.status, 200, response.body)
+                rows.extend(response.data["items"])
+                self.assertEqual(len(rows), len({item["id"] for item in rows}))
+                cursor = response.data["nextCursor"]
+                if not cursor:
+                    return [item["title"] for item in rows]
+
+        expected = ["Y-folder", "Z-folder", "A.txt", "B.txt"]
+        for space in (personal, park):
+            parent = populate(space)
+            populate(space, parent)
+            path = f"/api/v1/spaces/{space}/items"
+            self.assertEqual(pages(path, 2), expected)
+            self.assertEqual(pages(f"{path}?parentId={parent}", 1), expected)
+            self.assertEqual(pages(f"{path}?kinds=DOCUMENT", 1), expected[2:])
+        self.assertEqual(pages("/api/v1/items?rootOnly=true", 3), [title for title in expected for _ in range(2)])
+
     def test_revoke_while_verifying(self):
         app = self.new_app()
         admin = app.admin_client()

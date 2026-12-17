@@ -5,7 +5,7 @@
 | Jenkins 任务 | 从仓库根目录填写 Script Path | 用途 |
 | --- | --- | --- |
 | 已有 `scai-market-kb-image-build-and-push` | `scai-market-kb/Jenkinsfile` | 构建镜像并推送到阿里云 ACR，保留原任务 |
-| 建议新建 `scai-market-kb-test-deploy` | [`scai-market-kb/Jenkinsfile.test`](./Jenkinsfile.test) | 手动选择测试标签，本机构建、回归、预检，按所选模式部署。无需 ACR 或 SSH 密码 |
+| 测试部署任务（示例名 `scai-market-kb-test-deploy`） | [`scai-market-kb/Jenkinsfile.test`](./Jenkinsfile.test) | 从全部远程标签中选择版本，本机构建、回归、预检，按所选模式部署。无需 ACR 或 SSH 密码 |
 
 ## 1. 测试机现场记录
 
@@ -25,7 +25,7 @@
 
 ## 2. 一次性准备
 
-1. 将本次文件合入受保护的流水线分支。给审核过的目标提交打 `kb-test-*` 标签，例如 `kb-test-20261216-01`。这是本任务约定的示例，需实际推送到 Gitee 后才会列出。标签所指版本须包含 `scai-market-kb/tests/run_kb_checks.py`、网页测试及完整构建文件。限制测试标签的创建、改写和 Jenkins 构建权限，只有受信任的代码才能接触 Docker 和测试库。
+1. 将流水线文件推送到 Gitee 的 `test` 分支。任务列出仓库中所有远程标签，不限制名称前缀或所属分支。请只选择审核过的提交，并限制标签创建、改写和 Jenkins 构建权限。旧标签也会列出，但所选版本须包含 `scai-market-kb/tests/run_kb_checks.py`、网页测试和完整构建文件才能通过构建。
 2. 选用**测试机本机**的 Linux Jenkins 节点，给它添加专用标签 `scai-kb-test`。节点要使用本机 Docker，能访问 Gitee、Python 和系统软件源。现场已见 Jenkins 服务运行、`jenkins` 在 docker 组、Compose v5.3.1、Node.js v20.20.2、`postgres:18` 本地镜像，以及 Git、Git Parameter、Declarative Pipeline 插件。节点标签与新任务需另配。
 3. 在该节点用 Jenkins 运行账号检查工具。Python 用例在候选镜像里跑，临时 PostgreSQL 仅与测试容器共享回环网络，不开放端口，无需给 Jenkins 配业务数据库密码。
 
@@ -51,9 +51,13 @@
    jenkins ALL=(root) NOPASSWD: /usr/local/sbin/scai-kb-test-deploy
    ```
 
-5. 在 Jenkins 新建 **Pipeline** 任务，选择 **Pipeline script from SCM**，SCM 选 Git。仓库填 `https://gitee.com/songchengyanyi/scai-ai-features.git`，使用已有 Gitee 只读凭据。Branch Specifier 填 `*/master`（合入后），Script Path 填 `scai-market-kb/Jenkinsfile.test`。不配自动触发。首次「立即构建」只刷新参数，之后使用「参数化构建」。任务分支决定读取哪份流水线，`TAG` 决定发布哪版业务代码。
+5. 在 Jenkins 的 **Pipeline** 任务中选择 **Pipeline script from SCM**，SCM 选 Git。仓库填 `https://gitee.com/songchengyanyi/scai-ai-features.git`，使用已有 Gitee 只读凭据。Branch Specifier 填 `test`，Script Path 填 `scai-market-kb/Jenkinsfile.test`。不配自动触发。首次「立即构建」只刷新参数。已有任务更新流水线后，先勾选 `REFRESH_ONLY` 运行一次，再重新打开「参数化构建」，使新的标签列表设置生效。
 
 ## 3. 每次发布
+
+打开或刷新「参数化构建」页面时，Git Parameter 插件从 Gitee 查询全部标签。页面打开后才推送的标签，重新加载页面即可看到。日常构建无需先勾选 `REFRESH_ONLY`。
+
+选择 `TAG` 后，流水线在检出时同步全部远程标签，清理远程已删除的本地标签，并核对所选标签和实际检出的提交。若标签已删除，构建会停止。若标签被移动，按本次同步时的提交构建。任务只构建所选标签，不会逐个发布所有标签。
 
 | 参数 | 实际行为 |
 | --- | --- |
@@ -85,7 +89,7 @@ curl --noproxy '*' --cacert private/tls/server.crt -fsS --max-time 15 https://19
 
 | 故障发生时点 | 处理方式 |
 | --- | --- |
-| 参数列表空、无法调度或预检失败 | 核对标签前缀、目标提交是否含测试、节点标签、Docker 权限和固定脚本安装。未停服，保留现有服务 |
+| 参数列表空、无法调度或预检失败 | 核对远程是否有标签、Gitee 只读凭据、目标提交是否含测试、节点标签、Docker 权限和固定脚本安装。未停服，保留现有服务 |
 | 已停服、尚未调用迁移 | 脚本遇错会尝试以原目录和原镜像恢复两项服务。核对健康响应和文件处理。主机宕机或强制终止可能无法执行恢复逻辑 |
 | 已开始迁移或迁移后启动失败 | 可能部分 SQL 已提交。保留备份和发布目录，暂停写入，核对实际版本并优先修复目标版本。脚本不自动降级或恢复共享数据库 |
 

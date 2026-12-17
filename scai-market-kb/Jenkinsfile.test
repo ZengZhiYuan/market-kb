@@ -1,5 +1,5 @@
 // 测试机独立任务。配置、权限和恢复步骤见 JENKINS-TEST.md。
-// 从受保护的分支加载本文件，只允许发布审核过的测试标签。
+// 从 test 分支加载本文件。所有远程标签均可选，发布前请确认对应提交已审核。
 pipeline {
     agent { label 'scai-kb-test' }
     options {
@@ -8,10 +8,10 @@ pipeline {
         buildDiscarder(logRotator(numToKeepStr: '20'))
     }
     parameters {
-        gitParameter(name: 'TAG', type: 'PT_TAG', tagFilter: 'kb-test-*',
+        gitParameter(name: 'TAG', type: 'PT_TAG', tagFilter: '*',
                      sortMode: 'DESCENDING_SMART', selectedValue: 'NONE',
                      quickFilterEnabled: true, listSize: '0', defaultValue: '',
-                     description: '选择已审核的 kb-test-* 标签。留空只刷新参数。')
+                     description: '从 Gitee 全部标签中选择已审核的版本。留空只刷新参数。')
         booleanParam(name: 'REFRESH_ONLY', defaultValue: false, description: '只刷新参数')
         choice(name: 'MODE', choices: ['CHECK', 'DEPLOY', 'MIGRATE_AND_DEPLOY'],
                description: '默认只构建、测试和预检。DEPLOY 要求数据库已就绪。最后一项会停服、备份并执行待应用的迁移。')
@@ -24,19 +24,25 @@ pipeline {
         stage('测试机发布') {
             when { expression { !params.REFRESH_ONLY && params.TAG?.trim() } }
             stages {
-                stage('检出并核对标签') {
+                stage('同步全部远程标签并检出所选版本') {
                     steps {
                         script {
-                            if (!(params.TAG ==~ /kb-test-[A-Za-z0-9][A-Za-z0-9_.-]{0,100}/)) {
-                                error '仅接受 kb-test- 开头的测试标签'
-                            }
+                            sh 'git check-ref-format "refs/tags/$TAG"'
+                            // 复用任务的 Gitee 凭据，强制同步全部标签，包括已移动的标签。
+                            def remote = scm.userRemoteConfigs[0]
                             checkout([$class: 'GitSCM',
                                       branches: [[name: "refs/tags/${params.TAG}"]],
-                                      userRemoteConfigs: scm.userRemoteConfigs,
+                                      userRemoteConfigs: [[url: remote.url, credentialsId: remote.credentialsId,
+                                                           refspec: '+refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*']],
                                       extensions: [[$class: 'PruneStaleTag', pruneTags: true],
                                                    [$class: 'CleanCheckout']]])
                             env.REVISION = sh(returnStdout: true, script: 'git rev-parse HEAD').trim()
-                            sh 'test "$(git rev-parse --verify "refs/tags/$TAG^{commit}")" = "$REVISION"'
+                            sh '''
+                                set -eu
+                                selected=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+                                test "$selected" = "$REVISION"
+                                echo "已核对远程标签 $TAG，提交 $REVISION"
+                            '''
                             env.KB_CANDIDATE = "scai-market-kb:test-${env.REVISION.take(12)}-j${env.BUILD_NUMBER}"
                             currentBuild.description = "${params.MODE} / ${params.TAG} / ${env.REVISION.take(12)}"
                         }

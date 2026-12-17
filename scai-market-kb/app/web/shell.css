@@ -1,0 +1,324 @@
+/* 统一顶部壳层与各页面在壳层内的布局。顶部品牌、搜索和账号信息跨页面保持不动。 */
+.kb-shell {
+  --shell-header-height: 68px;
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  background: var(--white);
+}
+.kb-shell.kb-booting #view-root { visibility: hidden; }
+
+/* 固定在顶部的公共栏 */
+.kb-shell .site-header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: block;
+  width: 100%;
+  max-width: none;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  background: var(--white);
+  border-bottom: 1px solid var(--line);
+}
+.site-header-inner {
+  display: flex;
+  align-items: center;
+  gap: 8px 20px;
+  width: 100%;
+  max-width: var(--secondary-width, 1440px);
+  min-height: var(--shell-header-height);
+  margin-inline: auto;
+  padding: 8px var(--secondary-gutter, 32px);
+}
+.kb-shell .site-header .brand { flex: none; }
+.kb-shell .search-form {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 900px;
+  margin-inline: auto;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.kb-shell .search {
+  position: relative;
+  flex: 1 1 240px;
+  min-width: 140px;
+  max-width: 560px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border-radius: 12px;
+  background: var(--white);
+  font-size: 1rem;
+}
+.kb-shell .search .icon {
+  position: absolute;
+  inset-inline-start: 12px;
+  width: 20px;
+  height: 20px;
+  pointer-events: none;
+  color: var(--muted);
+}
+.kb-shell .search input {
+  width: 100%;
+  height: 40px;
+  min-width: 0;
+  padding: 0 12px 0 42px;
+  border: 1px solid var(--field-edge);
+  border-radius: 12px;
+  background: var(--white);
+  color: var(--ink);
+}
+.kb-shell .search-period {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.kb-shell .search-period-label { white-space: nowrap; }
+.kb-shell .search-period input {
+  flex: 0 1 128px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--white);
+  color: var(--ink);
+  font-size: 12px;
+}
+.kb-shell .account {
+  flex: none;
+  margin-inline-start: auto;
+  justify-self: auto;
+}
+.kb-shell .profile { min-height: 40px; }
+.kb-shell .account-actions {
+  --bs-dropdown-min-width: 176px;
+  position: absolute;
+  z-index: 40;
+  top: 100%;
+  right: 0;
+  left: auto;
+  min-width: 176px;
+  margin-top: 4px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--white);
+  box-shadow: 0 12px 32px -12px rgb(24 43 60 / 24%);
+}
+.kb-shell .account-actions .dropdown-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font-weight: 500;
+  text-align: start;
+  white-space: nowrap;
+}
+.kb-shell .account-actions .dropdown-item:is(:hover, :focus-visible) { background: var(--hover); }
+.kb-shell .account-actions .dropdown-item[aria-current="page"] {
+  background: var(--selected);
+  color: var(--accent-hover);
+  font-weight: 600;
+}
+
+/* 顶部栏以下的视图容器 */
+.shell-view-root {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.shell-view-root > .view-panel {
+  flex: 1;
+  min-width: 0;
+}
+.view-panel[data-view="workspace"] { display: flex; flex-direction: column; }
+.view-panel[data-view="workspace"] > .workspace { flex: 1; }
+.shell-view-error {
+  max-width: 720px;
+  margin: 32px auto;
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
+}
+
+/* 工作台：固定侧栏，内容区独立滚动，顶部栏始终可用 */
+@media (min-width: 901px) {
+  .kb-app .workspace {
+    min-height: calc(100dvh - var(--shell-header-height));
+    align-items: start;
+  }
+  .kb-app .sidebar {
+    position: sticky;
+    top: var(--shell-header-height);
+    align-self: start;
+    height: calc(100dvh - var(--shell-header-height));
+    overflow-y: auto;
+  }
+}
+
+/* 我的账号：内容卡片与快捷入口分栏，快捷入口滚动时保持在视野内 */
+.kb-identity .identity-main { margin: 28px auto 64px; }
+.kb-identity .identity-main:has(#guest:not([hidden])) { margin-top: 48px; }
+.kb-identity .identity-main:has(#admin-users:not([hidden])) { margin-top: 24px; }
+.kb-identity .profile-identity {
+  padding: 20px 24px;
+  box-shadow: 0 1px 2px rgb(24 43 60 / 4%);
+}
+.kb-identity .profile-layout { gap: 24px; }
+.kb-identity .profile-panel {
+  overflow: hidden;
+  background: var(--white);
+  box-shadow: 0 1px 2px rgb(24 43 60 / 4%);
+}
+.kb-identity .profile-panel-heading { background: var(--surface); }
+.kb-identity .profile-links, #profile-space-rows { border-top: 1px solid var(--line); }
+@media (min-width: 901px) {
+  .kb-identity .profile-layout > .profile-panel:last-child {
+    position: sticky;
+    top: calc(var(--shell-header-height) + 24px);
+  }
+}
+
+/* 员工账号管理：左侧纵向栏目代替横向标签，切换更方便 */
+.kb-identity .account-workspace {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+.kb-identity .account-workspace .nav-tabs {
+  position: sticky;
+  top: calc(var(--shell-header-height) + 24px);
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--white);
+}
+.kb-identity .account-workspace .nav-link {
+  width: 100%;
+  border: 0;
+  border-radius: 8px;
+  padding: 10px 12px;
+  color: var(--muted);
+  background: transparent;
+  text-align: start;
+}
+.kb-identity .account-workspace .nav-link:not(.active):hover { background: var(--wash); color: var(--ink); }
+.kb-identity .account-workspace .nav-link.active {
+  color: var(--accent-hover);
+  background: var(--selected);
+  box-shadow: inset 3px 0 var(--accent);
+  font-weight: 600;
+}
+.kb-identity .account-workspace .tab-content { min-width: 0; }
+.kb-identity .account-workspace .tab-pane { padding-top: 0; }
+
+/* 空间设置：返回入口并入页面标题，操作保持在标题右侧 */
+.kb-settings { background: var(--surface); }
+.kb-settings .settings-page {
+  width: min(100%, 1280px);
+  margin: 28px auto 64px;
+  padding-inline: var(--secondary-gutter);
+}
+.kb-settings .secondary-page-heading { margin-bottom: 20px; }
+.kb-settings .settings-title { align-items: center; gap: 12px; }
+.kb-settings .settings-title #back-space {
+  flex: none;
+  min-height: 36px;
+  padding-inline: 10px;
+  gap: 4px;
+}
+.kb-settings .settings-title h1 { font-size: 26px; line-height: 1.25; }
+.kb-settings .settings-title #space-name { align-self: center; }
+.kb-settings .library-surface, .kb-settings #naming-form { box-shadow: var(--settings-shadow); }
+
+/* 钉钉工作台：与工作台一致的侧栏结构和滚动体验 */
+.kb-dingtalk .secondary-workspace {
+  flex: 1;
+  width: 100%;
+  max-width: var(--secondary-width);
+  margin-inline: auto;
+  grid-template-columns: 224px minmax(0, 1fr);
+}
+.kb-dingtalk .content { padding: 28px var(--secondary-gutter) 64px; }
+@media (min-width: 901px) {
+  .kb-dingtalk .secondary-workspace { min-height: calc(100dvh - var(--shell-header-height)); }
+  .kb-dingtalk .sidebar {
+    position: sticky;
+    top: var(--shell-header-height);
+    align-self: start;
+    height: calc(100dvh - var(--shell-header-height));
+    padding: 24px 16px;
+    overflow-y: auto;
+    background: var(--surface);
+    border-inline-end: 1px solid var(--line-soft);
+  }
+}
+
+/* 资料引用详情：保持窄栏阅读 */
+.kb-identity #citation { margin-top: 8px; }
+.kb-identity .citation-view .secondary-page-heading { margin-bottom: 16px; }
+.kb-identity #citation-excerpt { box-shadow: 0 1px 2px rgb(24 43 60 / 4%); }
+
+@media (max-width: 1180px) {
+  .kb-shell .search-period-label { display: none; }
+}
+@media (max-width: 900px) {
+  .kb-identity .account-workspace { display: block; }
+  .kb-identity .account-workspace .nav-tabs {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-bottom: 12px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .kb-identity .account-workspace .nav-link { width: auto; padding: 10px 14px; }
+  .kb-identity .account-workspace .nav-link.active {
+    background: var(--selected);
+    box-shadow: inset 0 -2px var(--accent);
+  }
+  .kb-dingtalk .secondary-workspace { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+  .kb-dingtalk .content { padding: 20px var(--secondary-gutter) 48px; }
+}
+@media (max-width: 820px) {
+  .site-header-inner { flex-wrap: wrap; padding-block: 8px; gap: 8px 12px; }
+  .kb-shell .brand { order: 1; }
+  .kb-shell .account { order: 2; }
+  .kb-shell .search-form { order: 3; flex: 1 0 100%; max-width: none; margin-inline: 0; }
+  .kb-shell .search { max-width: none; }
+}
+@media (max-width: 560px) {
+  .kb-shell .search-form { flex-wrap: wrap; }
+  .kb-shell .search { flex-basis: 100%; max-width: none; }
+  .kb-shell .search-period { flex: 1 1 100%; }
+  .kb-shell .search-period input { flex: 1; }
+  .kb-identity .identity-main { margin-top: 20px; }
+  .kb-settings .settings-page { margin-top: 20px; padding-inline: 16px; }
+  .kb-settings .settings-title { gap: 8px; }
+  .kb-settings .settings-title h1 { font-size: 22px; }
+  .kb-settings .secondary-page-heading { align-items: flex-start; }
+}

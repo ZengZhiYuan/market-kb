@@ -11,15 +11,14 @@
 .dws-archive-head h2 .icon, #staff-title .icon {
   color: var(--dws-accent);
 }
-#actor { max-width: 48%; color: var(--dws-accent); overflow-wrap: anywhere; }
-.sidebar { background: white; border-right: 1px solid var(--dws-line); }
-.sidebar-nav { gap: 4px; }
-.sidebar-nav :is(button,a) { gap: 10px; color: var(--dws-muted); }
-.sidebar-nav [aria-current=true] { background: var(--dws-tint); color: var(--dws-accent); }
-.content { padding: clamp(20px, 2.4vw, 40px); }
+.kb-dingtalk .sidebar { background: white; border-right: 1px solid var(--dws-line); }
+.kb-dingtalk .sidebar-nav { gap: 4px; }
+.kb-dingtalk .sidebar-nav :is(button,a) { gap: 10px; color: var(--dws-muted); }
+.kb-dingtalk .sidebar-nav [aria-current=true] { background: var(--dws-tint); color: var(--dws-accent); }
+.kb-dingtalk .content { padding: clamp(20px, 2.4vw, 40px); }
 .dws-page-heading { gap: 8px 20px; }
 .dws-context { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; }
-.content:has(#content[hidden]) .dws-context { display: none; }
+.kb-dingtalk .content:has(#content[hidden]) .dws-context { display: none; }
 #current-owner { color: var(--dws-accent); font-weight: 600; }
 #end-delegation { background: white; border: 1px solid var(--dws-line); min-height: 32px; }
 .dws-error-bar {
@@ -467,13 +466,13 @@
 #staff td:last-child { min-width: 160px; }
 
 @media (max-width: 900px) {
-  .workspace { display: block; }
-  .sidebar { padding: 6px 14px; border-right: 0; border-bottom: 1px solid var(--dws-line); }
-  .sidebar-nav { display: flex; gap: 4px; overflow-x: auto; }
-  .sidebar-nav :is(button,a) { flex: none; min-height: 37px; padding: 6px 9px; }
+  .kb-dingtalk .workspace { display: block; }
+  .kb-dingtalk .sidebar { padding: 6px 14px; border-right: 0; border-bottom: 1px solid var(--dws-line); }
+  .kb-dingtalk .sidebar-nav { display: flex; gap: 4px; overflow-x: auto; }
+  .kb-dingtalk .sidebar-nav :is(button,a) { flex: none; min-height: 37px; padding: 6px 9px; }
 }
 @media (max-width: 700px) {
-  .content { padding: 16px 12px 32px; }
+  .kb-dingtalk .content { padding: 16px 12px 32px; }
   .dws-page-heading { align-items: start; margin-bottom: 12px; }
   .dws-context { flex-wrap: wrap; }
   #categories { padding: 4px 6px 0; }

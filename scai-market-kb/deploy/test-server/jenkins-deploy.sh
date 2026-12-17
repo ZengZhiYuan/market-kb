@@ -1,0 +1,191 @@
+#!/bin/bash
+# 由管理员审阅后固定安装。不要让 sudo 直接运行 Jenkins 工作区内的文件。
+set -euo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+die() { echo "$*" >&2; exit 1; }
+[[ $EUID == 0 && $# == 5 ]] || die '需要管理员身份和 5 个参数'
+mode=$1 rev=$2 build=$3 id=$4 manifest=$5
+[[ $mode =~ ^(CHECK|DEPLOY|MIGRATE_AND_DEPLOY)$ && $rev =~ ^[0-9a-f]{40}$ &&
+   $build =~ ^[0-9]{1,15}$ && $id =~ ^sha256:[0-9a-f]{64}$ &&
+   $manifest =~ ^[0-9a-f]{64}$ ]] || die '参数格式不正确'
+
+private=/opt/scai-kb-test/private
+project=/opt/scai-kb-test/repo-master/scai-market-kb/deploy
+image=scai-market-kb:test-${rev:0:12}-j$build
+api=scai-kb-test-api-1
+worker=scai-kb-test-file-worker-1
+cd "$private"
+exec 9>"$private/.knowledge-cutover.lock"
+flock -n 9 || die '另一次发布正在进行'
+# 不继承 Jenkins 的 Docker 上下文、Compose 变量或工作区 .env。
+engine() { env -i PATH="$PATH" HOME=/root docker "$@"; }
+label() { engine inspect -f "{{index .Config.Labels \"com.docker.compose.project.$2\"}}" "$1"; }
+old_yaml=$(label "$api" config_files)
+old_env=$(label "$api" environment_file)
+old=${old_yaml%/*}
+[[ $old =~ ^/opt/scai-kb-test/private/release-[a-zA-Z0-9-]+$ &&
+   $old_yaml == "$old/compose.pilot.yaml" && $old_env == "$old/deploy.env" &&
+   $(label "$api" working_dir) == "$project" && -d $project ]] || die '当前发布路径异常'
+[[ $(sha256sum "$old_yaml" | cut -d' ' -f1) == "$manifest" ]] ||
+    die '标签与当前 Compose 文件不同，请先审核部署配置变更'
+[[ $(engine ps --filter label=com.docker.compose.project=scai-kb-test --format '{{.Names}}' | sort) == "$api"$'\n'"$worker" ]] ||
+    die '运行中的服务与预期不符，需要人工核查'
+old_image=$(sed -n 's/^KB_IMAGE=//p' "$old_env")
+[[ $old_image =~ ^scai-market-kb:test-[a-zA-Z0-9_.-]+$ && $old_image != "$image" ]] || die '旧镜像标签异常'
+old_id=$(engine image inspect -f '{{.Id}}' "$old_image")
+for service in "$api" "$worker"; do
+    [[ $(label "$service" config_files) == "$old_yaml" &&
+       $(label "$service" environment_file) == "$old_env" &&
+       $(engine inspect -f '{{.Image}}' "$service") == "$old_id" ]] || die '旧配置与运行容器不一致'
+done
+[[ $(engine image inspect -f '{{.Id}}' "$image") == "$id" &&
+   $(engine image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$id") == "$rev" ]] ||
+    die '候选镜像与测试通过的镜像或提交不符'
+echo "原发布目录 $old，原镜像 $old_image ($old_id)"
+echo "目标 $image ($id)，提交 $rev"
+
+compose_at() {
+    local dir=$1
+    shift
+    engine compose --project-directory "$project" -p scai-kb-test --profile ops \
+        --env-file "$dir/deploy.env" -f "$dir/compose.pilot.yaml" "$@"
+}
+release=$(mktemp -d "$private/release-${rev:0:7}-XXXXXX")
+echo "本次目录 $release"
+cp "$old_yaml" "$release/compose.pilot.yaml"
+sed "s|^KB_IMAGE=.*|KB_IMAGE=$image|" "$old_env" > "$release/deploy.env"
+compose() { compose_at "$release" "$@"; }
+compose config --quiet
+
+# 仅从内存里的 Compose 配置核对服务和数据库，不输出原文。
+# 只有备份阶段才把连接参数通过匿名管道传给临时 pg_dump 容器。
+db_config() {
+    compose config --format json | python3 -c '
+import json, sys
+from urllib.parse import urlsplit, unquote
+services = json.load(sys.stdin)["services"]
+targets = set()
+for name in ("api", "file-worker", "ops"):
+    service = services[name]
+    env = service["environment"]
+    if service["image"] != sys.argv[1] or env["KB_DATABASE_SCHEMA"] != "scai-market-kb":
+        sys.exit("镜像或 Schema 不符合测试环境")
+    url = urlsplit(env["DATABASE_URL"])
+    if (url.scheme not in ("postgres", "postgresql") or not url.hostname or
+        url.path != "/songcheng-new" or url.query or url.fragment):
+        sys.exit("数据库目标或连接选项变化，需要人工核查")
+    targets.add((url.hostname, url.port or 5432))
+if len(targets) != 1 or services["api"]["environment"].get("KB_URL_PREFIX") != "/knowledge":
+    sys.exit("服务的数据库地址不一致或入口变化")
+if sys.argv[2] == "backup":
+    # 循环最后一项为 ops，使用独立运维账号。
+    values = [url.hostname, str(url.port or 5432), unquote(url.username or ""), unquote(url.password or "")]
+    if any(not x or len(x.splitlines()) != 1 or x != x.strip() for x in values):
+        sys.exit("无法安全传递数据库参数")
+    print(*values, sep=chr(10))
+' "$image" "$1"
+}
+db_config check
+migrate() {
+    compose run --rm -T --no-deps --pull never ops python -m app.migrate \
+        --expected-database songcheng-new --expected-schema scai-market-kb "$@"
+}
+check_schema() {
+    migrate --check 2>&1 | tee "$release/$1.log"
+    local summary
+    summary=$(grep 'migration_checked database=songcheng-new schema=scai-market-kb ' "$release/$1.log")
+    [[ $summary =~ applied=([0-9]+)[[:space:]]total=([0-9]+)$ ]] || die '无法确认迁移版本'
+    applied=${BASH_REMATCH[1]} total=${BASH_REMATCH[2]}
+}
+health() {
+    curl --noproxy '*' --cacert "$private/tls/server.crt" -fsS --max-time 15 \
+        https://193.1.2.20/knowledge/healthz | python3 -c '
+import json, sys
+h = json.load(sys.stdin)
+sys.exit(0 if (h.get("status"), h.get("database"), h.get("schemaVersion")) ==
+              ("ok", "ready", int(sys.argv[1])) else 1)' "$1"
+}
+check_schema precheck
+before=$applied
+target=$total
+health "$before" || die '旧服务健康检查失败，取消发布'
+echo "数据库 $before → $target"
+if [[ $mode == CHECK ]]; then
+    echo '预检结束，未停服、未迁移、未切换镜像'
+    exit 0
+fi
+if (( before != target )); then
+    [[ $mode == MIGRATE_AND_DEPLOY ]] || die '有待应用的迁移，DEPLOY 已在停服前退出'
+    engine image inspect postgres:18 >/dev/null
+    [[ -d $private/backups && -w $private/backups ]] || die '备份目录不可写'
+fi
+
+backup() {
+    local dump table
+    dump=$(mktemp "$private/backups/scai-market-kb-$before-XXXXXXXX.dump")
+    echo "备份 $dump"
+    db_config backup | engine run --rm -i --pull never --entrypoint sh postgres:18 -ec '
+        IFS= read -r PGHOST
+        IFS= read -r PGPORT
+        IFS= read -r PGUSER
+        IFS= read -r PGPASSWORD
+        export PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE=songcheng-new PGCONNECT_TIMEOUT=10
+        exec pg_dump --no-password --format=custom --schema=scai-market-kb
+    ' > "$dump"
+    local restore=(run --rm -i --pull never --network none --entrypoint pg_restore postgres:18)
+    engine "${restore[@]}" --list < "$dump" > "$dump.list"
+    for table in schema_migrations kb_item kb_version kb_blob upload_session outbox_event; do
+        grep -Fq "TABLE DATA scai-market-kb $table " "$dump.list" || die "备份缺表 $table"
+    done
+    engine "${restore[@]}" --file=/dev/null < "$dump"
+    sha256sum "$dump" > "$dump.sha256"
+    sha256sum -c "$dump.sha256"
+}
+
+may_restore=yes
+on_exit() {
+    local rc=$?
+    trap - EXIT
+    if (( rc != 0 )); then
+        if [[ $may_restore == yes ]]; then
+            echo '尚未执行迁移，尝试恢复原服务' >&2
+            if compose_at "$old" up -d --no-deps --no-build --pull never --wait --wait-timeout 120 api file-worker &&
+               health "$before"; then
+                echo '原服务已启动并通过健康检查' >&2
+            else
+                echo '原服务恢复未通过检查，请立即人工处理' >&2
+            fi
+        else
+            echo "已进入迁移阶段，请核对实际数据库版本并人工恢复。发布目录 $release" >&2
+        fi
+    fi
+    exit "$rc"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+compose_at "$old" stop api file-worker
+if (( before != target )); then
+    backup
+    may_restore=no
+    migrate
+    check_schema postcheck
+    [[ $applied == "$target" && $total == "$target" ]] || die '迁移未达到目标版本'
+fi
+start_service() {
+    compose up -d --no-deps --no-build --pull never --wait --wait-timeout 120 "$1"
+    [[ $(engine inspect -f '{{.Image}}' "scai-kb-test-$1-1") == "$id" ]] || die '运行镜像不符'
+}
+start_service api
+health "$target"
+start_service file-worker
+for i in {1..30}; do
+    if engine logs --tail 100 "$worker" 2>&1 | grep -E 'outbox_worker_started.*CLASSIFY_UPLOAD.*CONSOLIDATE_UPLOAD' >/dev/null &&
+       [[ $(engine inspect -f '{{.State.Running}}' "$worker") == true ]]; then
+        echo "发布成功 $image，数据库版本 $target"
+        exit 0
+    fi
+    sleep 1
+done
+die '文件进程启动未通过检查'

@@ -26,7 +26,7 @@
 ## 2. 一次性准备
 
 1. 将流水线文件推送到 Gitee 的 `test` 分支。任务列出仓库中所有远程标签，不限制名称前缀或所属分支。请只选择审核过的提交，并限制标签创建、改写和 Jenkins 构建权限。旧标签也会列出，但所选版本须包含 `scai-market-kb/tests/run_kb_checks.py`、网页测试和完整构建文件才能通过构建。
-2. 选用**测试机本机**的 Linux Jenkins 节点，给它添加专用标签 `scai-kb-test`。节点要使用本机 Docker，能访问 Gitee、Python 和系统软件源。现场已见 Jenkins 服务运行、`jenkins` 在 docker 组、Compose v5.3.1、Node.js v20.20.2、`postgres:18` 本地镜像，以及 Git、Git Parameter、Declarative Pipeline 插件。节点标签与新任务需另配。
+2. 复用**测试机本机** Jenkins 节点已有的 `linux-docker` 标签。节点要使用本机 Docker，能访问 Gitee、Python 和系统软件源。现场已见 Jenkins 服务运行、`jenkins` 在 docker 组、Compose v5.3.1、Node.js v20.20.2、`postgres:18` 本地镜像，以及 Git、Git Parameter、Declarative Pipeline 插件。若以后有多个节点共用该标签，请为此任务指定测试机专用标签，避免任务被调度到其他机器。
 3. 在该节点用 Jenkins 运行账号检查工具。Python 用例在候选镜像里跑，临时 PostgreSQL 仅与测试容器共享回环网络，不开放端口，无需给 Jenkins 配业务数据库密码。
 
    ```bash

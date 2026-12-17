@@ -1,7 +1,7 @@
 // 测试机独立任务。配置、权限和恢复步骤见 JENKINS-TEST.md。
 // 从 test 分支加载本文件。所有远程标签均可选，发布前请确认对应提交已审核。
 pipeline {
-    agent { label 'scai-kb-test' }
+    agent { label 'linux-docker' }
     options {
         skipDefaultCheckout(true)
         disableConcurrentBuilds()

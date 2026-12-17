@@ -124,11 +124,11 @@ class SearchPeriodTests(unittest.TestCase):
         self.assertEqual(meeting_hit["citation"]["startMs"], 60000)
         self.assertEqual(meeting_hit["citation"]["endMs"], 65000)
         self.assertIn("startMs=60000", meeting_hit["citation"]["path"])
-        # 仅结束日期（次日零点不含）覆盖当天全部内容。
+        # 只有结束日期时，前一天也在范围内，次日零点不含。
         to_only = self.search(self.admin, to=shanghai(2026, 12, 17).isoformat())
         self.assertEqual(to_only.status, 200, to_only.body)
         to_ids = {entry["itemId"] for entry in to_only.data["items"]}
-        self.assertEqual(to_ids, expected)
+        self.assertEqual(to_ids, expected | {prev_item["itemId"]})
         # 仅开始日期从次日零点起：包含次日零点，不含前一天。
         from_only = self.search(self.admin, **{"from": self.next_day.isoformat()})
         self.assertEqual(from_only.status, 200, from_only.body)

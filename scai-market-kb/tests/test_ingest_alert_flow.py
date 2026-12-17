@@ -111,7 +111,15 @@ class IngestAlertFlowTests(unittest.TestCase):
         query += " ORDER BY created_at,id"
         return self.app.query(query, parameters)
 
+    def assert_auth_error(self, response, code, reason):
+        # 内部原因只记入服务端日志，按本次请求的 traceId 核对，不能泄露给用户。
+        self.assertEqual(response.error["code"], code)
+        self.assertNotIn("reason", response.error)
+        expected = f"trace_id={response.body['traceId']} reason={reason} "
+        self.assertTrue(any(expected in line for line in self.auth_logs.output), expected)
+
     def test_alerts_sweep_ack_replay_and_recovery(self):
+        self.auth_logs = self.enterContext(self.assertLogs("app.web_auth", level="WARNING"))
         connection_id = self.new_connection("tenant-lifecycle")
         scope = self.new_scope(connection_id, self.park, cursor={"checkpoint": "keep"})
         start = self.now - timedelta(hours=2)
@@ -171,9 +179,11 @@ class IngestAlertFlowTests(unittest.TestCase):
 
         bad_status = self.admin.get(f"/api/v1/admin/ingest-alerts?status=UNKNOWN")
         self.assertEqual(bad_status.status, 400)
-        self.assertEqual(bad_status.error["reason"], "INGEST_ALERT_STATUS_INVALID")
-        self.assertEqual(self.admin.get("/api/v1/admin/ingest-alerts?limit=0").status, 422)
-        self.assertEqual(self.admin.get("/api/v1/admin/ingest-alerts?limit=101").status, 422)
+        self.assert_auth_error(bad_status, "INVALID_ARGUMENT", "INGEST_ALERT_STATUS_INVALID")
+        for limit in (0, 101):
+            invalid = self.admin.get(f"/api/v1/admin/ingest-alerts?limit={limit}")
+            self.assertEqual(invalid.status, 400)
+            self.assert_auth_error(invalid, "INVALID_ARGUMENT", "CATALOG_REQUEST_INVALID")
 
         ack_path = f"/api/v1/admin/ingest-alerts/{alert_id}/ack"
         missing_key = self.admin.post(ack_path, {"reference": "TEST-ACK-001"})
@@ -181,7 +191,7 @@ class IngestAlertFlowTests(unittest.TestCase):
         for reference in ("", " leading", "trailing ", "x" * 161, "line\nbreak", "tab\tref"):
             response = self.admin.idempotent("POST", ack_path, {"reference": reference}, key=str(uuid4()))
             self.assertEqual(response.status, 400, (reference, response.body))
-            self.assertEqual(response.error["reason"], "INGEST_ALERT_ACK_REFERENCE_INVALID")
+            self.assert_auth_error(response, "INVALID_ARGUMENT", "INGEST_ALERT_ACK_REFERENCE_INVALID")
         missing = self.admin.idempotent(
             "POST", f"/api/v1/admin/ingest-alerts/{uuid4()}/ack", {"reference": "TEST-ACK-001"}, key=str(uuid4()),
         )
@@ -265,6 +275,7 @@ class IngestAlertFlowTests(unittest.TestCase):
         self.assertEqual(cli_audits[0][2], "SUCCESS")
 
     def test_resolved_first_ack_cross_space_permissions_and_pagination(self):
+        self.auth_logs = self.enterContext(self.assertLogs("app.web_auth", level="WARNING"))
         connection_id = self.new_connection("tenant-permissions")
         park_scope = self.new_scope(connection_id, self.park, expires=self.now - timedelta(minutes=5))
         group_scope = self.new_scope(connection_id, self.group, expires=self.now - timedelta(minutes=5))
@@ -289,7 +300,7 @@ class IngestAlertFlowTests(unittest.TestCase):
             {"reference": "AFTER-RESOLVED"}, key=str(uuid4()),
         )
         self.assertEqual(conflict.status, 409)
-        self.assertEqual(conflict.error["reason"], "INGEST_ALERT_ALREADY_RESOLVED")
+        self.assert_auth_error(conflict, "ITEM_STATE_CONFLICT", "INGEST_ALERT_ALREADY_RESOLVED")
         self.assertEqual(set(result[2] for result in self.ack_audits(park_alert)), set())
 
         park_admin, park_admin_me = self.app.create_user(
@@ -311,13 +322,20 @@ class IngestAlertFlowTests(unittest.TestCase):
         self.assertEqual(park_admin.get(f"/api/v1/admin/ingest-alerts?spaceId={self.group}").status, 403)
         cross_scope_list = park_admin.get(f"/api/v1/admin/ingest-alerts?scopeId={group_scope}")
         self.assertEqual(cross_scope_list.status, 403)
-        self.assertEqual(cross_scope_list.error["reason"], "INGEST_ALERT_ADMIN_REQUIRED")
+        self.assert_auth_error(cross_scope_list, "ACTION_FORBIDDEN", "INGEST_ALERT_ADMIN_REQUIRED")
         cross_ack = park_admin.idempotent(
             "POST", f"/api/v1/admin/ingest-alerts/{group_alert}/ack",
             {"reference": "CROSS-SPACE"}, key=str(uuid4()),
         )
-        self.assertEqual(cross_ack.status, 403)
-        self.assertEqual(cross_ack.error["reason"], "INGEST_ALERT_ADMIN_REQUIRED")
+        # 无法进入目标空间时隐藏告警，空间内的只读用户则明确拒绝确认。
+        self.assertEqual(cross_ack.status, 404)
+        self.assert_auth_error(cross_ack, "RESOURCE_NOT_FOUND", "ITEM_SPACE_FORBIDDEN")
+        viewer_ack = viewer_client.idempotent(
+            "POST", f"/api/v1/admin/ingest-alerts/{park_alert}/ack",
+            {"reference": "VIEWER-ACK"}, key=str(uuid4()),
+        )
+        self.assertEqual(viewer_ack.status, 403)
+        self.assert_auth_error(viewer_ack, "ACTION_FORBIDDEN", "INGEST_ALERT_ADMIN_REQUIRED")
         self.assertIsNone(
             self.app.query("SELECT acknowledged_at FROM ingest_alert WHERE id=%s", (group_alert,))[0][0],
         )
@@ -325,7 +343,7 @@ class IngestAlertFlowTests(unittest.TestCase):
         self.assertEqual(park_admin.get(f"/api/v1/admin/ingest-alerts?spaceId={self.park}").status, 200)
         viewer_list = viewer_client.get("/api/v1/admin/ingest-alerts")
         self.assertEqual(viewer_list.status, 403)
-        self.assertEqual(viewer_list.error["reason"], "INGEST_ALERT_ADMIN_REQUIRED")
+        self.assert_auth_error(viewer_list, "ACTION_FORBIDDEN", "INGEST_ALERT_ADMIN_REQUIRED")
 
         no_module_list = no_module.get("/api/v1/admin/ingest-alerts")
         self.assertEqual(no_module_list.status, 403)
@@ -436,6 +454,7 @@ class IngestAlertFlowTests(unittest.TestCase):
         self.assertEqual(len([row for row in audits if row[2] == "NO_CHANGE"]), 1)
 
     def test_retry_artifacts_permissions_and_incremental_replay(self):
+        self.auth_logs = self.enterContext(self.assertLogs("app.web_auth", level="WARNING"))
         connection_id = self.new_connection("tenant-retry", revision=1)
         scope = self.new_scope(connection_id, self.park, revision=1)
         start = self.now - timedelta(hours=1)
@@ -472,20 +491,19 @@ class IngestAlertFlowTests(unittest.TestCase):
         retry_path = f"/api/v1/admin/runs/{run}/retry"
         denied = space_admin.idempotent("POST", retry_path, {"itemIds": [api_failed]}, key=str(uuid4()))
         self.assertEqual(denied.status, 403)
-        self.assertEqual(denied.error["reason"], "SYSTEM_ADMIN_REQUIRED")
+        self.assert_auth_error(denied, "ACTION_FORBIDDEN", "SYSTEM_ADMIN_REQUIRED")
 
-        self.assertEqual(self.admin.idempotent("POST", retry_path, {"itemIds": []}, key=str(uuid4())).status, 422)
-        self.assertEqual(
-            self.admin.idempotent("POST", retry_path, {"itemIds": [api_failed, api_failed]}, key=str(uuid4())).status, 422,
-        )
         too_many = [str(uuid4()) for _ in range(101)]
-        self.assertEqual(self.admin.idempotent("POST", retry_path, {"itemIds": too_many}, key=str(uuid4())).status, 422)
+        for ids in ([], [api_failed, api_failed], too_many):
+            invalid = self.admin.idempotent("POST", retry_path, {"itemIds": ids}, key=str(uuid4()))
+            self.assertEqual(invalid.status, 400)
+            self.assert_auth_error(invalid, "INVALID_ARGUMENT", "CATALOG_REQUEST_INVALID")
         self.assertEqual(
             self.admin.post(retry_path, {"itemIds": [api_failed]}).status, 400,
         )
         not_retryable = self.admin.idempotent("POST", retry_path, {"itemIds": [export_failed]}, key=str(uuid4()))
         self.assertEqual(not_retryable.status, 409)
-        self.assertEqual(not_retryable.error["reason"], "INGEST_ARTIFACT_RETRY_UNAVAILABLE")
+        self.assert_auth_error(not_retryable, "ITEM_STATE_CONFLICT", "INGEST_ARTIFACT_RETRY_UNAVAILABLE")
         unknown_run = self.admin.idempotent(
             "POST", f"/api/v1/admin/runs/{uuid4()}/retry", {"itemIds": [api_failed]}, key=str(uuid4()),
         )
@@ -564,19 +582,19 @@ class IngestAlertFlowTests(unittest.TestCase):
             key=str(uuid4()), revision=3, extra_headers={"X-Source-Connection-Revision": "2"},
         )
         self.assertEqual(wrong_window.status, 409)
-        self.assertEqual(wrong_window.error["reason"], "INGEST_INCREMENTAL_REPLAY_REQUIRED")
+        self.assert_auth_error(wrong_window, "ITEM_STATE_CONFLICT", "INGEST_INCREMENTAL_REPLAY_REQUIRED")
         stale_scope = self.admin.idempotent(
             "POST", submit_path, {"kind": "INCREMENTAL", "from": inc_start.isoformat(), "to": inc_end.isoformat()},
             key=str(uuid4()), revision=2, extra_headers={"X-Source-Connection-Revision": "2"},
         )
         self.assertEqual(stale_scope.status, 409)
-        self.assertEqual(stale_scope.error["reason"], "SOURCE_CONFIG_REVISION_CHANGED")
+        self.assert_auth_error(stale_scope, "REVISION_CONFLICT", "SOURCE_CONFIG_REVISION_CHANGED")
         stale_connection = self.admin.idempotent(
             "POST", submit_path, {"kind": "INCREMENTAL", "from": inc_start.isoformat(), "to": inc_end.isoformat()},
             key=str(uuid4()), revision=3, extra_headers={"X-Source-Connection-Revision": "1"},
         )
         self.assertEqual(stale_connection.status, 409)
-        self.assertEqual(stale_connection.error["reason"], "SOURCE_CONFIG_REVISION_CHANGED")
+        self.assert_auth_error(stale_connection, "REVISION_CONFLICT", "SOURCE_CONFIG_REVISION_CHANGED")
         self.assertEqual(
             self.app.query("SELECT count(*) FROM ingest_run WHERE scope_id=%s", (incremental_scope,))[0][0], 1,
         )

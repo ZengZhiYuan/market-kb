@@ -323,7 +323,10 @@ class ItemPolicyEditorTests(unittest.TestCase):
         self.assertEqual(rejected.status, 403, rejected.body)
 
         # 跨空间发布副本按目标空间管理，普通授权与发布分别核对。
-        source = self.upload(self.park, "policy-publish.txt", b"publication policy body")
+        source = self.upload(
+            self.park, "policy-publish.txt", b"publication policy body",
+            namingRevision=rule_revision, namingValues={"活动": "春季巡游"},
+        )
         publication = self.admin.idempotent(
             "POST", f"/api/v1/items/{source['itemId']}/publications",
             {

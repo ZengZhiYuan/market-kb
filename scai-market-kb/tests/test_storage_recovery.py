@@ -169,7 +169,7 @@ class StorageRecoveryTests(unittest.TestCase):
         self.assertNotIn((storage.bucket, missing_key), storage.objects)
 
         events = {
-            row[0]: row[1:]
+            str(row[0]): row[1:]
             for row in self.app.query(
                 """SELECT aggregate_id, state, error_code FROM outbox_event
                    WHERE event_type='UPLOAD_STAGING_CLEANUP' AND dedupe_key LIKE 'upload-cleanup:%%'""",

@@ -427,7 +427,7 @@ def list_review_items(
             JOIN kb_item i2 ON i2.id = d.item_id
             WHERE s2.space_id = %s AND i2.space_id = %s
         )
-        SELECT archived.item_id, archived.version_id, i.revision, i.mode, i.state,
+        SELECT archived.item_id, archived.version_id, i.revision, i.access_mode, i.state,
                i.policy_valid_until, i.policy_checked_at, v.released_at,
                o.source_state, sc.state, sc.authorization_expires_at, sc.acl_max_age_seconds,
                con.state, sp.active, sp.kind, (o.id IS NOT NULL)

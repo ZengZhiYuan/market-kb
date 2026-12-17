@@ -53,12 +53,14 @@ def issue_mcp_token(app: KbTestApp, config, user_id: str, scopes, *, audience=No
                     expires_at=None, revoked_at=None):
     token = secrets.token_urlsafe(32)
     digest = hashlib.sha256(token.encode()).hexdigest()
+    # 过期会话也必须先创建再过期。
+    expires_at = expires_at or (datetime.now(timezone.utc) + timedelta(hours=1))
     app.execute(
         """INSERT INTO auth_session (user_id,client_id,client_kind,identity_source,credential_digest,
-               scopes,audience,expires_at,revoked_at)
+               scopes,audience,created_at,expires_at,revoked_at)
            VALUES (%s,%s,'MCP','LOCAL',%s,%s,%s,%s,%s,%s)""",
         (user_id, client_id or config.client_id, digest, list(scopes), audience or config.audience,
-         expires_at or (datetime.now(timezone.utc) + timedelta(hours=1)), revoked_at),
+         expires_at - timedelta(hours=1), expires_at, revoked_at),
     )
     return token
 

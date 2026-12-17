@@ -250,10 +250,10 @@ class AgentDocumentReadTests(unittest.TestCase):
         self.assertTrue(result["isError"], result)
         return result["structuredContent"]
 
-    def read_all(self, token, item_id, version_id, *, limit=None):
+    def read_all(self, token, item_id, version_id, *, limit=None, max_pages=50):
         cursor = None
         pages = []
-        for _ in range(50):
+        for _ in range(max_pages):
             arguments = {"item_id": item_id, "version_id": version_id}
             if limit is not None:
                 arguments["limit"] = limit
@@ -316,9 +316,10 @@ class AgentDocumentReadTests(unittest.TestCase):
         self.assertIsNone(second["nextCursor"])
         self.assertEqual(second["completeness"], COMPLETE)
 
-        pages, merged = self.read_all(self.token, item_id, version_id, limit=7)
+        page_count = (len(sample) + 6) // 7
+        pages, merged = self.read_all(self.token, item_id, version_id, limit=7, max_pages=page_count)
         self.assertEqual(merged, sample)
-        self.assertGreater(len(pages), 3)
+        self.assertEqual(len(pages), page_count)
         position = 0
         for page in pages:
             self.assertEqual(page["completeness"], COMPLETE)

@@ -111,7 +111,7 @@ class AccessLifecycleTests(unittest.TestCase):
         app.set_space_roles(admin, app.admin_user_id, {park: "SPACE_ADMIN", group: "SPACE_ADMIN"})
         client_a, me_a = app.create_user(
             admin, "source_a", "来源员工甲", modules=["browse", "search", "preview", "download"],
-            roles={park: "VIEWER"},
+            roles={park: "VIEWER", group: "VIEWER"},
         )
         client_b, me_b = app.create_user(
             admin, "source_b", "来源员工乙", modules=["browse", "search", "preview", "download"],
@@ -240,7 +240,7 @@ class AccessLifecycleTests(unittest.TestCase):
             copy_item, = connection.execute(
                 """INSERT INTO kb_item (space_id,parent_id,kind,title,name_key,state,access_mode,
                        policy_evidence_ref,agent_allowed,allow_manual_write,revision)
-                   VALUES (%s,NULL,'DOCUMENT','alpha 发布副本','alpha 发布副本','ACTIVE','PUBLISHED',
+                   VALUES (%s,NULL,'DOCUMENT','alpha 发布副本','alpha 发布副本','PENDING','PUBLISHED',
                        'pub-proof',false,false,1) RETURNING id""",
                 (world["group"],),
             ).fetchone()
@@ -250,7 +250,7 @@ class AccessLifecycleTests(unittest.TestCase):
                 (copy_item, f1v1),
             ).fetchone()
             connection.execute(
-                "UPDATE kb_item SET current_version_id=%s WHERE id=%s", (copy_version, copy_item),
+                "UPDATE kb_item SET current_version_id=%s,state='ACTIVE' WHERE id=%s", (copy_version, copy_item),
             )
             for action in ("VIEW", "PREVIEW"):
                 connection.execute(

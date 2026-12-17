@@ -203,7 +203,7 @@ class AgentActionsTests(unittest.TestCase):
 
     def item_row(self, item_id):
         return self.app.query(
-            """SELECT parent_id,title,revision,state,current_version_id FROM kb_item WHERE id=%s""", (item_id,),
+            """SELECT parent_id::text,title,revision,state,current_version_id::text FROM kb_item WHERE id=%s""", (item_id,),
         )[0]
 
     def approval_row(self, approval_id):
@@ -321,7 +321,9 @@ class AgentActionsTests(unittest.TestCase):
         self.assertEqual(executed["action"], "create_folder")
         self.assertEqual(executed["result"]["title"], "新建目录 甲")
         created_item = executed["result"]["itemId"]
-        row = self.app.query("SELECT title,kind,state,space_id,created_by FROM kb_item WHERE id=%s", (created_item,))[0]
+        row = self.app.query(
+            "SELECT title,kind,state,space_id::text,created_by::text FROM kb_item WHERE id=%s", (created_item,),
+        )[0]
         self.assertEqual(row, ("新建目录 甲", "FOLDER", "ACTIVE", self.park, self.user_id))
         approval_after = self.approval_row(approval_id)
         self.assertIsNotNone(approval_after[2])

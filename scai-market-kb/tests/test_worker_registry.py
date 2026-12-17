@@ -185,6 +185,8 @@ class WorkerReportTests(unittest.TestCase):
     def test_lease_expiry_takeover_single_result_and_retry_exhaustion(self):
         data = b"lease takeover upload"
         body = {
+            # 只让下方手工加入的分类任务参与重试耗尽测试。
+            "autoTag": False,
             "spaceId": self.park, "parentId": None, "fileName": "lease.txt", "contentType": "text/plain",
             "sizeBytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
         }

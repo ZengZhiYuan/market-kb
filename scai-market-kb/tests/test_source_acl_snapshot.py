@@ -28,7 +28,7 @@ class SourceAclSnapshotTests(unittest.TestCase):
             roles={self.park: "VIEWER"},
         )
         client_b, me_b = self.app.create_user(
-            self.admin, "staff_b", "员工乙", modules=["browse", "preview", "download"],
+            self.admin, "staff_b", "员工乙", modules=["browse", "preview", "download", "source_acl"],
             roles={self.park: "VIEWER"},
         )
         admin_id = self.app.admin_user_id
@@ -156,6 +156,7 @@ class SourceAclSnapshotTests(unittest.TestCase):
         for forbidden in ("V1 body", "V2 body", "env:KB_TEST_SOURCE", "authorizationRef", "verify-a"):
             self.assertNotIn(forbidden, raw_snapshot)
 
+        client_a, client_b = self.fixture["client_a"], self.fixture["client_b"]
         self.assertEqual(client_b.get(f"/api/v1/items/{self.fixture['item_id']}/versions/{self.fixture['v2']}/download").status, 200)
 
         # 删除乙对 V2 的下载权，甲对 V1 的授权保持不变。
@@ -179,7 +180,6 @@ class SourceAclSnapshotTests(unittest.TestCase):
             {"externalUserKey": "B", "actions": ["VIEW", "PREVIEW"]},
         ])
         # 实际接口对照：甲仍可预览 V1，乙仍可预览 V2 但下载被拒绝。
-        client_a, client_b = self.fixture["client_a"], self.fixture["client_b"]
         item, v1, v2 = self.fixture["item_id"], self.fixture["v1"], self.fixture["v2"]
         self.assertEqual(client_a.get(f"/api/v1/items/{item}/versions/{v1}").status, 200)
         self.assertEqual(client_a.get(f"/api/v1/items/{item}/versions/{v1}/preview").status, 200)
@@ -300,14 +300,15 @@ class SourceAclSnapshotTests(unittest.TestCase):
         )
         self.assertEqual(denied_put.status, 403)
 
-        # 有模块但不是目标空间管理员。
+        # 有模块但无资料读取权时，不能通过审核接口探测待授权资料。
         viewer, _ = self.app.create_user(
             self.admin, "staff_acl_viewer", "授权查看者", modules=["source_acl", "browse"],
             roles={self.park: "VIEWER"},
         )
-        not_admin = self.get_acl(viewer)
-        self.assertEqual(not_admin.status, 403)
-        self.assertEqual(not_admin.error["code"], "ACTION_FORBIDDEN")
+        hidden = self.get_acl(viewer)
+        self.assertEqual(hidden.status, 404)
+        self.assertEqual(hidden.error["code"], "RESOURCE_NOT_FOUND")
+        self.assertNotIn("externalUserKey", json.dumps(hidden.body))
 
         # 其他空间管理员不能跨空间读取。
         other_space, _ = self.app.create_user(
@@ -318,8 +319,14 @@ class SourceAclSnapshotTests(unittest.TestCase):
         self.assertIn(cross.status, {403, 404})
         self.assertNotIn("externalUserKey", json.dumps(cross.body))
 
-        # 保存失败不得部分更新授权：未核验员工被拒绝。
         _, _, snapshot = self.apply_baseline()
+        # 乙可以读取当前版本，但没有空间管理权。
+        not_admin = self.get_acl(self.fixture["client_b"])
+        self.assertEqual(not_admin.status, 403)
+        self.assertEqual(not_admin.error["code"], "ACTION_FORBIDDEN")
+        self.assertNotIn("externalUserKey", json.dumps(not_admin.body))
+
+        # 保存失败不得部分更新授权：未核验员工被拒绝。
         before = self.app.query(
             "SELECT version_id, action FROM kb_item_grant WHERE item_id=%s ORDER BY version_id, action",
             (self.fixture["item_id"],),

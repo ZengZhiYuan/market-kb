@@ -3,7 +3,7 @@
 import hashlib
 
 from app.audit import append_audit
-from app.object_storage import OSSStorage, StorageError, object_key
+from app.object_storage import configured_storage, StorageError, object_key
 from app.outbox import PermanentTaskError, RetryableTaskError, enqueue
 from app.purge_worker import DELETE_BLOB
 
@@ -101,4 +101,4 @@ def consolidate(connection, task, store):
 
 
 def handle_consolidation(connection, task):
-    consolidate(connection, task, OSSStorage.from_env())
+    consolidate(connection, task, configured_storage())

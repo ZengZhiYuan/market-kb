@@ -6,6 +6,7 @@
 !.env.*.example
 *.env
 .venv/
+/.local-storage/
 .codegraph
 __pycache__/
 *.py[cod]

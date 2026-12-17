@@ -480,7 +480,9 @@ start(async (targets, space, modules) => {
       } catch (error) { report(error, status); }
     };
     await refresh();
-    window.addEventListener('focus', () => { if (awaitingAuthorization || wbConnected) void refresh(); });
+    const viewAbort = new AbortController();
+    window.addEventListener('kb:viewhide', () => viewAbort.abort(), { signal: viewAbort.signal });
+    window.addEventListener('focus', () => { if (awaitingAuthorization || wbConnected) void refresh(); }, { signal: viewAbort.signal });
   }
   byId('preview').onclick = preview;
   bindForm(form, async () => {

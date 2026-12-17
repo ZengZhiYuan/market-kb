@@ -15,7 +15,7 @@ from app.dingtalk.payload import digest, read_file_chunks
 from app.ingest import Observation, observe_source
 from app.ingest_archive import CaptureItem, fetch_and_verify, store_version
 from app.module_access import require_module
-from app.object_storage import OSSStorage, StorageError
+from app.object_storage import configured_storage, StorageError
 from app.outbox import PermanentTaskError, RetryableTaskError, enqueue
 from app.source_contract import ExternalID
 from app.source_scopes import load_scope
@@ -211,7 +211,7 @@ def handle_selection(connection, task):
                 source, observation = observe_source(connection, scope, entry)
                 if observation != Observation.CURRENT:
                     raise PermanentTaskError("DWS_ARCHIVE_SOURCE_CHANGED")
-                blob = fetch_and_verify(scope, entry, LocalOriginal(path), OSSStorage.from_env() if path else None, source)
+                blob = fetch_and_verify(scope, entry, LocalOriginal(path), configured_storage() if path else None, source)
                 capture = CaptureItem(task.aggregate_id, source, entry.key, entry.revision, entry.kind, entry.source_locator, "PENDING")
                 item, saved = store_version(connection, scope, capture, entry, blob, trace)
                 if space_kind == "PERSONAL":

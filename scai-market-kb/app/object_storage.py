@@ -48,6 +48,17 @@ class ObjectStore(Protocol):
     def delete(self, bucket: str, key: str) -> None: ...
 
 
+def configured_storage() -> ObjectStore | None:
+    backend = os.environ.get("KB_STORAGE_BACKEND", "oss").strip().lower()
+    if backend == "oss":
+        return OSSStorage.from_env()
+    if backend != "local":
+        raise ValueError("KB_STORAGE_BACKEND must be oss or local")
+    from app.local_storage import LocalStorage
+
+    return LocalStorage.from_env()
+
+
 @contextmanager
 def storage_operation() -> Iterator[None]:
     try:

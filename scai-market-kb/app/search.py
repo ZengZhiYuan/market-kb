@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.catalog import CatalogRoute, ContentKind as SearchKind, page, result
 from app.dingtalk import DingTalkClient
 from app.item_access import ItemAccess
+from app.item_tags import tag_matching_versions
 from app.item_web_access import item_web_access
 from app.module_access import effective_modules
 from app.search_terms import terms
@@ -32,6 +33,8 @@ class SearchRequest(BaseModel):
     kinds: list[SearchKind] = Field(default_factory=list, max_length=7)
     since: datetime | None = Field(default=None, alias="from")
     until: datetime | None = Field(default=None, alias="to")
+    tag_ids: list[UUID] = Field(default_factory=list, alias="tagIds", max_length=50)
+    tag_match: str = Field(default="ANY", alias="tagMatch")
     cursor: str | None = Field(default=None, max_length=250)
     limit: int = Field(default=20, ge=1, le=100)
 
@@ -41,9 +44,10 @@ def invalid_search(trace_id: str, reason: str) -> AuthError:
 
 
 def cursor_context(spec: SearchRequest, query: str, access: ItemAccess, agent: bool, *, preview_enabled: bool = True) -> bytes:
-    context = ["kb-search-v3", access.corp_id, str(access.user_id), agent, preview_enabled, query, tag_key(spec.q),
+    context = ["kb-search-v4", access.corp_id, str(access.user_id), agent, preview_enabled, query, tag_key(spec.q),
                sorted({str(key) for key in spec.spaces}), sorted(set(spec.kinds)),
-               spec.since.isoformat() if spec.since else None, spec.until.isoformat() if spec.until else None]
+               spec.since.isoformat() if spec.since else None, spec.until.isoformat() if spec.until else None,
+               sorted({str(tag) for tag in spec.tag_ids}), spec.tag_match if spec.tag_ids else None]
     if spec.include_personal and not agent:
         context.append("include-personal")
     return json.dumps(context, ensure_ascii=True, separators=(",", ":")).encode()
@@ -75,7 +79,8 @@ def matching_tag_versions(access: ItemAccess) -> str:
               WHERE t.active AND t.space_id=ANY(%(spaces)s::uuid[]) AND strpos(t.name_key,%(tag)s)>0"""
 
 
-def candidate_versions(access: ItemAccess, spaces: list[UUID], kinds: list[str], query: str, tag: str, *, agent: bool, preview_enabled: bool):
+def candidate_versions(access: ItemAccess, spaces: list[UUID], kinds: list[str], query: str, tag: str, *, agent: bool, preview_enabled: bool,
+                       allowed_versions: set[UUID] | None = None):
     ids, include_body = [], []
     withheld: dict[str, int] = {}
     with access.connection.cursor(name="kb_search_candidates") as cursor:
@@ -104,6 +109,8 @@ def candidate_versions(access: ItemAccess, spaces: list[UUID], kinds: list[str],
                     raise
                 if error.status == 503:
                     withheld[error.reason] = withheld.get(error.reason, 0) + 1
+                continue
+            if allowed_versions is not None and decision.version_id not in allowed_versions:
                 continue
             ids.append(decision.version_id)
             include_body.append(preview_enabled and "PREVIEW" in decision.actions)
@@ -212,6 +219,8 @@ def search(access: ItemAccess, spec: SearchRequest, signing_secret: str, *, agen
         raise invalid_search(access.trace_id, "SEARCH_FILTER_INVALID")
     if spec.since is not None and spec.until is not None and spec.since >= spec.until:
         raise invalid_search(access.trace_id, "SEARCH_DATE_RANGE_INVALID")
+    if spec.tag_match not in {"ANY", "ALL"}:
+        raise invalid_search(access.trace_id, "SEARCH_TAG_MATCH_INVALID")
     modules = set(effective_modules(access.connection, access.user_id)) if access.local_source_identity else set()
     preview_enabled = not access.local_source_identity or "preview" in modules
     context = cursor_context(spec, query, access, agent, preview_enabled=preview_enabled)
@@ -226,7 +235,15 @@ def search(access: ItemAccess, spec: SearchRequest, signing_secret: str, *, agen
     if not accessible:
         return page([])
     spaces = list(accessible)
-    versions, include_body = candidate_versions(access, spaces, spec.kinds, query, tag_key(spec.q), agent=agent, preview_enabled=preview_enabled)
+    allowed_versions = (
+        tag_matching_versions(access.connection, spaces, spec.tag_ids, spec.tag_match) if spec.tag_ids else None
+    )
+    if allowed_versions is not None and not allowed_versions:
+        return page([])
+    versions, include_body = candidate_versions(
+        access, spaces, spec.kinds, query, tag_key(spec.q), agent=agent, preview_enabled=preview_enabled,
+        allowed_versions=allowed_versions,
+    )
     if not versions:
         return page([])
     rows = rank_versions(access, versions, include_body, query, spaces, spec, position)

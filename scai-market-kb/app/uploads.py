@@ -199,7 +199,7 @@ def require_key(request: Request, trace_id: str) -> str:
 
 def require_store(store: ObjectStore | None, trace_id: str) -> ObjectStore:
     if store is None:
-        raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", "UPLOAD_OSS_NOT_CONFIGURED", trace_id)
+        raise AuthError(503, "STORAGE_NOT_CONFIGURED", "UPLOAD_OSS_NOT_CONFIGURED", trace_id)
     return store
 
 
@@ -212,9 +212,9 @@ def upload_seconds(upload: Upload, now: datetime, trace_id: str) -> int:
 
 def require_upload_location(store: ObjectStore, upload: Upload, trace_id: str) -> None:
     if upload.bucket != store.bucket:
-        raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", "UPLOAD_OSS_BUCKET_MISMATCH", trace_id)
+        raise AuthError(503, "STORAGE_UNAVAILABLE", "UPLOAD_OSS_BUCKET_MISMATCH", trace_id)
     if not matches_upload_staging_key(upload.key, upload.id):
-        raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", "UPLOAD_OSS_KEY_MISMATCH", trace_id)
+        raise AuthError(503, "STORAGE_UNAVAILABLE", "UPLOAD_OSS_KEY_MISMATCH", trace_id)
 
 
 def initiation_response(store: ObjectStore, upload: Upload, now: datetime, trace_id: str) -> dict:
@@ -233,7 +233,7 @@ def storage_api(trace_id: str):
     try:
         yield
     except StorageError as error:
-        raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", error.code, trace_id) from None
+        raise AuthError(503, "STORAGE_UNAVAILABLE", error.code, trace_id) from None
 
 
 def replay_target(connection: Connection, user_id: UUID, action: str, trace: str, trace_id: str) -> UUID:

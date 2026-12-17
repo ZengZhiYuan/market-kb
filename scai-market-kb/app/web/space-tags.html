@@ -1,25 +1,6 @@
-<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>标签库 · 宋城企业知识库</title>
-  <meta name="description" content="按空间管理标签类目、名称、颜色和使用状态。">
-  <link rel="icon" href="{{KB_URL_PREFIX}}/kb/assets/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/vendor/secondary-bootstrap.css">
-  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/kb.css">
-  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/secondary.css">
-  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/space-settings.css">
-  <script type="module" src="{{KB_URL_PREFIX}}/kb/assets/space-tags.js"></script>
-</head>
-<body class="kb-secondary">
-  <header class="secondary-header"><div class="secondary-header-inner">
-    <a class="brand" href="{{KB_URL_PREFIX}}/kb/workspace"><span data-icon="book"></span>宋城企业知识库</a>
-    <a class="btn btn-outline-secondary" id="back-space" href="{{KB_URL_PREFIX}}/kb/workspace"><span data-icon="left"></span>返回空间</a>
-  </div></header>
-  <main class="settings-page">
+<main class="settings-page">
     <header class="secondary-page-heading">
-      <div class="settings-title"><h1>标签库</h1><span id="space-name" class="settings-note"></span></div>
+      <div class="settings-title"><a class="btn btn-outline-secondary" id="back-space" href="{{KB_URL_PREFIX}}/kb/workspace"><span data-icon="left"></span>返回空间</a><h1>标签库</h1><span id="space-name" class="settings-note"></span></div>
       <button id="sync-open" type="button" class="btn btn-outline-secondary" hidden>同步到其他空间</button>
     </header>
     <p id="notice" class="alert alert-light" role="status">正在读取空间设置…</p>
@@ -68,5 +49,4 @@
       <div class="actions"><button type="button" data-close autofocus class="btn btn-outline-secondary">取消</button><button type="submit" class="btn btn-danger">确认删除</button></div>
     </form>
   </dialog>
-</body>
-</html>
+

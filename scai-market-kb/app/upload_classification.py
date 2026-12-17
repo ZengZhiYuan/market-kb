@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from app.audit import append_audit
 from app.item_access import ItemAccess
 from app.module_access import effective_modules, require_module
-from app.object_storage import OSSStorage, StorageError
+from app.object_storage import configured_storage, StorageError
 from app.outbox import PermanentTaskError, RetryableTaskError
 from app.upload_validation import InvalidUpload
 from app.web_auth import AuthError
@@ -185,4 +185,4 @@ def classify(connection, task, storage):
 
 
 def handle_classification(connection, task):
-    classify(connection, task, OSSStorage.from_env())
+    classify(connection, task, configured_storage())

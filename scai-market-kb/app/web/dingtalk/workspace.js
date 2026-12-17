@@ -54,8 +54,10 @@ function badge(text, tone = 'muted') {
 }
 
 function message(text = '', { reauth = false } = {}) {
-  $('error').textContent = text;
-  $('error').hidden = !text;
+  const error = $('error');
+  if (!error) return;
+  error.textContent = text;
+  error.hidden = !text;
   $('error-reauth').hidden = !(text && reauth);
   $('error-bar').hidden = !text;
 }
@@ -1117,7 +1119,6 @@ async function setup() {
   // 登录回到工作台后消费本页目的地，其他资料页或应用的返回意图继续由各自入口处理。
   const target = sessionStorage.getItem('kb-workspace-return');
   if (target === '/kb/dingtalk' || target === '/kb/workspace?view=dingtalk') sessionStorage.removeItem('kb-workspace-return');
-  $('actor').textContent = session.displayName;
   $('staff-nav').hidden = !session.systemAdmin;
   $('my-content').disabled = $('my-auth').disabled = false;
   $('staff-state').add(new Option('全部状态', ''));
@@ -1173,4 +1174,5 @@ $('clear-selection').addEventListener('click', clearSelection);
 $('save-selection').addEventListener('click', run(saveSelection));
 $('archives').addEventListener('click', run(archiveHistory));
 window.addEventListener('pagehide', resetRequests);
+window.addEventListener('kb:viewhide', resetRequests);
 run(setup)();

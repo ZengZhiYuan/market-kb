@@ -9,5 +9,6 @@
 !db/migrations/*.sql
 !deploy/
 !deploy/worker-events.json
+!deploy/install_dws.py
 **/__pycache__/
 **/*.pyc

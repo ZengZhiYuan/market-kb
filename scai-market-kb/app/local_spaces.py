@@ -12,12 +12,24 @@ from app.idempotency import complete_request, reserve_request
 from app.local_accounts import AdminChangeInput, require_admin, require_revision, revision_header
 from app.local_auth import AuthInput, LocalAuthRoute, auth_result, lock_local_web_actor, read_local_session
 from app.policy_routes import key_digest, replay_response
+from app.pilot_bootstrap import Identifier, SpaceSpec
 from app.module_access import effective_modules, require_any_module, require_module
 from app.space_access import SPACE_ROLE_PATH, binding_data, list_accessible_spaces, local_role_assignments, personal_space
 from app.upload_validation import INDEXABLE_BLOBS, MAX_INDEX_BYTES
 from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token
 
 Role = Literal["VIEWER", "EDITOR", "SPACE_ADMIN"]
+
+
+class SpaceEdit(AuthInput):
+    name: Identifier
+    active: bool
+
+
+def space_data(row):
+    identity, code, name, kind, active, revision = row
+    return {"id": str(identity), "code": code, "name": name, "kind": kind,
+            "active": active, "revision": revision}
 
 
 class LocalSpaceBinding(AuthInput):
@@ -70,6 +82,7 @@ def replace_roles(connection: Connection, user: UUID, body: ReplaceSpaceRoles, a
         """
         UPDATE kb_space_role SET revoked_at=clock_timestamp()
         WHERE user_id=%s AND revoked_at IS NULL AND NOT (space_id=ANY(%s::uuid[]))
+          AND space_id IN (SELECT id FROM kb_space WHERE active AND kind<>'PERSONAL')
         """, (user, spaces),
     )
     for entry in sorted(body.roles, key=lambda value: value.space_id):
@@ -123,12 +136,95 @@ def register_local_spaces(app: FastAPI, database_url: str) -> None:
             require_any_module(connection, actor.user_id, ("space_roles", "source_config"), trace)
             rows = connection.execute(
                 """
-                SELECT id,code,name,kind,active FROM kb_space WHERE kind<>'PERSONAL' AND (%s::uuid IS NULL OR id>%s)
+                SELECT id,code,name,kind,active,xmin::text::bigint FROM kb_space WHERE kind<>'PERSONAL' AND (%s::uuid IS NULL OR id>%s)
                 ORDER BY id LIMIT %s
                 """, (cursor, cursor, limit + 1),
             ).fetchall()
-        return auth_result({"items": [{"id": str(space), "code": code, "name": name, "kind": kind, "active": active}
-                                      for space, code, name, kind, active in rows[:limit]],
+        return auth_result({"items": [space_data(row) for row in rows[:limit]],
+                            "nextCursor": str(rows[limit - 1][0]) if len(rows) > limit else None}, trace)
+
+    def save_space(request: Request, body: SpaceSpec | SpaceEdit, space_id: UUID | None = None):
+        trace = request.state.trace_id
+        revision = revision_header(request, trace) if space_id else None
+        action = "SPACE_UPDATE" if space_id else "SPACE_CREATE"
+        key = key_digest(request, trace)
+        fingerprint = digest_token(json.dumps([str(space_id), revision, body.model_dump()], sort_keys=True))
+        with auth_connection(database_url, trace) as connection, connection.transaction():
+            actor = require_admin(connection, request, trace, write=True, module="space_roles")
+            slot = (actor.user_id, action, key)
+            replay = reserve_request(connection, slot, fingerprint, trace, "SPACE")
+            if replay:
+                return auth_result(replay_response(connection, slot, replay, trace), replay)
+            if not body.name.isprintable():
+                raise AuthError(400, "INVALID_ARGUMENT", "SPACE_NAME_INVALID", trace, public_message="空间名称不能包含控制字符。")
+            before = None
+            if isinstance(body, SpaceSpec):
+                row = connection.execute(
+                    """INSERT INTO kb_space(code,name,kind) VALUES (%s,%s,%s) ON CONFLICT(code) DO NOTHING
+                       RETURNING id,code,name,kind,active,xmin::text::bigint""",
+                    (body.code, body.name, body.kind),
+                ).fetchone()
+                if not row:
+                    raise AuthError(422, "INVALID_ARGUMENT", "SPACE_CODE_EXISTS", trace,
+                                    public_message="空间编码已被使用，请换一个编码或重新启用已有空间。")
+                space_id = row[0]
+                put_role(connection, space_id, actor.user_id, "SPACE_ADMIN", actor.user_id)
+                connection.execute("UPDATE kb_user SET revision=revision+1,updated_at=clock_timestamp() WHERE id=%s",
+                                   (actor.user_id,))
+            else:
+                # PostgreSQL changes xmin on every row update, including concurrent naming changes.
+                current = connection.execute(
+                    """SELECT id,code,name,kind,active,xmin::text::bigint FROM kb_space
+                       WHERE id=%s AND kind<>'PERSONAL' FOR UPDATE""", (space_id,),
+                ).fetchone()
+                if not current:
+                    raise AuthError(404, "RESOURCE_NOT_FOUND", "SPACE_NOT_FOUND", trace)
+                before = space_data(current)
+                if before["revision"] != revision:
+                    raise AuthError(409, "REVISION_CONFLICT", "SPACE_VERSION_CHANGED", trace,
+                                    public_message="空间已被修改，请刷新后重试。")
+                row = connection.execute(
+                    """UPDATE kb_space SET name=%s,active=%s WHERE id=%s
+                       RETURNING id,code,name,kind,active,xmin::text::bigint""",
+                    (body.name, body.active, space_id),
+                ).fetchone()
+            data = space_data(row)
+            append_audit(connection, actor_kind="USER", actor_user_id=actor.user_id, space_id=space_id,
+                         resource_id=space_id, action=action, result="SUCCESS", trace_id=trace,
+                         details={"before": before, "response": data})
+            complete_request(connection, slot, trace)
+        return auth_result(data, trace)
+
+    @router.post("/api/v1/admin/spaces")
+    def create_space(request: Request, body: SpaceSpec):
+        return save_space(request, body)
+
+    @router.patch("/api/v1/admin/spaces/{space_id}")
+    def update_space(request: Request, space_id: UUID, body: SpaceEdit):
+        return save_space(request, body, space_id)
+
+    @router.get("/api/v1/admin/spaces/{space_id}/members")
+    def members(request: Request, space_id: UUID, q: str = Query("", max_length=128),
+                cursor: UUID | None = None, limit: int = Query(30, ge=1, le=100)):
+        trace = request.state.trace_id
+        with auth_connection(database_url, trace) as connection, connection.transaction():
+            require_admin(connection, request, trace, module="space_roles")
+            lock_active_spaces(connection, [space_id], trace)
+            rows = connection.execute(
+                """SELECT u.id,u.display_name,u.login_name,u.revision,r.id,r.role,u.status
+                   FROM kb_user u LEFT JOIN kb_space_role r
+                     ON r.user_id=u.id AND r.space_id=%s AND r.revoked_at IS NULL
+                   WHERE (%s::uuid IS NULL OR u.id>%s)
+                     AND (r.id IS NOT NULL OR u.status='ACTIVE')
+                     AND (%s='' OR strpos(lower(u.display_name),lower(%s))>0 OR strpos(lower(u.login_name),lower(%s))>0)
+                     AND (%s<>'' OR r.id IS NOT NULL)
+                   ORDER BY u.id LIMIT %s""",
+                (space_id, cursor, cursor, *([q.strip()] * 4), limit + 1),
+            ).fetchall()
+        return auth_result({"items": [{"userId": str(user), "displayName": name, "loginName": login,
+                                       "revision": rev, "bindingId": str(binding) if binding else None,
+                                       "role": role, "status": status}
+                                      for user, name, login, rev, binding, role, status in rows[:limit]],
                             "nextCursor": str(rows[limit - 1][0]) if len(rows) > limit else None}, trace)
 
     def change(request: Request, action: str, *, user: UUID | None = None, space: UUID | None = None,

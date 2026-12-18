@@ -1,6 +1,10 @@
 # scai-market-kb 测试服务器 Jenkins 部署
 
-**项目目录用 `/opt/scai-kb-test/repo-master/scai-market-kb`。** Jenkins 在独立工作区检出标签、构建和测试。发布时沿用测试机当前生效的环境文件，只替换其中的 `KB_IMAGE`，仅更新 `scai-kb-test` 项目的 `api` 和 `file-worker`。无需在两个共享仓库里执行 `git pull`、切分支或清理文件。
+**项目目录用 `/opt/scai-kb-test/repo-master/scai-market-kb`。** Jenkins 在独立工作区检出标签、构建和测试。发布时沿用测试机当前生效的环境文件，只替换其中的 `KB_IMAGE`，默认更新 `scai-kb-test` 项目的 `api` 和 `file-worker`。
+
+新版发布脚本会在停服前用候选镜像检查 API 的 DWS 设备授权命令与凭据目录。先按下文流程更新服务器已安装的发布脚本。旧镜像不含预检模块，不能直接通过新版脚本的候选检查。默认可授权、查询，员工归档需要来源进程。
+
+要启用归档，请确认来源环境文件的数据库、OSS、来源配置及挂载目录，确认允许消费现有采集任务。然后在当前生效的 `deploy.env` 单独一行设置 `KB_ENABLE_SOURCE_WORKER=true`。执行 CHECK 后再发布。脚本将预检并更新 `source-worker`，核对日志包含 `DWS_EMPLOYEE_ARCHIVE`。回退时按原先运行的服务恢复。若要关闭，先停掉来源进程，再移除开关，否则服务清单核对会中止发布。
 
 | Jenkins 任务 | 从仓库根目录填写 Script Path | 用途 |
 | --- | --- | --- |
@@ -20,7 +24,7 @@
 **不要直接套用 `private/deploy.env`。** 它仍指向 `test-ec45c488e9e8`。当前 `deploy.env` 还引用了 `private/release-942227c-HHyucl/web.env`。清理旧目录前须核对全部引用。共享副本中的 Compose 文件也与运行版本不同。
 
 - 入口为 [测试站点](https://193.1.2.20/knowledge/)，独立的 `scai-kb-test-nginx` 转发到 `127.0.0.1:18071`，容器内为 `8000`。已用服务器证书验证 HTTPS 和本机 HTTP，两者均返回 `status=ok`、`database=ready`、`schemaVersion=37`。
-- 数据库名为 `songcheng-new`，知识库的表集中在该库的 `scai-market-kb` Schema 下。当时只有 API 和文件处理进程运行。发布不会启用 `source-worker`，不会重建 Nginx、清除数据卷或修改其他项目。
+- 数据库名为 `songcheng-new`，知识库的表集中在该库的 `scai-market-kb` Schema 下。当时只有 API 和文件处理进程运行。默认发布不会启用 `source-worker`，不会重建 Nginx、清除数据卷或修改其他项目。
 - 本地开发提交 `455ca15` 包含 [0038](./db/migrations/0038_ingest_scope_check.sql) 和 [0039](./db/migrations/0039_agent_action_approval.sql)。若用这一版本从 37 升级，预检预期为 `applied=37 total=39`。其他标签以当次结果为准。
 
 ## 2. 一次性准备

@@ -7,6 +7,8 @@ import importlib
 import unittest
 
 MODULES = (
+    "test_production_release",
+    "test_space_admin",
     "test_kb_baseline",
     "test_space_naming_rules",
     "test_write_replay",

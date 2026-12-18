@@ -5,6 +5,8 @@ import { createItemPolicyEditor } from './item-policy.js';
 import { showSuggestions } from './upload-tags.js';
 import { createPersonalTags } from './personal-tags.js';
 import { createWriteAttempt } from './write-attempt.mjs';
+import { settingsViews, settingsViewsFor } from './app-shell-routes.mjs';
+import { createSpaceAdmin } from './space-admin.js';
 import {
   checkpointId, clearCheckpoint, clearCheckpoints, manifestDigest, planResume, planUnknownCompletion,
   readCheckpoint, writeCheckpoint,
@@ -13,7 +15,7 @@ import { toSearchPeriod } from './search-period.mjs';
 import { catalogKinds, fileTypes, isTreeType, kindsForType } from './catalog-tree.mjs';
 import { acceptsUploadFolder, canChooseUploadFolder, defaultUploadFolder } from './upload-folder.mjs';
 import {
-  getActiveView, loadMe, loadSession, navigate as shellNavigate, notifyAuthLost,
+  getActiveView, loadMe, loadSession, navigate as shellNavigate, notifyAuthLost, resetSession,
 } from './app-shell-runtime.mjs';
 import { createStore, internalPath, publicPath, requestApi, requestApiEnvelope } from './vendor/secondary-runtime.js';
 
@@ -235,6 +237,8 @@ function renderFavorite(control, item) {
 }
 
 function renderSpaces() {
+  $('space-admin-link').hidden = !hasSettingsView('spaces');
+  $('space-hint').hidden = Boolean(model.spaces.length) || hasSettingsView('spaces');
   $('spaces').replaceChildren(...model.spaces.map((space) => {
     const entry = button(space.name, () => switchSpace(space), 'space', 'building');
     entry.dataset.spaceId = space.id;
@@ -251,19 +255,34 @@ function directoryUrl(space, folder = null) {
   return `${base}?${query}`;
 }
 
-const settingsViews = ['manage', 'audit', 'jobs', 'ops'];
+const spaceAdmin = createSpaceAdmin({ node, cell, button, field, input, edit, notice, request,
+  async refresh() {
+    resetSession();
+    const profile = await loadMe();
+    model.spaces = profile.spaces;
+    model.modules = new Set(profile.modules);
+    model.systemAdmin = profile.systemAdmin;
+    renderSpaces();
+    await openSettings('spaces');
+  },
+});
+const settingsDescriptions = {
+  spaces: '管理集团和景区空间。点击「成员」可按姓名或登录名分配权限。个人空间由员工本人管理。',
+  manage: '查看你管理的企业空间中的文件、文件夹和采集资料。可按权限发布新版本、管理授权、删除或恢复资料。个人空间的文件不在这里显示。',
+  audit: '按时间查看企业空间的操作记录，包括操作人、结果和追踪号。同一份资料可能有多条记录，个人空间的操作不在这里显示。',
+  jobs: '查看外部来源的采集进度、时间范围和结果。点击任务查看明细。普通文件上传不产生采集任务。',
+  ops: '这里只列出失败或需要处理的采集任务。可按权限重试、补传原件或补跑。点击「来源与范围」查看采集配置。',
+};
 const ingestView = (view) => view === 'jobs' || view === 'ops';
 function settingsSpaces(view) {
+  if (view === 'spaces') return [];
   if (ingestView(view) && model.systemAdmin) return model.ingestSpaces;
   return model.spaces.filter((space) => space.role === 'SPACE_ADMIN');
 }
 
 function hasSettingsView(view) {
-  const managed = model.spaces.some((space) => space.role === 'SPACE_ADMIN');
-  if (view === 'manage') return managed && (allows('lifecycle') || allows('publishing'));
-  if (view === 'audit') return managed && allows('audit');
-  return (managed || model.systemAdmin) && (allows('source_tasks') || allows('source_acl')
-    || (view === 'ops' && model.systemAdmin && allows('source_config')));
+  return settingsViewsFor({ spaces: model.spaces, systemAdmin: model.systemAdmin, modules: [...(model.modules ?? [])] },
+    { localIdentity: localWorkspace }).includes(view);
 }
 
 function openSettings(view = settingsViews.find(hasSettingsView), spaceId = null) {
@@ -318,9 +337,12 @@ function renderNavigation() {
     || !allows('source_acl') || !model.space;
   $('tabs').querySelector('[data-view="all"]').hidden = !allows('browse');
   $('tabs').querySelector('[data-view="starred"]').hidden = !allows('favorites') || !allows('browse');
+  $('new-space').hidden = view !== 'spaces';
   $('settings-panel').hidden = !settings;
   $('admin-tabs').hidden = !settings;
   if (settings) {
+    $('settings-scope').hidden = view === 'spaces';
+    $('settings-description').textContent = settingsDescriptions[view];
     for (const tab of $('admin-tabs').children) {
       tab.hidden = !hasSettingsView(tab.dataset.view);
       tab.setAttribute('aria-pressed', String(tab.dataset.view === view));
@@ -783,6 +805,9 @@ function commitCollectionView({ space, folders, view, searchQuery, type, url, se
   $('list-container').classList.toggle('browsing', ['all', 'directory', 'starred', 'search'].includes(view));
   $('list-container').classList.toggle('directory', ['all', 'directory', 'starred'].includes(view));
   $('list-container').classList.toggle('all-catalog', view === 'all');
+  $('list-container').classList.toggle('space-admin', view === 'spaces');
+  $('list-container').querySelector('table').setAttribute('aria-label', settingsViews.includes(view)
+    ? $('admin-tabs').querySelector(`[data-view="${view}"]`).textContent : '知识库资料');
   $('list-container').classList.toggle('space-directory', view === 'directory' || view === 'all');
   $('list-container').classList.toggle('personal-directory', Boolean(space && space.kind === 'PERSONAL' && view === 'directory'));
   renderNavigation();
@@ -805,16 +830,18 @@ async function loadCollection({ next = false, type = 'all', target } = {}) {
   const query = new URLSearchParams();
   const fileHeadings = ['名称', '来源', '更新时间', ''];
   const choices = {
+    spaces: { headings: ['空间名称', '编码', '类型', '状态', '操作'], render: spaceAdmin.row,
+      empty: '还没有企业空间。点击「新建空间」创建集团或景区空间，再为员工分配角色。' },
     all: { headings: ['名称', '所属空间', '来源', '更新时间', ''], render: directoryRow, empty: '暂无可查用的资料。' },
     directory: { path: '/items', headings: fileHeadings, render: directoryRow, empty: '此目录暂无可查用的资料。' },
     starred: { headings: fileHeadings, render: directoryRow, empty: '暂无可访问的收藏。' },
     trash: { path: '/items', headings: ['资料', '状态', '更新时间', '操作'], render: adminRow, empty: '暂无已删除资料。' },
-    manage: { path: '/items', headings: ['资料', '所属空间', '状态', '更新时间', '操作'], render: adminRow, empty: '暂无资料。' },
-    audit: { path: '/audit', headings: ['时间', '所属空间', '操作人', '操作', '结果', '资料 ID', '追踪号'], render: auditRow, empty: '暂无审计记录。' },
+    manage: { path: '/items', headings: ['资料', '所属空间', '状态', '更新时间', '操作'], render: adminRow, empty: '所选范围暂无资料。可切换空间，或进入企业空间上传文件、创建文件夹。' },
+    audit: { path: '/audit', headings: ['时间', '所属空间', '操作人', '操作', '结果', '资料 ID', '追踪号'], render: auditRow, empty: '所选范围暂无审计记录。可切换空间，或在创建文件夹、发布资料后回来查看。' },
     search: { headings: ['资料', '空间', '类型'], render: searchRow, empty: '没有匹配且可查用的资料。' },
-    jobs: { headings: ['任务', '所属空间', '平台', '状态', '采集窗口', '错误码'], render: jobRow, empty: '暂无采集任务。' },
+    jobs: { headings: ['任务', '所属空间', '平台', '状态', '采集窗口', '错误码'], render: jobRow, empty: '所选范围暂无采集任务。请联系管理员在「采集运维 → 来源与范围」配置来源并发起采集。' },
   };
-  const layout = view === 'ops' ? { ...choices.jobs, empty: '暂无需要处理的采集任务。' } : choices[view];
+  const layout = view === 'ops' ? { ...choices.jobs, empty: '暂无需要处理的采集任务。请到「采集任务」查看全部进度和结果。' } : choices[view];
   model.navigating = Boolean(target);
   itemMenu.close();
   setCollectionBusy(true);
@@ -865,7 +892,8 @@ async function loadCollection({ next = false, type = 'all', target } = {}) {
     let empty = type === 'all' ? layout.empty : '暂无匹配资料。';
     if (tagQuery) empty = '暂无符合当前标签条件的资料。';
     if (['all', 'directory'].includes(view) && !allows('browse')) empty = '当前账号未开通资料浏览。';
-    else if (ingestView(view) && !(allows('source_tasks') || allows('source_acl'))) empty = '';
+    else if (view === 'spaces') result = await request(`/api/v1/admin/spaces?${query}`);
+    else if (ingestView(view) && !(allows('source_tasks') || allows('source_acl'))) empty = '当前账号仅可配置来源。请点击「来源与范围」，查看任务需开通采集任务或来源审核权限。';
     else if (view === 'search') {
       const period = toSearchPeriod(appliedFrom, appliedTo);
       const body = {
@@ -2604,6 +2632,8 @@ $('move-selected').addEventListener('click', () => run(() => {
 }));
 $('close-details').addEventListener('click', closeDetails);
 $('close-job').addEventListener('click', closeDetails);
+$('space-admin-link').addEventListener('click', () => run(() => openSettings('spaces')));
+$('new-space').addEventListener('click', () => run(() => spaceAdmin.create()));
 $('source-settings').addEventListener('click', () => run(() => ingest.open()));
 $('source-reviews').addEventListener('click', () => run(() => openSourceReviews()));
 $('close-sources').addEventListener('click', closeDetails);

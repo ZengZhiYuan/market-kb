@@ -1,0 +1,84 @@
+# 单独提交，在切换服务前确认 NAS 可写、钉钉 HTTPS 可达。
+# 仅从 Web Secret 读取可选代理设置。实际 API 和来源 Pod 也要分别复验网络。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: scai-market-kb-dws-check-__KB_BUILD__
+  namespace: default
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 180
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: scai-market-kb
+        app.kubernetes.io/component: dws-check
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      imagePullSecrets:
+        - name: acr-pull-secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: check
+          image: scyy-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/scai-ai/scai-market-kb:__KB_TAG__
+          imagePullPolicy: Always
+          command: ["python", "-m", "app.dingtalk.employee.preflight", "--network"]
+          env:
+            - name: DWS_PROXY
+              valueFrom:
+                secretKeyRef:
+                  name: scai-market-kb-web-env
+                  key: DWS_PROXY
+                  optional: true
+            - name: DWS_NO_PROXY
+              valueFrom:
+                secretKeyRef:
+                  name: scai-market-kb-web-env
+                  key: DWS_NO_PROXY
+                  optional: true
+            - name: HTTPS_PROXY
+              valueFrom:
+                secretKeyRef:
+                  name: scai-market-kb-web-env
+                  key: HTTPS_PROXY
+                  optional: true
+            - name: NO_PROXY
+              valueFrom:
+                secretKeyRef:
+                  name: scai-market-kb-web-env
+                  key: NO_PROXY
+                  optional: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: employee-dws
+              mountPath: /var/lib/kb-employee-dws
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: employee-dws
+          persistentVolumeClaim:
+            claimName: scai-market-kb-employee-dws
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

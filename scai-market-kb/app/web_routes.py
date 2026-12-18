@@ -14,6 +14,7 @@ WEB_ASSETS = {
     "space-settings.css": "text/css",
     "naming-extract.js": "text/javascript",
     "space-settings.js": "text/javascript",
+    "space-admin.js": "text/javascript",
     "space-naming.js": "text/javascript",
     "space-tags.js": "text/javascript",
     "kb.css": "text/css",

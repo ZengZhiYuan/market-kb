@@ -260,11 +260,11 @@ class WorkerReportTests(unittest.TestCase):
 
     def test_worker_report_cli_outputs_json(self):
         self.add_event("ITEM_POLICY_CHANGED", next_interval="-1 minute", trace_id="trace-cli")
-        env = {**os.environ, "DATABASE_URL": self.app.database_url}
+        env = {**os.environ, "DATABASE_URL": self.app.database_url, "PYTHONIOENCODING": "utf-8"}
         env.pop("KB_DATABASE_SCHEMA", None)
         result = subprocess.run(
             [sys.executable, "-m", "app.worker_report"], cwd=PROJECT_ROOT, env=env,
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, encoding="utf-8", timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads(result.stdout)

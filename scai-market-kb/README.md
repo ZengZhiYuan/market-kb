@@ -157,6 +157,40 @@ docker compose -p scai-market-kb-local --env-file .env stop postgres
 
 若二维码出现前钉钉官网显示 `900103 应用不存在`，先在同一个企业应用中核对以上配置。此时还没有回调到知识库，员工是否开户可在二维码正常展示后验证。
 
+#### 企业空间与成员
+
+系统管理员需要「配置景区和集团角色」模块权限。打开首页左侧「管理企业空间」，或从头像菜单进入「设置 → 空间管理」。首次配置时即使还没有企业空间也能进入。创建时填写名称、唯一编码和类型，创建人自动获得该空间的管理员角色。编码与类型固定，名称可编辑。
+
+点击「成员」，按姓名或登录名搜索，选择员工后保存查看者或空间管理员角色。清空搜索并点击「搜索员工」可返回当前成员。选择「移出空间」仅撤销这个空间的角色。停用空间会从成员首页移除入口，保留资料与角色，启用后按原有分配恢复。需要停采时请另行检查「采集运维 → 来源与范围」的采集配置。
+
+「资料管理」和「审计记录」只覆盖当前账号有管理角色且已启用的企业空间。「采集任务」展示来源任务，「采集运维」集中显示失败和待处理项。不同模块需要单独的功能权限。
+
+#### 安装 DWS 与启动检查
+
+在项目目录使用 Python 3.12 执行下列安装程序。它从钉钉官方 GitHub 发行页下载固定版本 1.0.73，校验 SHA-256 后将可执行文件装入项目下的 `.local-dws/bin`。支持 Windows 和 Linux 的 amd64、arm64 平台。离线安装可用 `--archive` 指定对应的官方压缩包。
+
+```powershell
+uv run --locked python deploy/install_dws.py
+```
+
+将输出的 `DWS_EXECUTABLE=...` 写入本机 `.env`。设置 `DWS_EMPLOYEE_STATE_DIR` 为当前服务用户私有的持久目录，例如 Windows 用户目录下的 `AppData/Local/scai-market-kb/employee-dws`，请填写完整绝对路径。设置 `KB_DWS_REQUIRED=true` 可在配置无效时阻止 Web 和员工归档进程启动。未启用严格检查时仍会记录警告，员工在「我的授权」也能看到服务异常提示。更新后重启相关进程。
+
+```powershell
+uv run --locked --env-file .env python -m app.dingtalk.employee.preflight
+```
+
+检查会在临时凭据目录运行设备授权帮助命令并自动清理。检查通过表示程序可以运行且目录可写，实际授权还需联网并由员工确认。
+
+Docker 镜像已内置 `/opt/dws/dws`，默认启用严格检查。清除旧环境文件里指向其他位置的无效覆盖值。Compose 发布时使用相同项目名和部署环境文件，保持已有 `employee_dws` 卷。用实际文件路径替换示例路径。
+
+```sh
+docker compose --env-file /path/to/deploy.env -f deploy/compose.pilot.yaml run --rm --no-deps api python -m app.dingtalk.employee.preflight
+docker compose --env-file /path/to/deploy.env -f deploy/compose.pilot.yaml run --rm --no-deps source-worker python -m app.dingtalk.employee.preflight
+docker compose --env-file /path/to/deploy.env -f deploy/compose.pilot.yaml up -d api source-worker
+```
+
+Jenkins 测试发布参见 [JENKINS-TEST.md](./JENKINS-TEST.md)。生产环境按 [ACK 上线顺序](./deploy/k8s/README.md) 逐项使用 Jenkins 构建产物 `scai-market-kb/prod-deploy/`。首次部署核实 NAS 存储类并创建共享卷，已有授权沿用原卷。先执行 DWS 网络与数据库检查，确认迁移和授权到版本 39 后再切换三个服务。生产容器用 `python -m app.dingtalk.employee.preflight --network` 单独检查钉钉 HTTPS 出口。
+
 #### 授权与资料归档
 
 停用员工账号、绑定或解绑钉钉身份，请使用账号管理或钉钉工作台。应用在同一事务内变更身份、撤销对应授权并清理失效申请。直接修改账号或身份表会绕过这些业务操作。

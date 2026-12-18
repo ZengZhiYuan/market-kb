@@ -15,6 +15,7 @@ project=/opt/scai-kb-test/repo-master/scai-market-kb/deploy
 image=scai-market-kb:test-${rev:0:12}-j$build
 api=scai-kb-test-api-1
 worker=scai-kb-test-file-worker-1
+source_worker=scai-kb-test-source-worker-1
 cd "$private"
 exec 9>"$private/.knowledge-cutover.lock"
 flock -n 9 || die '另一次发布正在进行'
@@ -35,12 +36,23 @@ if [[ $current_manifest != "$manifest" ]]; then
        $manifest == 22b871e58d993d074c6354d803e004b3e0d7ed9f1df070a1bbfd2c236a4a0be0 ]] ||
         die '标签与当前 Compose 文件不同，请先审核部署配置变更'
 fi
-[[ $(engine ps --filter label=com.docker.compose.project=scai-kb-test --format '{{.Names}}' | sort) == "$api"$'\n'"$worker" ]] ||
+running=$(engine ps --filter label=com.docker.compose.project=scai-kb-test --format '{{.Names}}' | sort)
+old_services=(api file-worker)
+containers=("$api" "$worker")
+enable_source=false
+if grep -qx 'KB_ENABLE_SOURCE_WORKER=true' "$old_env"; then
+    enable_source=true
+    if [[ $running == "$api"$'\n'"$worker"$'\n'"$source_worker" ]]; then
+        old_services+=(source-worker)
+        containers+=("$source_worker")
+    fi
+fi
+[[ $running == "$(printf '%s\n' "${containers[@]}")" ]] ||
     die '运行中的服务与预期不符，需要人工核查'
 old_image=$(sed -n 's/^KB_IMAGE=//p' "$old_env")
 [[ $old_image =~ ^scai-market-kb:test-[a-zA-Z0-9_.-]+$ && $old_image != "$image" ]] || die '旧镜像标签异常'
 old_id=$(engine image inspect -f '{{.Id}}' "$old_image")
-for service in "$api" "$worker"; do
+for service in "${containers[@]}"; do
     [[ $(label "$service" config_files) == "$old_yaml" &&
        $(label "$service" environment_file) == "$old_env" &&
        $(engine inspect -f '{{.Image}}' "$service") == "$old_id" ]] || die '旧配置与运行容器不一致'
@@ -79,7 +91,7 @@ import json, sys
 from urllib.parse import urlsplit, unquote
 services = json.load(sys.stdin)["services"]
 targets = set()
-for name in ("api", "file-worker", "ops"):
+for name in ("api", "file-worker", *(["source-worker"] if sys.argv[3] == "true" else []), "ops"):
     service = services[name]
     env = service["environment"]
     if service["image"] != sys.argv[1] or env["KB_DATABASE_SCHEMA"] != "scai-market-kb":
@@ -97,9 +109,13 @@ if sys.argv[2] == "backup":
     if any(not x or len(x.splitlines()) != 1 or x != x.strip() for x in values):
         sys.exit("无法安全传递数据库参数")
     print(*values, sep=chr(10))
-' "$image" "$1"
+' "$image" "$1" "$enable_source"
 }
 db_config check
+compose run --rm -T --no-deps --pull never api python -m app.dingtalk.employee.preflight
+if [[ $enable_source == true ]]; then
+    compose run --rm -T --no-deps --pull never source-worker python -m app.dingtalk.employee.preflight
+fi
 migrate() {
     compose run --rm -T --no-deps --pull never ops python -m app.migrate \
         --expected-database songcheng-new --expected-schema scai-market-kb "$@"
@@ -163,7 +179,10 @@ on_exit() {
     if (( rc != 0 )); then
         if [[ $may_restore == yes ]]; then
             echo '尚未执行迁移，尝试恢复原服务' >&2
-            if compose_at "$old" up -d --no-deps --no-build --pull never --wait --wait-timeout 120 api file-worker &&
+            if [[ $enable_source == true ]]; then
+                compose stop source-worker || echo '来源进程停止失败，请核对' >&2
+            fi
+            if compose_at "$old" up -d --no-deps --no-build --pull never --wait --wait-timeout 120 "${old_services[@]}" &&
                health "$before"; then
                 echo '原服务已启动并通过健康检查' >&2
             else
@@ -178,7 +197,7 @@ on_exit() {
 trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-compose_at "$old" stop api file-worker
+compose_at "$old" stop "${old_services[@]}"
 if (( before != target )); then
     backup
     may_restore=no
@@ -193,7 +212,15 @@ start_service() {
 start_service api
 health "$target"
 start_service file-worker
+if [[ $enable_source == true ]]; then
+    start_service source-worker
+fi
 for i in {1..30}; do
+    if [[ $enable_source == true ]] && ! (engine logs --tail 100 "$source_worker" 2>&1 | grep -E 'outbox_worker_started.*DWS_EMPLOYEE_ARCHIVE' >/dev/null &&
+        [[ $(engine inspect -f '{{.State.Running}}' "$source_worker") == true ]]); then
+        sleep 1
+        continue
+    fi
     if engine logs --tail 100 "$worker" 2>&1 | grep -E 'outbox_worker_started.*CLASSIFY_UPLOAD.*CONSOLIDATE_UPLOAD' >/dev/null &&
        [[ $(engine inspect -f '{{.State.Running}}' "$worker") == true ]]; then
         echo "发布成功 $image，数据库版本 $target"
@@ -201,4 +228,4 @@ for i in {1..30}; do
     fi
     sleep 1
 done
-die '文件进程启动未通过检查'
+die '文件或来源进程启动未通过检查'

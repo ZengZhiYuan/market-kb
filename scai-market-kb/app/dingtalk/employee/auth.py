@@ -23,6 +23,7 @@ from app.dingtalk.employee.device import (
     DeviceConfigurationError, DeviceLoginError, employee_environment, employee_executable, login_device, logout_slot, safe_profile,
 )
 from app.dingtalk.settings import setting
+from app.dingtalk.employee.preflight import startup_check
 from app.local_accounts import require_admin
 from app.local_auth import AuthInput, LocalAuthRoute, auth_result, lock_local_web_actor, read_local_session
 from app.web_auth import SESSION_COOKIE, AuthError, auth_connection
@@ -257,6 +258,7 @@ def _owner_lock(connection, owner):
 
 def register_employee_auth(app: FastAPI, database_url: str) -> None:
     router = APIRouter(prefix="/api/v1/dws", route_class=LocalAuthRoute)
+    startup_error = startup_check(LOGGER)
 
     # 服务正常退出时立即结束本进程持有的设备流；意外退出由数据库会话锁识别失联申请。
     app.router.add_event_handler("shutdown", shutdown_attempt_processes)
@@ -266,7 +268,10 @@ def register_employee_auth(app: FastAPI, database_url: str) -> None:
         trace = request.state.trace_id
         with auth_connection(database_url, trace) as connection:
             actor = read_local_session(connection, request.cookies.get(SESSION_COOKIE), trace)
-            return auth_result(_one(connection, actor.user_id, trace, own=True), trace)
+            data = _one(connection, actor.user_id, trace, own=True)
+            if startup_error:
+                data["serviceWarning"] = "钉钉授权服务启动检查未通过，请联系管理员检查 DWS 配置后重启服务。"
+            return auth_result(data, trace)
 
     @router.post("/me/authorization")
     def begin(request: Request, body: Consent):

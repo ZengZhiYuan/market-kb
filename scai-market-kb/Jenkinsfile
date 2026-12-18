@@ -123,6 +123,19 @@ pipeline {
             }
         }
 
+        stage('断网检查生产镜像并生成 ACK 清单') {
+            when { expression { !params.REFRESH_ONLY && params.TAG?.trim() } }
+            steps {
+                dir('scai-market-kb') {
+                    sh '''
+                        set -eu
+                        sh deploy/k8s/check-image.sh "$VERIFIED_IMAGE_ID"
+                        uv run --locked python deploy/k8s/render_release.py "$TAG" "$BUILD_NUMBER" prod-deploy
+                    '''
+                }
+            }
+        }
+
         stage('推送到阿里云 ACR') {
             when { expression { !params.REFRESH_ONLY && params.TAG?.trim() } }
             steps {
@@ -143,7 +156,7 @@ pipeline {
                         echo "REMOTE_IMAGE=$REMOTE_IMAGE" > pushed-image.txt
                     '''
                 }
-                archiveArtifacts artifacts: 'pushed-image.txt', fingerprint: true
+                archiveArtifacts artifacts: 'pushed-image.txt,scai-market-kb/prod-deploy/*', fingerprint: true
                 echo "已推送 ${env.REMOTE_IMAGE}"
             }
         }

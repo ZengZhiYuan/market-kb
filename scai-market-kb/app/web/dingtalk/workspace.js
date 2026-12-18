@@ -263,9 +263,9 @@ function renderAuth(grant) {
   $('meta-verified-at').textContent = timeParts.length ? timeParts.join(' · ') : '—';
 
   const infoEl = $('auth-info');
-  const info = grant.message || authNotes[grant.state] || '';
+  const info = grant.serviceWarning || grant.message || authNotes[grant.state] || '';
   if (infoEl.textContent !== info) infoEl.textContent = info;
-  infoEl.dataset.tone = grant.message ? 'danger' : (stateTones[grant.state] || 'muted');
+  infoEl.dataset.tone = grant.serviceWarning || grant.message ? 'danger' : (stateTones[grant.state] || 'muted');
 
   const authorize = $('authorize');
   authorize.textContent = firstBinding ? '同意绑定并授权' : (authorized || grant.state === 'REAUTH_REQUIRED' || grant.state === 'REVOKED') ? '重新授权' : '同意并前往授权';

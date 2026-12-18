@@ -6,6 +6,14 @@ import {
 
 const itemId = '01234567-89ab-cdef-0123-456789abcdef'
 
+test('空间管理仅对有空间角色配置权限的本地系统管理员开放，无需已有空间', () => {
+  const admin = { spaces: [], systemAdmin: true, modules: ['space_roles'] }
+  assert.deepEqual(settingsViewsFor(admin), ['spaces'])
+  assert.deepEqual(settingsViewsFor({ ...admin, systemAdmin: false }), [])
+  assert.deepEqual(settingsViewsFor({ ...admin, modules: [] }), [])
+  assert.ok(!settingsViewsFor(admin, { localIdentity: false }).includes('spaces'))
+})
+
 test('统一壳层解析工作台、账号、设置和钉钉页面', () => {
   assert.equal(resolveAppRoute('/kb/workspace').view, 'workspace')
   assert.equal(resolveAppRoute('/kb/account').view, 'identity')

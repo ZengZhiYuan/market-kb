@@ -14,3 +14,4 @@
 /deploy/k8s/*.sql text eol=lf
 /deploy/k8s/README.md text eol=lf
 /deploy/k8s/*.sh text eol=lf
+/deploy/build/*.sh text eol=lf

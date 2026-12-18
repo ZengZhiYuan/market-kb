@@ -11,6 +11,8 @@ mode=$1 rev=$2 build=$3 id=$4 manifest=$5
    $manifest =~ ^[0-9a-f]{64}$ ]] || die '参数格式不正确'
 
 private=/opt/scai-kb-test/private
+env_dir=$private/env
+releases=$private/releases
 project=/opt/scai-kb-test/repo-master/scai-market-kb/deploy
 image=scai-market-kb:test-${rev:0:12}-j$build
 api=scai-kb-test-api-1
@@ -19,13 +21,23 @@ source_worker=scai-kb-test-source-worker-1
 cd "$private"
 exec 9>"$private/.knowledge-cutover.lock"
 flock -n 9 || die '另一次发布正在进行'
+for dir in "$env_dir" "$releases"; do
+    [[ -d $dir && ! -L $dir && $(stat -c '%u:%g:%a' "$dir") == 0:0:700 ]] ||
+        die "目录必须为 root:root 0700：$dir"
+done
+for name in deploy web files source ops; do
+    file=$env_dir/$name.env
+    [[ -s $file && -f $file && ! -L $file && $(stat -c '%u:%g:%a' "$file") == 0:0:600 ]] ||
+        die "固定配置必须为非空的 root:root 0600 普通文件：$file"
+done
+[[ ! -e $private/current || -L $private/current ]] || die 'current 已被非链接文件占用'
 # 不继承 Jenkins 的 Docker 上下文、Compose 变量或工作区 .env。
 engine() { env -i PATH="$PATH" HOME=/root docker "$@"; }
 label() { engine inspect -f "{{index .Config.Labels \"com.docker.compose.project.$2\"}}" "$1"; }
 old_yaml=$(label "$api" config_files)
 old_env=$(label "$api" environment_file)
 old=${old_yaml%/*}
-[[ $old =~ ^/opt/scai-kb-test/private/release-[a-zA-Z0-9-]+$ &&
+[[ $old =~ ^/opt/scai-kb-test/private/(releases/)?release-[a-zA-Z0-9-]+$ &&
    $old_yaml == "$old/compose.pilot.yaml" && $old_env == "$old/deploy.env" &&
    $(label "$api" working_dir) == "$project" && -d $project ]] || die '当前发布路径异常'
 current_manifest=$(sha256sum "$old_yaml" | cut -d' ' -f1)
@@ -40,7 +52,7 @@ running=$(engine ps --filter label=com.docker.compose.project=scai-kb-test --for
 old_services=(api file-worker)
 containers=("$api" "$worker")
 enable_source=false
-if grep -qx 'KB_ENABLE_SOURCE_WORKER=true' "$old_env"; then
+if grep -qx 'KB_ENABLE_SOURCE_WORKER=true' "$env_dir/deploy.env"; then
     enable_source=true
     if [[ $running == "$api"$'\n'"$worker"$'\n'"$source_worker" ]]; then
         old_services+=(source-worker)
@@ -69,7 +81,7 @@ compose_at() {
     engine compose --project-directory "$project" -p scai-kb-test --profile ops \
         --env-file "$dir/deploy.env" -f "$dir/compose.pilot.yaml" "$@"
 }
-release=$(mktemp -d "$private/release-${rev:0:7}-XXXXXX")
+release=$(mktemp -d "$releases/release-${rev:0:7}-XXXXXX")
 echo "本次目录 $release"
 if [[ $current_manifest == "$manifest" ]]; then
     cp "$old_yaml" "$release/compose.pilot.yaml"
@@ -79,9 +91,23 @@ else
 fi
 [[ $(sha256sum "$release/compose.pilot.yaml" | cut -d' ' -f1) == "$manifest" ]] ||
     die '候选 Compose 文件与标签校验值不一致'
-sed "s|^KB_IMAGE=.*|KB_IMAGE=$image|" "$old_env" > "$release/deploy.env"
+# 固定目录保存公共参数，发布目录只记录本次使用的参数和镜像。旧版本仅用于核对和回退。
+if grep -Eq '^[[:space:]]*(export[[:space:]]+)?KB_IMAGE[[:space:]]*=' "$env_dir/deploy.env"; then
+    die '请从固定 deploy.env 移除 KB_IMAGE，镜像由流水线指定'
+fi
+cp "$env_dir/deploy.env" "$release/deploy.env"
+printf '\nKB_IMAGE=%s\n' "$image" >> "$release/deploy.env"
 compose() { compose_at "$release" "$@"; }
-compose config --quiet
+# 先核对 Compose 实际解析的路径，防止误把旧发布目录的凭据带入新版本。
+compose config --no-env-resolution --format json | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+for service, name in (("api", "web"), ("file-worker", "files"), ("source-worker", "source"), ("ops", "ops")):
+    entries = services[service].get("env_file", [])
+    paths = [entry["path"] if isinstance(entry, dict) else entry for entry in entries]
+    if paths != [f"{sys.argv[1]}/{name}.env"]:
+        sys.exit(f"{service} 必须使用固定目录的 {name}.env")
+' "$env_dir"
 
 # 仅从内存里的 Compose 配置核对服务和数据库，不输出原文。
 # 只有备份阶段才把连接参数通过匿名管道传给临时 pg_dump 容器。
@@ -223,6 +249,10 @@ for i in {1..30}; do
     fi
     if engine logs --tail 100 "$worker" 2>&1 | grep -E 'outbox_worker_started.*CLASSIFY_UPLOAD.*CONSOLIDATE_UPLOAD' >/dev/null &&
        [[ $(engine inspect -f '{{.State.Running}}' "$worker") == true ]]; then
+        # 只有所有服务均通过检查才原子切换 current。CHECK 和失败回退均保留原指向。
+        ln -s "$release" "$release/.current"
+        mv -Tf "$release/.current" "$private/current"
+        trap - EXIT
         echo "发布成功 $image，数据库版本 $target"
         exit 0
     fi

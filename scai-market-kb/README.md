@@ -181,7 +181,7 @@ uv run --locked --env-file .env python -m app.dingtalk.employee.preflight
 
 检查会在临时凭据目录运行设备授权帮助命令并自动清理。检查通过表示程序可以运行且目录可写，实际授权还需联网并由员工确认。
 
-Docker 镜像已内置 `/opt/dws/dws`，默认启用严格检查。清除旧环境文件里指向其他位置的无效覆盖值。Compose 发布时使用相同项目名和部署环境文件，保持已有 `employee_dws` 卷。用实际文件路径替换示例路径。
+Docker 镜像已内置 `/opt/dws/dws`，默认启用严格检查。构建节点的镜像源、重试和离线安装见[构建下载配置](#构建下载配置)。清除旧环境文件里指向其他位置的无效覆盖值。Compose 发布时使用相同项目名和部署环境文件，保持已有 `employee_dws` 卷。用实际文件路径替换示例路径。
 
 ```sh
 docker compose --env-file /path/to/deploy.env -f deploy/compose.pilot.yaml run --rm --no-deps api python -m app.dingtalk.employee.preflight
@@ -220,6 +220,40 @@ uv run --locked --env-file .env python -m app.worker --lease-seconds 1200 --hand
 本机开发可使用[本地文件上传](#本地文件上传)。测试和生产环境需配置私有 OSS 和相应的后台进程，来源采集还需获准的来源账号。部署时由环境配置注入实际凭据。启用钉钉扫码前需登记企业应用及回调地址。线上 Web 入口使用 HTTPS，并将 `KB_PUBLIC_ORIGIN` 设为用户实际访问的站点。
 
 增量发现任务耗尽重试后，从采集工作台按原窗口补跑。处理失败时，使用任务 ID、错误码和 `traceId` 核对后台日志。
+
+### 构建下载配置
+
+测试任务和生产打包任务使用同一套参数。先让 Jenkins 加载新版 `Jenkinsfile.test` 或 `Jenkinsfile`，勾选 `REFRESH_ONLY` 执行一次，再重新打开参数化构建，选择包含 `deploy/build/` 和新版 Dockerfile 的 Tag。旧 Tag 没有构建脚本时，继续按原 Dockerfile 构建，下载参数不生效。无需修改运行服务的 `.env`、ACK Secret 或数据库。
+
+**测试和生产 Jenkins 默认使用清华镜像下载 Debian 软件包、安全更新和 Python 包。** 可在参数化构建中单独修改或清空任一地址。清空 Debian 地址会沿用基础镜像配置，清空 PyPI 地址会使用官方 PyPI。直接执行 Docker 构建时仍沿用原默认源。请使用可信镜像，避免在参数中填写账号、令牌或签名 URL。
+
+| Jenkins 参数 | 直接 docker build 对应参数 | Jenkins 默认值或说明 |
+| --- | --- | --- |
+| `KB_PYTHON_IMAGE` | `PYTHON_IMAGE` | 默认 `python:3.12-slim`。可用内部同步的 Debian slim 完整镜像名，支持按 SHA-256 摘要指定 |
+| `KB_DEBIAN_MIRROR` | `DEBIAN_MIRROR` | `https://mirrors.tuna.tsinghua.edu.cn/debian` |
+| `KB_DEBIAN_SECURITY_MIRROR` | `DEBIAN_SECURITY_MIRROR` | `https://mirrors.tuna.tsinghua.edu.cn/debian-security` |
+| `KB_PYPI_INDEX` | `PIP_INDEX_URL` | `https://pypi.tuna.tsinghua.edu.cn/simple`，用于 uv 和项目依赖 |
+| `KB_DEPENDENCY_INDEX` | `PYTHON_INDEX_URL` | 只有项目依赖和 uv 安装包需要分开下载时才填，留空跟随上一项 |
+| `KB_DWS_BASE_URL` | `DWS_BASE_URL` | 默认 GitHub 官方发布目录。填内部 HTTPS 根地址，例如 `https://artifacts.example.com/dws`，程序追加 `/v1.0.73/dws-linux-amd64.tar.gz`（以安装脚本中的版本和架构为准） |
+| `KB_DOWNLOAD_RETRIES` | `DOWNLOAD_RETRIES` | 默认 5 次额外重试，范围 0 至 10，0 表示不重试 |
+| `KB_DOWNLOAD_TIMEOUT` | `DOWNLOAD_TIMEOUT` | 默认 90 秒，范围 1 至 600，控制包下载的读取超时，不代表流水线总时长 |
+
+Jenkins 需要 Bash、Docker BuildKit 和 Buildx。镜像仓库连接中断时构建脚本会退避重试。APT、pip、uv 和 DWS 分别处理下载重试，校验不匹配会停止构建。切换 Python 镜像时，脚本从 `uv.lock` 离线导出精确版本与文件哈希，向指定镜像请求这些文件。它不会修改锁文件或静默切回官方源。升级 uv 时同步核对 `deploy/build/uv.txt` 的 Linux wheel 校验值。
+
+**离线 DWS 包。** 在受控的 Linux 构建节点放置对应版本和架构的官方压缩包，在节点环境中设置 `KB_DWS_ARCHIVE` 为其绝对路径，并留空 `KB_DWS_BASE_URL`。脚本只将这一份包交给 BuildKit，仍按代码内的 SHA-256 验证。离线包只解决 DWS 下载，基础镜像和其他依赖仍需可用的下载源或缓存。
+
+```sh
+# 在项目目录运行，使用与 Jenkins 相同的参数校验和重试逻辑。
+KB_PYPI_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple \
+  bash deploy/build/jenkins.sh image scai-market-kb:local "$(git rev-parse HEAD)"
+
+# 直接使用 Docker 时，离线目录只放一份名为 dws.tar.gz 的包。
+docker build --build-context dws-archive=/path/to/offline-dir \
+  --build-arg DWS_OFFLINE=1 --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+  -t scai-market-kb:local .
+```
+
+**查看缓存。** 第一次切换到新 Dockerfile 会重新建立缓存。相同构建节点、基础镜像和参数下，仅修改业务代码时，日志中 `system`、`dependencies`、`dws` 的安装步骤应显示 `CACHED`。升级 DWS 时系统和 Python 依赖继续复用。更新锁文件时会重新同步 Python 依赖，已下载的文件由 BuildKit 管理。换节点、修改基础镜像或清理构建缓存都可能需要重新下载。不要使用 `--no-cache` 验证缓存命中。
 
 ## 目录结构
 

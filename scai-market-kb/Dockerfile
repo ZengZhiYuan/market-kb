@@ -1,4 +1,9 @@
+FROM python:3.12-slim AS dws
+COPY deploy/install_dws.py /tmp/install_dws.py
+RUN python /tmp/install_dws.py --directory /opt/dws && /opt/dws/dws auth login --help >/dev/null
+
 FROM python:3.12-slim AS runtime
+COPY --from=dws /opt/dws /opt/dws
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates ffmpeg fonts-noto-cjk libreoffice-calc libreoffice-impress libreoffice-writer poppler-utils \
@@ -23,5 +28,6 @@ COPY db/migrations/ ./db/migrations/
 COPY deploy/worker-events.json ./deploy/worker-events.json
 
 USER 10001:10001
+ENV DWS_EXECUTABLE=/opt/dws/dws DWS_EMPLOYEE_STATE_DIR=/var/lib/kb-employee-dws KB_DWS_REQUIRED=true
 EXPOSE 8000
 CMD ["python", "-m", "uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

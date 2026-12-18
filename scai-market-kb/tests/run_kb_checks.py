@@ -14,7 +14,8 @@ from tests.kb_fixture import ADMIN_DATABASE_URL_ENV, database_available
 from tests.test_kb_current_suite import MODULES
 
 
-STATIC_MODULES = ("test_space_naming_rules", "test_mcp_capabilities", "test_agent_document_read", "test_agent_actions")
+STATIC_MODULES = ("test_production_release", "test_space_naming_rules", "test_mcp_capabilities",
+                  "test_agent_document_read", "test_agent_actions")
 
 
 class CountingResult(unittest.TextTestResult):

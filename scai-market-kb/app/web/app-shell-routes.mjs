@@ -1,5 +1,5 @@
 const itemPath = /^\/kb\/items\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const settingsViews = ['manage', 'audit', 'jobs', 'ops'];
+export const settingsViews = ['spaces', 'manage', 'audit', 'jobs', 'ops'];
 const viewClasses = {
   workspace: 'kb-app', identity: 'kb-identity', dingtalk: 'kb-dingtalk', tags: 'kb-settings', naming: 'kb-settings',
 };
@@ -48,6 +48,7 @@ export function settingsViewsFor(me, { localIdentity = true } = {}) {
   const allows = (module) => !localIdentity || (me.modules ?? []).includes(module);
   const managed = (me.spaces ?? []).some((space) => space.role === 'SPACE_ADMIN');
   const available = (view) => {
+    if (view === 'spaces') return localIdentity && me.systemAdmin && allows('space_roles');
     if (view === 'manage') return managed && (allows('lifecycle') || allows('publishing'));
     if (view === 'audit') return managed && allows('audit');
     return (managed || Boolean(me.systemAdmin)) && (allows('source_tasks') || allows('source_acl')

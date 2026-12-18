@@ -1,6 +1,6 @@
 -- 02 迁移完成后，在 DMS 用 kb_migrate 连接 songcheng-new，完整执行本文件。
 -- DBA 已按 README.md 第 1 节授予库连接和 Schema 权限。本文件仅授权项目表。
--- 适用版本 0001 至 0037。运行账号 kb_app 只读迁移记录，可读写下列 53 张业务表。
+-- 适用版本 0001 至 0039。运行账号 kb_app 只读迁移记录，可读写下列 55 张业务表。
 DO $kb_grant$
 BEGIN
     IF current_database() <> 'songcheng-new' OR current_user <> 'kb_migrate' THEN
@@ -11,12 +11,16 @@ BEGIN
        OR has_schema_privilege('kb_app', 'scai_market_kb', 'CREATE') THEN
         RAISE EXCEPTION 'Check kb_app database and schema privileges (README step 1)';
     END IF;
-    IF (SELECT count(*) FROM scai_market_kb.schema_migrations) <> 37
-       OR (SELECT max(version) FROM scai_market_kb.schema_migrations) <> 37 THEN
-        RAISE EXCEPTION 'Expected migrations 0001 through 0037';
+    IF (SELECT count(*) FROM scai_market_kb.schema_migrations) <> 39
+       OR (SELECT max(version) FROM scai_market_kb.schema_migrations) <> 39 THEN
+        RAISE EXCEPTION 'Expected migrations 0001 through 0039';
+    END IF;
+    IF has_table_privilege('kb_app', 'scai_market_kb.schema_migrations', 'INSERT, UPDATE, DELETE, TRUNCATE') THEN
+        RAISE EXCEPTION 'kb_app must not have write access to the migration ledger';
     END IF;
     GRANT SELECT ON TABLE scai_market_kb.schema_migrations TO kb_app;
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+        scai_market_kb.agent_action_approval,
         scai_market_kb.api_idempotency,
         scai_market_kb.audit_event,
         scai_market_kb.auth_attempt_bucket,
@@ -31,6 +35,7 @@ BEGIN
         scai_market_kb.ingest_alert,
         scai_market_kb.ingest_item,
         scai_market_kb.ingest_run,
+        scai_market_kb.ingest_scope_check,
         scai_market_kb.kb_blob,
         scai_market_kb.kb_conversation,
         scai_market_kb.kb_item,
@@ -74,9 +79,12 @@ BEGIN
 END;
 $kb_grant$;
 
--- 下列检查应返回 37、37、true、false、true。若台账可写，请检查 kb_app 原有权限及角色继承。
+-- 下列检查应返回 39、39、true、false、true、true、true。
+WITH rights(privilege) AS (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'))
 SELECT count(*) AS applied, max(version) AS latest_version,
        has_table_privilege('kb_app', 'scai_market_kb.schema_migrations', 'SELECT') AS ledger_read,
        has_table_privilege('kb_app', 'scai_market_kb.schema_migrations', 'INSERT, UPDATE, DELETE, TRUNCATE') AS ledger_write,
-       has_table_privilege('kb_app', 'scai_market_kb.kb_user', 'INSERT') AS user_insert
+       has_table_privilege('kb_app', 'scai_market_kb.kb_user', 'INSERT') AS user_insert,
+       (SELECT bool_and(has_table_privilege('kb_app', 'scai_market_kb.ingest_scope_check', privilege)) FROM rights) AS scope_crud,
+       (SELECT bool_and(has_table_privilege('kb_app', 'scai_market_kb.agent_action_approval', privilege)) FROM rights) AS approval_crud
 FROM scai_market_kb.schema_migrations;

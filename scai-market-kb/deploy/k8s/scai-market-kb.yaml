@@ -1,4 +1,4 @@
-# ACK 生产部署。按 README.md 依次完成 01 预检、02 建表和 03 授权，再单独提交本文件。
+# ACK 生产部署。按 README.md 先准备共享卷并执行 DWS 检查、01 预检、按需执行 02 迁移和 03 授权，再单独提交本文件。
 # 三个应用 Secret 的 DATABASE_URL 均使用 kb_app 连接 songcheng-new，Schema 由下方 ConfigMap 统一指定。
 # 在 default 中准备拉取凭据 acr-pull-secret 和以下三个应用 Secret。
 # 各 Secret 使用独立的环境变量键（kubectl create secret generic ... --from-env-file=...）。
@@ -8,8 +8,8 @@
 #   scai-market-kb-files-env   参照 deploy/test-server/files.env.example
 #   scai-market-kb-source-env  参照 deploy/test-server/source.env.example
 # 共享域名下不要配置 CODEX_MCP_*，钉钉扫码回调使用 /knowledge/auth/dingtalk/callback。
-# 默认不挂载第三方工具。启用员工钉钉归档前，给 API 和 source-worker 提供 DWS_EXECUTABLE，
-# 并将同一私有可写持久卷挂到两者的 /var/lib/kb-employee-dws，设置 DWS_EMPLOYEE_STATE_DIR。
+# 先准备私有 ReadWriteMany PVC scai-market-kb-employee-dws，允许 UID 10001 读写。
+# 使用 Jenkins 生成的 prod-deploy 清单。凭据卷仅挂载到 API 和来源进程。
 # 其他来源所需的 SDK、密钥文件按实际配置只读挂载到 source-worker 的 /run/kb-sources。
 apiVersion: v1
 kind: ConfigMap
@@ -21,6 +21,9 @@ data:
   KB_URL_PREFIX: "/knowledge"
   KB_DATABASE_SCHEMA: "scai_market_kb"
   KB_STORAGE_BACKEND: "oss"
+  DWS_EXECUTABLE: "/opt/dws/dws"
+  DWS_EMPLOYEE_STATE_DIR: "/var/lib/kb-employee-dws"
+  KB_DWS_REQUIRED: "true"
   # 若生产桶使用对象前缀，在此统一设置 OSS_OBJECT_PREFIX，保持与已有对象一致。
   PREVIEW_OFFICE_COMMAND: "/usr/bin/libreoffice"
   PREVIEW_FFMPEG_COMMAND: "/usr/bin/ffmpeg"
@@ -65,7 +68,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: api
-          image: scyy-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/scai-ai/scai-market-kb:v1.0.0-prod.2026121501
+          image: scyy-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/scai-ai/scai-market-kb:__KB_TAG__
           imagePullPolicy: Always
           # 使用镜像默认的 Uvicorn 启动命令。
           ports:
@@ -90,6 +93,8 @@ spec:
             capabilities:
               drop: ["ALL"]
           volumeMounts:
+            - name: employee-dws
+              mountPath: /var/lib/kb-employee-dws
             - name: tmp
               mountPath: /tmp
           # /healthz 会访问数据库。数据库短暂异常时只暂停接流量，避免反复重启。
@@ -113,6 +118,9 @@ spec:
             failureThreshold: 3
           terminationMessagePolicy: FallbackToLogsOnError
       volumes:
+        - name: employee-dws
+          persistentVolumeClaim:
+            claimName: scai-market-kb-employee-dws
         - name: tmp
           emptyDir:
             sizeLimit: 2Gi
@@ -156,7 +164,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: file-worker
-          image: scyy-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/scai-ai/scai-market-kb:v1.0.0-prod.2026121501
+          image: scyy-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/scai-ai/scai-market-kb:__KB_TAG__
           imagePullPolicy: Always
           command: ["python", "-m", "app.worker"]
           args:
@@ -247,7 +255,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: source-worker
-          image: scyy-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/scai-ai/scai-market-kb:v1.0.0-prod.2026121501
+          image: scyy-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/scai-ai/scai-market-kb:__KB_TAG__
           imagePullPolicy: Always
           command: ["python", "-m", "app.worker"]
           args:
@@ -283,8 +291,13 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: employee-dws
+              mountPath: /var/lib/kb-employee-dws
           terminationMessagePolicy: FallbackToLogsOnError
       volumes:
+        - name: employee-dws
+          persistentVolumeClaim:
+            claimName: scai-market-kb-employee-dws
         - name: tmp
           emptyDir:
             sizeLimit: 4Gi

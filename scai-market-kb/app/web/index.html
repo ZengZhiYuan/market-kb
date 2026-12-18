@@ -73,6 +73,8 @@
       <div>
         <h2>空间</h2>
         <nav class="sidebar-nav list-group list-group-flush" id="spaces" aria-label="知识空间"></nav>
+        <button type="button" id="space-admin-link" class="btn btn-link" hidden>管理企业空间</button>
+        <p id="space-hint" class="muted small px-2" hidden>暂无可访问的企业空间，请联系管理员分配空间角色。</p>
       </div>
     </aside>
 
@@ -93,6 +95,7 @@
             <button type="button" id="create-folder" class="btn btn-outline-secondary" hidden><span data-icon="folder-add"></span>新建文件夹</button>
             <button type="button" id="upload" class="btn btn-primary" hidden><span data-icon="upload"></span>上传文件</button>
           </div>
+          <button type="button" id="new-space" class="btn btn-primary" hidden>新建空间</button>
           <button type="button" id="source-settings" class="btn btn-primary" hidden><span data-icon="layers"></span>来源与范围</button>
           <button type="button" id="source-reviews" class="btn btn-outline-secondary" hidden>待审核资料</button>
         </div>
@@ -100,12 +103,14 @@
       </div>
       <div id="settings-panel" hidden>
         <nav class="filters nav nav-tabs" id="admin-tabs" aria-label="设置栏目" hidden>
+          <button type="button" class="nav-link" data-view="spaces" hidden>空间管理</button>
           <button type="button" class="nav-link" data-view="manage">资料管理</button>
           <button type="button" class="nav-link" data-view="audit">审计记录</button>
           <button type="button" class="nav-link" data-view="jobs">采集任务</button>
           <button type="button" class="nav-link" data-view="ops">采集运维</button>
         </nav>
-        <div class="settings-scope">
+        <p id="settings-description" class="muted mt-3 mb-3"></p>
+        <div class="settings-scope" id="settings-scope">
           <label for="settings-space">景区 / 空间</label>
           <select id="settings-space" class="form-select" aria-controls="list"></select>
         </div>

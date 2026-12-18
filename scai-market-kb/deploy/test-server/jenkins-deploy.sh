@@ -27,8 +27,14 @@ old=${old_yaml%/*}
 [[ $old =~ ^/opt/scai-kb-test/private/release-[a-zA-Z0-9-]+$ &&
    $old_yaml == "$old/compose.pilot.yaml" && $old_env == "$old/deploy.env" &&
    $(label "$api" working_dir) == "$project" && -d $project ]] || die '当前发布路径异常'
-[[ $(sha256sum "$old_yaml" | cut -d' ' -f1) == "$manifest" ]] ||
-    die '标签与当前 Compose 文件不同，请先审核部署配置变更'
+current_manifest=$(sha256sum "$old_yaml" | cut -d' ' -f1)
+# 仅允许 4dd898e → 6773b5f 的 OSS 配置变更。不要读取 Jenkins 工作区内的 YAML。
+if [[ $current_manifest != "$manifest" ]]; then
+    echo "Compose 校验值：当前 $current_manifest，标签 $manifest"
+    [[ $current_manifest == 50f5483f61985de93e83dd22f604842945521212e35dba3b44cf2fe1435b29cb &&
+       $manifest == 22b871e58d993d074c6354d803e004b3e0d7ed9f1df070a1bbfd2c236a4a0be0 ]] ||
+        die '标签与当前 Compose 文件不同，请先审核部署配置变更'
+fi
 [[ $(engine ps --filter label=com.docker.compose.project=scai-kb-test --format '{{.Names}}' | sort) == "$api"$'\n'"$worker" ]] ||
     die '运行中的服务与预期不符，需要人工核查'
 old_image=$(sed -n 's/^KB_IMAGE=//p' "$old_env")
@@ -53,7 +59,14 @@ compose_at() {
 }
 release=$(mktemp -d "$private/release-${rev:0:7}-XXXXXX")
 echo "本次目录 $release"
-cp "$old_yaml" "$release/compose.pilot.yaml"
+if [[ $current_manifest == "$manifest" ]]; then
+    cp "$old_yaml" "$release/compose.pilot.yaml"
+else
+    echo '在新发布目录中显式指定 OSS 存储'
+    sed '/^  environment: &runtime-environment$/a\    KB_STORAGE_BACKEND: oss' "$old_yaml" > "$release/compose.pilot.yaml"
+fi
+[[ $(sha256sum "$release/compose.pilot.yaml" | cut -d' ' -f1) == "$manifest" ]] ||
+    die '候选 Compose 文件与标签校验值不一致'
 sed "s|^KB_IMAGE=.*|KB_IMAGE=$image|" "$old_env" > "$release/deploy.env"
 compose() { compose_at "$release" "$@"; }
 compose config --quiet

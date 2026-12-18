@@ -101,6 +101,8 @@ FROM (VALUES ('kb_migrate'::name), ('kb_app'::name)) AS roles(role_name);
 
 ## 3. 确认镜像、节点和访问入口
 
+生产 Jenkins 默认使用清华的 Debian 主仓库、安全更新仓库和 PyPI 镜像。更新流水线后先运行一次 `REFRESH_ONLY`，再重新打开参数化构建。三个地址均可修改或清空。其他参数与 DWS 离线包见仓库 `scai-market-kb/README.md` 的「构建下载配置」。这些参数不写入生产 ConfigMap 和 Secret。
+
 生产流水线使用仓库根目录下的 `scai-market-kb/Jenkinsfile`。先确认 Jenkins 加载了包含「断网检查生产镜像并生成 ACK 清单」阶段的流水线版本，再选择包含同套部署脚本的 Git Tag。Jenkins 从流水线配置分支读取 Jenkinsfile，构建内容取自所选 Tag。只给旧流水线换 Tag 不会新增检查阶段。
 
 1. 在 Gitee 核对目标提交和新 Tag，避免覆盖已发布标签。具有 Docker、Node.js、uv、隔离测试库和 ACR 推送凭据的 Linux 节点运行测试、构建镜像。首次构建需要能访问 GitHub 的钉钉发行包，生产 Pod 从 ACR 拉取镜像，无需从 GitHub 安装 DWS。

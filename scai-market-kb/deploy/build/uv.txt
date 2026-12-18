@@ -1,0 +1,5 @@
+# PyPI Linux wheels for x86_64 and aarch64. Review hashes when upgrading uv.
+uv==0.11.16 \
+    --hash=sha256:9b10086165189c39c53142a0e2f34e0b8889ef681886f589ed17be45a1a774c7 \
+    --hash=sha256:a801484f4507b6c2133e557350f3143b61b8f8b61dddb01ff7b84a74cdfab1fb \
+    --hash=sha256:cfe1f06fb8f135a735a961065d5ee90f99cccf41749fb1f964edb5b3c3dae19b

@@ -1,10 +1,24 @@
 # scai-market-kb 测试服务器 Jenkins 部署
 
-**项目目录用 `/opt/scai-kb-test/repo-master/scai-market-kb`。** Jenkins 在独立工作区检出标签、构建和测试。发布时沿用测试机当前生效的环境文件，只替换其中的 `KB_IMAGE`，默认更新 `scai-kb-test` 项目的 `api` 和 `file-worker`。
+**构建默认使用清华的 Debian 主仓库、安全更新仓库和 PyPI 镜像。** 更新流水线后先勾选 `REFRESH_ONLY` 运行一次，再重新打开参数化构建并选择包含新构建脚本的标签。三个地址均可修改或清空。重试默认 5 次，下载超时默认 90 秒。详细说明见[构建下载配置](./README.md#构建下载配置)。以下环境文件只配置运行服务。
+
+**测试机配置统一维护在 `/opt/scai-kb-test/private/env/`。** Jenkins 从 `test` 分支读取流水线，在独立工作区检出所选标签、构建和测试。测试机由 `/usr/local/sbin/scai-kb-test-deploy` 执行发布，默认更新 `api` 和 `file-worker`。Compose 工作目录仍用 `/opt/scai-kb-test/repo-master/scai-market-kb/deploy`。
+
+| 固定文件 | 用途 |
+| --- | --- |
+| `env/deploy.env` | 公共参数、四个环境文件的绝对路径、来源进程开关。镜像由 Jenkins 指定，这里不填 `KB_IMAGE` |
+| `env/web.env` | API |
+| `env/files.env` | 文件处理 |
+| `env/source.env` | 来源采集和员工归档 |
+| `env/ops.env` | 迁移、运维 |
+
+每次预检或发布从 `env/deploy.env` 复制公共参数到 `private/releases/release-*/deploy.env`，添加本次镜像，并检查 Compose 解析出的四个文件路径。服务直接引用固定文件。请在发布前备份配置，发布期间暂停编辑。修改后通过 Jenkins 预检、重新发布，已运行容器不会自动刷新。**回退旧镜像也会使用共享的服务文件**，需要回退配置时先核对并恢复相应备份。
+
+`private/current` 指向最近成功发布的目录。仅在服务检查通过后更新，预检和失败不会切换它。该目录下的 `deploy.env` 供核对发布时的参数和镜像使用。实际运行状态仍以容器标签为准。
 
 新版发布脚本会在停服前用候选镜像检查 API 的 DWS 设备授权命令与凭据目录。先按下文流程更新服务器已安装的发布脚本。旧镜像不含预检模块，不能直接通过新版脚本的候选检查。默认可授权、查询，员工归档需要来源进程。
 
-要启用归档，请确认来源环境文件的数据库、OSS、来源配置及挂载目录，确认允许消费现有采集任务。然后在当前生效的 `deploy.env` 单独一行设置 `KB_ENABLE_SOURCE_WORKER=true`。执行 CHECK 后再发布。脚本将预检并更新 `source-worker`，核对日志包含 `DWS_EMPLOYEE_ARCHIVE`。回退时按原先运行的服务恢复。若要关闭，先停掉来源进程，再移除开关，否则服务清单核对会中止发布。
+要启用归档，请确认来源环境文件的数据库、OSS、来源配置及挂载目录，确认允许消费现有采集任务。然后在 `private/env/deploy.env` 单独一行设置 `KB_ENABLE_SOURCE_WORKER=true`。执行 CHECK 后再发布。脚本将预检并更新 `source-worker`，核对日志包含 `DWS_EMPLOYEE_ARCHIVE`。回退时按原先运行的服务恢复。若要关闭，先停掉来源进程，再移除开关，否则服务清单核对会中止发布。
 
 | Jenkins 任务 | 从仓库根目录填写 Script Path | 用途 |
 | --- | --- | --- |
@@ -13,20 +27,18 @@
 
 ## 1. 测试机现场记录
 
-2026-12-16 17:03 起（北京时间）通过 SSH 只读核对。以下是当时的状态，后续以容器记录为准。
+2026-12-18（北京时间）完成固定目录迁移。以下是当时的状态，后续以容器记录为准。
 
 | 位置 | 实际内容 | 用途 |
 | --- | --- | --- |
 | `/opt/scai-kb-test/repo` | `codex/kb-database-schema` 分支，提交 `85a6243`，旧布局的应用直接在根目录 | 旧副本，当前容器没有引用 |
-| `/opt/scai-kb-test/repo-master` | `master` 分支，提交 `942227c`，包含子目录 `scai-market-kb` | 共享仓库，容器记录的 Compose 工作目录为其下的 `scai-market-kb/deploy` |
-| `/opt/scai-kb-test/private/release-4d1aaa3-kA34jU/` | `compose.pilot.yaml`、`deploy.env` | 当时生效的发布配置，镜像为 `scai-market-kb:test-4d1aaa31eec9`，提交为 `4d1aaa31eec9` |
+| `/opt/scai-kb-test/repo-master` | `test` 分支，提交 `e4ddce5`，包含子目录 `scai-market-kb` | 共享仓库，容器记录的 Compose 工作目录为其下的 `scai-market-kb/deploy` |
+| `/opt/scai-kb-test/private/current` | 当时指向 `release-7f55d2c-fGfpHl` | 当时生效的发布配置，镜像为 `scai-market-kb:test-7f55d2c05785-j10` |
 
-**不要直接套用 `private/deploy.env`。** 它仍指向 `test-ec45c488e9e8`。当前 `deploy.env` 还引用了 `private/release-942227c-HHyucl/web.env`。清理旧目录前须核对全部引用。共享副本中的 Compose 文件也与运行版本不同。
+旧的 `private/deploy.env` 和散落的服务文件保留供历史版本核查。日常只修改 `private/env/` 下的文件。清理旧目录前须核对容器标签、`current` 和回退所需的文件。
 
-- 入口为 [测试站点](https://193.1.2.20/knowledge/)，独立的 `scai-kb-test-nginx` 转发到 `127.0.0.1:18071`，容器内为 `8000`。已用服务器证书验证 HTTPS 和本机 HTTP，两者均返回 `status=ok`、`database=ready`、`schemaVersion=37`。
+- 入口为 [测试站点](https://193.1.2.20/knowledge/)，独立的 `scai-kb-test-nginx` 转发到 `127.0.0.1:18071`，容器内为 `8000`。迁移后 HTTPS 检查返回 `status=ok`、`database=ready`、`schemaVersion=39`。
 - 数据库名为 `songcheng-new`，知识库的表集中在该库的 `scai-market-kb` Schema 下。当时只有 API 和文件处理进程运行。默认发布不会启用 `source-worker`，不会重建 Nginx、清除数据卷或修改其他项目。
-- 本地开发提交 `455ca15` 包含 [0038](./db/migrations/0038_ingest_scope_check.sql) 和 [0039](./db/migrations/0039_agent_action_approval.sql)。若用这一版本从 37 升级，预检预期为 `applied=37 total=39`。其他标签以当次结果为准。
-
 ## 2. 一次性准备
 
 1. 将流水线文件推送到 Gitee 的 `test` 分支。任务列出仓库中所有远程标签，不限制名称前缀或所属分支。请只选择审核过的提交，并限制标签创建、改写和 Jenkins 构建权限。旧标签也会列出，但所选版本须包含 `scai-market-kb/tests/run_kb_checks.py`、网页测试和完整构建文件才能通过构建。
@@ -41,7 +53,9 @@
    docker image inspect postgres:18 --format '{{.Id}}'
    ```
 
-4. 由管理员从审阅过的提交取出 [jenkins-deploy.sh](./deploy/test-server/jenkins-deploy.sh)，在测试机的可信副本 `scai-market-kb/` 下执行以下安装命令。确认脚本使用 Linux 换行。后续修改脚本也要重新审核安装，更新 Jenkinsfile 不会自动替换它。
+4. 安装前确保 `private/env/` 和 `private/releases/` 均为 root:root、0700，五个固定文件为 root:root、0600 的非空普通文件。已有环境按容器标签定位发布配置和服务文件，备份后复制到固定目录，移除固定总配置中的 `KB_IMAGE`，按[示例](./deploy/test-server/deploy.env.example)设置四个绝对路径。保留旧版本的镜像行，核对迁移前后 Compose 配置一致。不要用示例覆盖已有配置。
+
+5. 由管理员从审阅过的提交取出 [jenkins-deploy.sh](./deploy/test-server/jenkins-deploy.sh)，在测试机的可信副本 `scai-market-kb/` 下执行以下安装命令。确认脚本使用 Linux 换行。后续修改脚本也要重新审核安装，更新 Jenkinsfile 不会自动替换它。
 
    ```bash
    bash -n deploy/test-server/jenkins-deploy.sh
@@ -55,7 +69,7 @@
    jenkins ALL=(root) NOPASSWD: /usr/local/sbin/scai-kb-test-deploy
    ```
 
-5. 在 Jenkins 的 **Pipeline** 任务中选择 **Pipeline script from SCM**，SCM 选 Git。仓库填 `https://gitee.com/songchengyanyi/scai-ai-features.git`，使用已有 Gitee 只读凭据。Branch Specifier 填 `test`，Script Path 填 `scai-market-kb/Jenkinsfile.test`。不配自动触发。首次「立即构建」只刷新参数。已有任务更新流水线后，先勾选 `REFRESH_ONLY` 运行一次，再重新打开「参数化构建」，使新的标签列表设置生效。
+6. 在 Jenkins 的 **Pipeline** 任务中选择 **Pipeline script from SCM**，SCM 选 Git。仓库填 `https://gitee.com/songchengyanyi/scai-ai-features.git`，使用已有 Gitee 只读凭据。Branch Specifier 填 `test`，Script Path 填 `scai-market-kb/Jenkinsfile.test`。不配自动触发。首次「立即构建」只刷新参数。已有任务更新流水线后，先勾选 `REFRESH_ONLY` 运行一次，再重新打开「参数化构建」，使新的标签列表设置生效。
 
 ## 3. 每次发布
 
@@ -66,7 +80,7 @@
 | 参数 | 实际行为 |
 | --- | --- |
 | 勾选 `REFRESH_ONLY` 或未选 `TAG` | 仅刷新参数，跳过业务检出、测试和发布 |
-| `MODE=CHECK`（默认） | 检出并验证标签，构建本机镜像，跑 Node 和 Python 测试，读取当前发布配置，创建候选配置目录，检查数据库与旧入口。不会停服务或执行迁移 |
+| `MODE=CHECK`（默认） | 检出并验证标签，构建本机镜像，跑 Node 和 Python 测试，读取固定配置，创建候选配置目录，检查数据库与旧入口。不会停服务或执行迁移 |
 | `MODE=DEPLOY` | 重做上述检查。数据库版本一致才切换，有待执行的 SQL 时在停服前退出 |
 | `MODE=MIGRATE_AND_DEPLOY` | 重做上述检查。有迁移时先停服务、备份并校验，再执行迁移和切换。没有迁移时直接按普通部署处理 |
 
@@ -95,6 +109,8 @@ git show 6773b5f:scai-market-kb/deploy/compose.pilot.yaml | sha256sum
 
 ```bash
 cd /opt/scai-kb-test
+readlink -f private/current
+grep -E '^KB_(WEB|FILES|SOURCE|OPS)_ENV_FILE=' private/current/deploy.env
 for c in scai-kb-test-api-1 scai-kb-test-file-worker-1; do
   docker inspect -f '{{.Name}} {{.State.Status}} {{.Config.Image}} {{.Image}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$c"
   docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}} {{index .Config.Labels "com.docker.compose.project.environment_file"}}' "$c"
@@ -114,7 +130,7 @@ curl --noproxy '*' --cacert private/tls/server.crt -fsS --max-time 15 https://19
 如需人工检查，在管理员 Bash 中把 `release` 换成日志里的完整目录。检查迁移用**目标**目录。仅在明确没有执行迁移、旧配置和旧镜像仍有效时，才用**原**目录恢复。
 
 ```bash
-release=/opt/scai-kb-test/private/release-替换为实际目录
+release=/opt/scai-kb-test/private/releases/release-替换为实际目录
 kb() {
   env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root docker compose \
     --project-directory /opt/scai-kb-test/repo-master/scai-market-kb/deploy \

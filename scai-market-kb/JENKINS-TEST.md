@@ -1,6 +1,6 @@
 # scai-market-kb 测试服务器 Jenkins 部署
 
-**项目目录用 `/opt/scai-kb-test/repo-master/scai-market-kb`。** Jenkins 在独立工作区检出标签、构建和测试。发布时沿用测试机当前生效的配置，只更新 `scai-kb-test` 项目的 `api` 和 `file-worker`。无需在两个共享仓库里执行 `git pull`、切分支或清理文件。
+**项目目录用 `/opt/scai-kb-test/repo-master/scai-market-kb`。** Jenkins 在独立工作区检出标签、构建和测试。发布时沿用测试机当前生效的环境文件，只替换其中的 `KB_IMAGE`，仅更新 `scai-kb-test` 项目的 `api` 和 `file-worker`。无需在两个共享仓库里执行 `git pull`、切分支或清理文件。
 
 | Jenkins 任务 | 从仓库根目录填写 Script Path | 用途 |
 | --- | --- | --- |
@@ -66,10 +66,24 @@
 | `MODE=DEPLOY` | 重做上述检查。数据库版本一致才切换，有待执行的 SQL 时在停服前退出 |
 | `MODE=MIGRATE_AND_DEPLOY` | 重做上述检查。有迁移时先停服务、备份并校验，再执行迁移和切换。没有迁移时直接按普通部署处理 |
 
-1. **先用 CHECK。** 记录完整提交、镜像 ID、原发布目录和 `migration_checked` 行。`applied` 是已应用的 SQL 数量，`total` 是目标镜像包含的数量。预检成功仍可能有迁移。出现校验和不符、Compose 文件变更、服务数量变化时先调查，不能绕过检查。脚本会逐字节比较标签中的 [Compose 清单](./deploy/compose.pilot.yaml) 与运行清单，相同才复制，并只替换 `KB_IMAGE`。
+1. **先用 CHECK。** 记录完整提交、镜像 ID、原发布目录和 `migration_checked` 行。`applied` 是已应用的 SQL 数量，`total` 是目标镜像包含的数量。预检成功仍可能有迁移。脚本会核对新发布目录中的 [Compose 清单](./deploy/compose.pilot.yaml) 与标签的 SHA-256。出现校验和不符或服务数量变化时先调查，不能绕过检查。
 2. **确定维护窗口。** 通知测试人员暂停写入，确认没有进行中的上传、转换、外部定时任务或其他人工发布。核实备份空间和 OSS 原件的保留安排。两种部署模式都会短暂停服。迁移前逐份审核新增 SQL，并确认备份可在隔离库恢复。
 3. **使用相同标签再构建。** 无待应用 SQL 选 `DEPLOY`，有待应用 SQL 且已批准变更时选 `MIGRATE_AND_DEPLOY`。每次生成独立镜像 `scai-market-kb:test-<提交前12位>-j<构建号>`。核对提交与预检一致。部署脚本沿用 `private/.knowledge-cutover.lock`，禁止同时切换。开始停服后避免中断构建。
 4. **观察输出。** 涉及迁移时，用 `postgres:18` 在 `private/backups/` 创建指定 Schema 的自定义格式备份，检查关键表、可读性和 SHA-256，再执行 `app.migrate` 并复查版本。先启动 API 并验证 HTTPS 健康响应，再启动文件进程，检查启动日志。备份可读性检查不能替代隔离恢复演练，数据库备份也不包含 OSS 文件。
+
+### 遇到「标签与当前 Compose 文件不同」
+
+脚本从运行中 API 容器的 `config_files` 标签定位当前清单。清单相同时直接复制。目前仅允许一项单向变更，从 `4dd898e` 的清单（`50f5483f…`）升级到 `6773b5f` 的清单（`22b871e5…`）。脚本在新目录中增加 `KB_STORAGE_BACKEND: oss`，保留原目录不变。两个完整校验值都必须匹配。切换成功后，相同清单的后续发布会走直接复制流程。
+
+排查时，在仓库根目录用以下命令核实这次变更。对其他版本，把提交号换成运行版本和候选版本，并核对输出与预检日志是否一致。使用 Git 原始内容可以避免本机换行符影响校验值。
+
+```bash
+git diff 4dd898e 6773b5f -- scai-market-kb/deploy/compose.pilot.yaml
+git show 4dd898e:scai-market-kb/deploy/compose.pilot.yaml | sha256sum
+git show 6773b5f:scai-market-kb/deploy/compose.pilot.yaml | sha256sum
+```
+
+其他差异（包括反向切换）仍会被拦截。先审阅实际变更，再按第 2 节更新测试机固定脚本并重跑 `CHECK`。不要覆盖运行清单，也不要让管理员脚本直接加载 Jenkins 工作区的 YAML。
 
 ## 4. 验收与故障恢复
 

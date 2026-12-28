@@ -263,7 +263,9 @@ function renderAuth(grant) {
   $('meta-verified-at').textContent = timeParts.length ? timeParts.join(' · ') : '—';
 
   const infoEl = $('auth-info');
-  const info = grant.serviceWarning || grant.message || authNotes[grant.state] || '';
+  const failure = grant.message && grant.failureTraceId
+    ? `${grant.message}（授权追踪号 ${grant.failureTraceId}）` : grant.message;
+  const info = [grant.serviceWarning, failure || authNotes[grant.state]].filter(Boolean).join(' ');
   if (infoEl.textContent !== info) infoEl.textContent = info;
   infoEl.dataset.tone = grant.serviceWarning || grant.message ? 'danger' : (stateTones[grant.state] || 'muted');
 

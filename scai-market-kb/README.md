@@ -208,6 +208,18 @@ Jenkins 测试发布参见 [JENKINS-TEST.md](./JENKINS-TEST.md)。生产环境�
 uv run --locked --env-file .env python -m app.worker --lease-seconds 1200 --handler DWS_EMPLOYEE_ARCHIVE=app.dingtalk.employee.archive:handle_selection
 ```
 
+#### 排查网页已确认但知识库仍未授权
+
+以「我的授权 → 钉钉资料读取」的最终状态为准。钉钉网页确认后，后台还要换取凭据、核对企业权限、保存凭据并核验账号。失败时只需向管理员提供页面上的授权追踪号和发生时间。不要发送授权链接、设备码、账号标识、原始命令输出或令牌。
+
+管理员在 **API 容器** 的日志中按 `dws_auth_failed` 和追踪号查找。审计事件 `DWS_AUTH_CONFIRMATION_FAILED` 使用同一个追踪号。刷新查询有自己的请求号，页面保留的是原授权申请的追踪号。旧版已经发生的失败无法补出当时未记录的信息。
+
+| 字段 | 如何判断 |
+| --- | --- |
+| `stage` | 最后识别的步骤。申请设备码为 `request`，等待确认为 `wait`，已收到确认为 `confirmed`，换取凭据为 `exchange`，企业权限检查为 `permission`，保存为 `persist`，回执解析为 `receipt`，凭据核验为 `verify`，账号核对为 `identity` |
+| `reason` | 只有明确识别出错误才给出具体分类。例如 `DEVICE_PERMISSION_DENIED` 表示权限被拒，`DEVICE_PERMISSION_CHECK_FAILED` 表示检查本身失败。仅有 `stage=permission` 不能判定企业拒绝了授权 |
+| `exit_code`、`elapsed_ms` | 对应命令退出码和后台处理毫秒数。未取得退出码时显示 `None`。通用错误 `DEVICE_LOGIN_FAILED` 表示没有足够信息判断具体原因 |
+
 ## 部署与后台任务
 
 | 文件 | 用途 |

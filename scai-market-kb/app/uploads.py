@@ -199,7 +199,7 @@ def require_key(request: Request, trace_id: str) -> str:
 
 def require_store(store: ObjectStore | None, trace_id: str) -> ObjectStore:
     if store is None:
-        raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", "UPLOAD_OSS_NOT_CONFIGURED", trace_id)
+        raise AuthError(503, "STORAGE_NOT_CONFIGURED", "UPLOAD_OSS_NOT_CONFIGURED", trace_id)
     return store
 
 
@@ -212,9 +212,9 @@ def upload_seconds(upload: Upload, now: datetime, trace_id: str) -> int:
 
 def require_upload_location(store: ObjectStore, upload: Upload, trace_id: str) -> None:
     if upload.bucket != store.bucket:
-        raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", "UPLOAD_OSS_BUCKET_MISMATCH", trace_id)
+        raise AuthError(503, "STORAGE_UNAVAILABLE", "UPLOAD_OSS_BUCKET_MISMATCH", trace_id)
     if not matches_upload_staging_key(upload.key, upload.id):
-        raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", "UPLOAD_OSS_KEY_MISMATCH", trace_id)
+        raise AuthError(503, "STORAGE_UNAVAILABLE", "UPLOAD_OSS_KEY_MISMATCH", trace_id)
 
 
 def initiation_response(store: ObjectStore, upload: Upload, now: datetime, trace_id: str) -> dict:
@@ -233,7 +233,7 @@ def storage_api(trace_id: str):
     try:
         yield
     except StorageError as error:
-        raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", error.code, trace_id) from None
+        raise AuthError(503, "STORAGE_UNAVAILABLE", error.code, trace_id) from None
 
 
 def replay_target(connection: Connection, user_id: UUID, action: str, trace: str, trace_id: str) -> UUID:
@@ -244,6 +244,29 @@ def replay_target(connection: Connection, user_id: UUID, action: str, trace: str
     if row is None or row[0] is None:
         raise AuthError(503, "AUTHORIZATION_UNAVAILABLE", "UPLOAD_REPLAY_MISSING", trace_id)
     return row[0]
+
+
+def upload_release_state(connection: Connection, upload: Upload) -> str:
+    row = connection.execute(
+        """
+        SELECT v.released_at, i.state, i.access_mode, i.kind, i.current_version_id,
+               (i.source_object_id IS NOT NULL OR i.message_source_object_id IS NOT NULL OR i.meeting_id IS NOT NULL),
+               (SELECT id FROM kb_version WHERE item_id = i.id ORDER BY version_no DESC LIMIT 1),
+               (SELECT blob_id FROM kb_version WHERE item_id = i.id ORDER BY version_no DESC LIMIT 1),
+               EXISTS (SELECT 1 FROM kb_version WHERE item_id = i.id AND derived_from_version_id IS NOT NULL)
+        FROM kb_version v JOIN kb_item i ON i.id = v.item_id WHERE v.id = %s
+        """,
+        (upload.version_id,),
+    ).fetchone()
+    if row is None:
+        return "UNKNOWN"
+    released_at, state, access_mode, kind, current, has_source, tail, tail_blob, has_derived = row
+    if released_at is not None:
+        return "RELEASED"
+    if (state == "ACTIVE" and kind == "DOCUMENT" and access_mode == "PUBLISHED" and not has_source
+            and not has_derived and current is not None and tail_blob is not None and tail == upload.version_id):
+        return "PENDING_RELEASE"
+    return "UNKNOWN"
 
 
 def upload_status(connection: Connection, upload: Upload, now: datetime) -> dict:
@@ -427,6 +450,7 @@ def register_uploads(app: FastAPI, database_url: str, oauth: DingTalkClient | No
             authorize_target(access, upload, check_revision=False)
             data = upload_status(access.connection, upload, access.now)
             if local_identity and upload.import_id is None and upload.version_id is not None:
+                data["releaseState"] = upload_release_state(access.connection, upload)
                 # A draft can be pending release. Its uploader can check upload progress;
                 # classification details follow the version read permission.
                 if any(v.version_id == upload.version_id for v in access.readable_versions(UUID(data["itemId"]))):

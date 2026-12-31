@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from app.database import connect_database
+from app.agent_actions import register_agent_actions
 from app.catalog import register_catalog
 from app.catalog_mutations import register_catalog_mutations
 from app.config import require_database_url
@@ -20,6 +21,7 @@ from app.ingest_routes import register_ingest
 from app.item_lifecycle import register_item_lifecycle
 from app.local_accounts import register_local_accounts
 from app.local_auth import register_local_auth, scan_only
+from app.local_storage import LocalStorage
 from app.local_source_links import register_local_source_links
 from app.local_spaces import register_local_spaces
 from app.mcp_api import register_mcp
@@ -28,7 +30,7 @@ from app.module_permissions import register_module_permissions
 from app.naming_extraction import register_naming_extraction
 from app.workbuddy_local_naming import register_local_naming
 from app.workbuddy_local_client import LocalAssistant
-from app.object_storage import OSSStorage, ObjectStore
+from app.object_storage import configured_storage, ObjectStore
 from app.policy_routes import register_policy_routes
 from app.publications import register_publications
 from app.public_paths import public_prefix
@@ -64,7 +66,9 @@ def create_app(
     app = FastAPI(title="宋城企业知识库", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.public_prefix = prefix
     app.state.agent_upload_operations = {}
-    objects = storage if storage is not None else OSSStorage.from_env()
+    objects = storage if storage is not None else configured_storage()
+    if isinstance(objects, LocalStorage):
+        objects.register(app)
     scan_client = None
     if dingtalk is None:
         register_local_auth(app, database_url)
@@ -91,7 +95,7 @@ def create_app(
     if connector is not None:
         connector = replace(connector, mount_path=prefix)
     register_workbuddy_auth(app, database_url, dingtalk, connector)
-    register_mcp(app, database_url, dingtalk, connector)
+    register_mcp(app, database_url, dingtalk, connector, storage=objects)
     if dingtalk is None and connector is not None:
         register_uploads(app, database_url, None, objects, agent=connector)
     if dingtalk is None:
@@ -100,12 +104,13 @@ def create_app(
             if prefix:
                 raise ValueError("Codex OAuth discovery requires root well-known routes; use a dedicated origin for Codex")
             register_workbuddy_auth(app, database_url, None, codex_connector)
-            register_mcp(app, database_url, None, codex_connector)
+            register_mcp(app, database_url, None, codex_connector, storage=objects)
             register_uploads(app, database_url, None, objects, agent=codex_connector)
     register_policy_routes(app, database_url, dingtalk)
     register_source_acl(app, database_url, dingtalk)
     register_catalog(app, database_url, dingtalk)
     register_catalog_mutations(app, database_url, dingtalk)
+    register_agent_actions(app, database_url, dingtalk)
     register_uploads(app, database_url, dingtalk, objects)
     register_item_lifecycle(app, database_url, dingtalk)
     register_publications(app, database_url, dingtalk)

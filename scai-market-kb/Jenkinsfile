@@ -33,6 +33,14 @@ pipeline {
         )
         booleanParam(name: 'REFRESH_ONLY', defaultValue: false,
                      description: '仅刷新参数，跳过源码检出和镜像构建。')
+        string(name: 'KB_PYTHON_IMAGE', defaultValue: '', trim: true, description: '可信 Python 3.12 Debian 基础镜像，留空使用 python:3.12-slim')
+        string(name: 'KB_DEBIAN_MIRROR', defaultValue: 'https://mirrors.tuna.tsinghua.edu.cn/debian', trim: true, description: 'Debian 主仓库完整地址，含 /debian，留空沿用基础镜像')
+        string(name: 'KB_DEBIAN_SECURITY_MIRROR', defaultValue: 'https://mirrors.tuna.tsinghua.edu.cn/debian-security', trim: true, description: 'Debian 安全更新仓库完整地址，含 /debian-security，留空沿用基础镜像')
+        string(name: 'KB_PYPI_INDEX', defaultValue: 'https://pypi.tuna.tsinghua.edu.cn/simple', trim: true, description: 'uv 和项目依赖共用的 HTTPS 镜像地址，含 /simple，留空使用 PyPI。禁止填写凭据')
+        string(name: 'KB_DEPENDENCY_INDEX', defaultValue: '', trim: true, description: '仅覆盖项目依赖下载地址，留空跟随 KB_PYPI_INDEX')
+        string(name: 'KB_DWS_BASE_URL', defaultValue: '', trim: true, description: 'DWS 发布根地址，自动追加 /v版本号/文件名，留空使用 GitHub')
+        string(name: 'KB_DOWNLOAD_RETRIES', defaultValue: '5', trim: true, description: '下载失败后重试次数，0 至 10')
+        string(name: 'KB_DOWNLOAD_TIMEOUT', defaultValue: '90', trim: true, description: '软件包和 DWS 下载超时秒数，1 至 600')
     }
 
     stages {
@@ -70,6 +78,39 @@ pipeline {
             }
         }
 
+        // 构建前校验当前账号回归与网页用例。构建节点需要 uv（已安装 .venv 或可离线同步）、
+        // Node.js，以及指向隔离 PostgreSQL 的 TEST_IDENTITY_ADMIN_DATABASE_URL；
+        // 缺少隔离库时关键集成用例被跳过，脚本会返回非零并阻止继续构建和推送。
+        stage('运行自动化校验') {
+            when { expression { !params.REFRESH_ONLY && params.TAG?.trim() } }
+            steps {
+                dir('scai-market-kb') {
+                    sh '''
+                        set -eu
+                        if ! command -v uv >/dev/null 2>&1; then
+                            echo '构建节点缺少 uv，无法执行自动化校验' >&2
+                            exit 1
+                        fi
+                        if ! command -v node >/dev/null 2>&1; then
+                            echo '构建节点缺少 node，无法执行网页用例' >&2
+                            exit 1
+                        fi
+                        if [ -f deploy/build/jenkins.sh ]; then
+                            bash deploy/build/jenkins.sh tests
+                        else
+                            uv run --locked python -m tests.run_kb_checks
+                        fi
+                        web_tests=$(find tests -maxdepth 1 -type f -name 'test_*.mjs' | sort)
+                        if [ -z "$web_tests" ]; then
+                            echo '未发现网页测试' >&2
+                            exit 1
+                        fi
+                        node --test $web_tests
+                    '''
+                }
+            }
+        }
+
         stage('构建并核对本机镜像') {
             when { expression { !params.REFRESH_ONLY && params.TAG?.trim() } }
             steps {
@@ -78,7 +119,12 @@ pipeline {
                         set -eu
                         test -f Dockerfile
                         test -f .dockerignore
-                        docker build --label "org.opencontainers.image.revision=$BUILD_COMMIT" -t "$KB_IMAGE" .
+                        if [ -f deploy/build/jenkins.sh ]; then
+                            bash deploy/build/jenkins.sh image "$KB_IMAGE" "$BUILD_COMMIT"
+                        else
+                            echo '旧标签不含下载配置脚本，沿用原构建方式'
+                            docker build --label "org.opencontainers.image.revision=$BUILD_COMMIT" -t "$KB_IMAGE" .
+                        fi
                     '''
                     script {
                         env.VERIFIED_IMAGE_ID = sh(returnStdout: true, script: '''
@@ -91,6 +137,19 @@ pipeline {
                     }
                 }
                 echo "构建完成，测试机部署配置可使用 KB_IMAGE=${env.KB_IMAGE}"
+            }
+        }
+
+        stage('断网检查生产镜像并生成 ACK 清单') {
+            when { expression { !params.REFRESH_ONLY && params.TAG?.trim() } }
+            steps {
+                dir('scai-market-kb') {
+                    sh '''
+                        set -eu
+                        sh deploy/k8s/check-image.sh "$VERIFIED_IMAGE_ID"
+                        uv run --no-sync python deploy/k8s/render_release.py "$TAG" "$BUILD_NUMBER" prod-deploy
+                    '''
+                }
             }
         }
 
@@ -114,7 +173,7 @@ pipeline {
                         echo "REMOTE_IMAGE=$REMOTE_IMAGE" > pushed-image.txt
                     '''
                 }
-                archiveArtifacts artifacts: 'pushed-image.txt', fingerprint: true
+                archiveArtifacts artifacts: 'pushed-image.txt,scai-market-kb/prod-deploy/*', fingerprint: true
                 echo "已推送 ${env.REMOTE_IMAGE}"
             }
         }

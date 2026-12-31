@@ -3,6 +3,7 @@ x-runtime: &runtime
   init: true
   read_only: true
   environment: &runtime-environment
+    KB_STORAGE_BACKEND: oss
     KB_DATABASE_SCHEMA: ${KB_DATABASE_SCHEMA:-public}
     OSS_OBJECT_PREFIX: ${OSS_OBJECT_PREFIX:-}
   tmpfs:

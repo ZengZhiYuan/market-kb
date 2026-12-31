@@ -1,5 +1,13 @@
+import { createWriteAttempt } from './write-attempt.mjs';
+import {
+  ACTION_LABELS, ACTION_OPTIONS, buildSourceAclPayload, diffGrants, snapshotGrants, sortActions,
+} from './source-review.mjs';
+
 const sourcePath = '/api/v1/admin/sources';
 const scopePath = (id) => `/api/v1/admin/scopes/${id}`;
+const alertsPath = '/api/v1/admin/ingest-alerts';
+const alertStates = { OPEN: '未确认', ACKNOWLEDGED: '已确认待恢复', RESOLVED: '已恢复' };
+const alertFilters = { '': '全部', OPEN: '未确认', ACKNOWLEDGED: '已确认待恢复', RESOLVED: '已恢复' };
 const providers = {
   DINGTALK: '钉钉', WECOM: '企业微信', FEISHU: '飞书', DINGTALK_MEETING: '钉钉会议',
   TENCENT_MEETING: '腾讯会议', FEISHU_MEETING: '飞书会议',
@@ -18,6 +26,13 @@ function selectorKinds(provider) {
 function localTime(value) {
   const date = new Date(value);
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 23);
+}
+
+function displayTime(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString('zh-CN', { hour12: false });
 }
 
 export function createIngestWorkspace(ui) {
@@ -63,11 +78,10 @@ export function createIngestWorkspace(ui) {
   }
 
   function retryableWrite() {
-    const keys = new Map();
+    const keyFor = createWriteAttempt();
     return (path, method, body, revision, connectionRevision) => {
-      const fingerprint = JSON.stringify([path, method, body, revision, connectionRevision]);
-      if (!keys.has(fingerprint)) keys.set(fingerprint, crypto.randomUUID());
-      return request(path, { method, body, revision, connectionRevision, key: keys.get(fingerprint) });
+      const key = keyFor(method, path, body, revision, connectionRevision);
+      return request(path, { method, body, revision, connectionRevision, key });
     };
   }
 
@@ -160,7 +174,11 @@ export function createIngestWorkspace(ui) {
 
   function editImport(connection, scope) {
     const write = retryableWrite();
-    const register = (entry) => write(`${scopePath(scope.id)}/imports`, 'POST', { items: [entry] }, scope.revision, connection.revision);
+    const register = (entry, key = null) => key
+      ? request(`${scopePath(scope.id)}/imports`, {
+        method: 'POST', body: { items: [entry] }, revision: scope.revision, connectionRevision: connection.revision, key,
+      })
+      : write(`${scopePath(scope.id)}/imports`, 'POST', { items: [entry] }, scope.revision, connection.revision);
     const kinds = connection.provider.endsWith('_MEETING') ? meetingKinds : fileKinds;
     edit('授权导入', '填写来源系统的标识和授权依据。正文与原件分别登记。', [
       choice('产物类型', 'kind', kinds), input('范围内的来源 ID', 'selectorId', { maxLength: 256 }),
@@ -183,13 +201,14 @@ export function createIngestWorkspace(ui) {
       }
       if (bodyText || entry.transcript?.length) throw new RequestFailure('正文、逐字稿与文件请分开登记。');
       let result;
-      await upload(null, file, async (declaration) => {
-        result = await register({ ...entry, file: declaration });
-        await showNewRun(result);
-        const { spaceId, parentId, items } = result.data;
-        return { spaceId, parentId, importItemId: items[0].importItemId };
+      const state = await upload(null, file, async (declaration) => {
+        const { key, ...fileDeclaration } = declaration;
+        result = await register({ ...entry, file: fileDeclaration }, key);
+        const { spaceId, parentId, items, runId } = result.data;
+        return { spaceId, parentId, importItemId: items[0].importItemId, runId };
       });
-      await showNewRun(result);
+      const runId = result?.data?.runId ?? state?.runId;
+      if (runId) await showNewRun({ data: { runId } });
     }, '登记导入');
   }
 
@@ -240,65 +259,292 @@ export function createIngestWorkspace(ui) {
     const list = $('source-connections');
     list.append(...data.items.map(sourceSection));
     if (!list.children.length) list.append(node('p', '暂无已登记的来源。'));
+    $('source-title').textContent = '来源与范围';
     const actions = $('source-actions');
     actions.replaceChildren();
+    if (allows('source_tasks')) actions.append(button('查看来源告警', () => openAlerts()));
     if (!model.space && model.systemAdmin && allows('source_config')) actions.append(button('新建连接', () => editConnection(), 'primary'));
     if (data.nextCursor) actions.append(button('加载更多来源', () => open(data.nextCursor)));
     $('source-details').hidden = false;
     if (!cursor) $('source-title').focus();
   }
 
-  function review(runId, entry) {
+  let alertState = { status: '', scopeId: '' };
+
+  function confirmAlert(alert) {
     const write = retryableWrite();
-    const grants = node('div');
-    const description = '保存整份资料授权。未列入的旧版本或旧员工授权会被收回。';
-    let withdrawing = false;
-    function addGrant(version) {
-      const row = node('fieldset');
-      row.append(node('legend', '一项版本授权'), input('版本 ID', 'versionId', { value: version }),
-        input('已核验的来源员工 ID', 'externalUserKey', { maxLength: 256 }), choice('允许操作', 'actions', {
-          VIEW: '查看', 'VIEW PREVIEW': '查看和预览', 'VIEW DOWNLOAD': '查看和下载',
-          'VIEW PREVIEW DOWNLOAD': '查看、预览和下载', 'VIEW PREVIEW AGENT_READ': '查看、预览和 Agent 查用',
-          'VIEW PREVIEW DOWNLOAD AGENT_READ': '查看、预览、下载和 Agent 查用',
-        }), button('移除这项', () => row.remove()));
-      grants.append(row);
+    edit('确认来源告警', '确认仅记录已核对，不改变采集任务或资料状态；异常消失需等待下一轮巡检才会标记已恢复。', [
+      node('p', `异常 ${alert.code} · 范围 ${alert.scopeId} · 追踪号 ${alert.traceId}`),
+      input('核对依据', 'reference', { placeholder: '例如工单号或处理说明', maxLength: 160 }),
+    ], async (form) => {
+      const reference = form.get('reference');
+      if (!reference || reference !== reference.trim() || reference.length > 160) {
+        throw new RequestFailure('确认依据需为 1–160 个可打印字符，且不能有首尾空格。');
+      }
+      const result = await write(`${alertsPath}/${alert.id}/ack`, 'POST', { reference });
+      await openAlerts(null, alertState);
+      notice(`${result.data.changed ? '告警已确认' : '告警此前已确认，状态未变化'}。追踪号 ${result.traceId}`);
+    }, '确认告警');
+  }
+
+  async function openAlerts(cursor = null, filter = null) {
+    if (!cursor) closeDetails();
+    if (filter) alertState = { status: filter.status ?? '', scopeId: filter.scopeId ?? '' };
+    else if (!cursor) alertState = { status: '', scopeId: '' };
+    const ticket = model.details;
+    const query = new URLSearchParams({ limit: '50' });
+    if (model.space) query.set('spaceId', model.space.id);
+    if (alertState.status) query.set('status', alertState.status);
+    if (alertState.scopeId) query.set('scopeId', alertState.scopeId);
+    if (cursor) query.set('cursor', cursor);
+    const { data } = await request(`${alertsPath}?${query}`);
+    if (ticket !== model.details) return;
+    const list = $('source-connections');
+    if (!cursor) {
+      list.replaceChildren();
+      const controls = node('div');
+      controls.className = 'actions';
+      for (const [value, label] of Object.entries(alertFilters)) {
+        controls.append(button(label, () => openAlerts(null, { ...alertState, status: value }),
+          value === alertState.status ? 'primary' : ''));
+      }
+      if (alertState.scopeId) {
+        const checked = data.lastCheckedAt
+          ? `最近巡检：${displayTime(data.lastCheckedAt)}`
+          : '最近巡检：未核验（暂无该范围的巡检记录）';
+        const note = node('p', `范围 ${alertState.scopeId} · ${checked}`);
+        note.className = 'settings-note';
+        controls.append(note, button('清除范围筛选', () => openAlerts(null, { ...alertState, scopeId: '' })));
+      }
+      list.append(controls);
+      const hint = node('p', '恢复以来源巡检结果为准。增量发现失败请在任务详情沿用同一窗口补跑；授权导入缺少原件请在任务详情补交原件。');
+      hint.className = 'settings-note';
+      list.append(hint);
     }
-    addGrant(entry.versionId);
+    for (const alert of data.items) {
+      const phase = alert.resolvedAt ? 'RESOLVED' : alert.acknowledgedAt ? 'ACKNOWLEDGED' : 'OPEN';
+      const row = node('div');
+      row.className = 'actions source-scope';
+      row.dataset.alertState = phase;
+      const label = node('p');
+      const badge = node('span', alertStates[phase]);
+      badge.className = 'badge rounded-pill';
+      badge.dataset.state = phase;
+      label.append(node('strong', alert.code), badge,
+        node('span', `范围 ${alert.scopeId} · 对象 ${alert.subjectId} · 追踪号 ${alert.traceId}`),
+        node('span', `出现 ${displayTime(alert.openedAt)} · 最近出现 ${displayTime(alert.lastSeenAt)}`
+          + (alert.acknowledgedAt ? ` · 确认 ${displayTime(alert.acknowledgedAt)}` : '')
+          + (alert.resolvedAt ? ` · 恢复 ${displayTime(alert.resolvedAt)}` : '')));
+      row.append(label);
+      if (phase === 'OPEN') row.append(button('确认告警', () => confirmAlert(alert)));
+      row.append(button('查看范围巡检', () => openAlerts(null, { ...alertState, scopeId: alert.scopeId })));
+      if (alert.runId) row.append(button('查看任务', () => openJob(alert.runId)));
+      if (alert.subjectType === 'ARTIFACT' && alert.acquisitionMode === 'AUTHORIZED_EXPORT') {
+        const hint = node('p', '授权导入产物：原件缺失时请打开任务补交原件；补交前不会自动完成归档。');
+        hint.className = 'settings-note';
+        row.append(hint);
+      }
+      if (alert.runKind === 'INCREMENTAL') {
+        const hint = node('p', '增量发现失败：请打开原任务，沿用失败窗口补跑，失败窗口不会推进游标。');
+        hint.className = 'settings-note';
+        row.append(hint);
+      }
+      if (phase === 'ACKNOWLEDGED') {
+        const hint = node('p', '已确认，等待下一次巡检核对是否恢复；确认不会改变采集状态。');
+        hint.className = 'settings-note';
+        row.append(hint);
+      }
+      list.append(row);
+    }
+    if (!data.items.length) list.append(node('p', cursor ? '没有更多来源告警。' : '当前筛选条件下暂无来源告警。'));
+    const actions = $('source-actions');
+    actions.replaceChildren(button('刷新告警', () => openAlerts(null, alertState)));
+    if (data.nextCursor) actions.append(button('加载更多告警', () => openAlerts(data.nextCursor)));
+    $('source-title').textContent = '来源告警';
+    $('source-details').hidden = false;
+    if (!cursor) $('source-title').focus();
+  }
+
+  async function review(runId, entry, onSaved = null) {
+    const response = await request(`/api/v1/items/${entry.itemId}/source-acl`);
+    const snapshot = response?.data;
+    if (!snapshot || typeof snapshot !== 'object') throw new RequestFailure('来源授权回读数据无效。');
+    if (!snapshot.editable) {
+      const reasons = {
+        LINK_REVOKED: '来源账号已撤销', LINK_INACTIVE: '来源账号绑定未生效',
+        ACCOUNT_INACTIVE: '员工账号已停用', LINK_MISSING: '缺少来源绑定',
+      };
+      const details = (snapshot.invalidLinks ?? []).map((link) => {
+        const reason = reasons[link.reason] ?? link.reason;
+        return link.externalUserKey ? `${link.externalUserKey}（${reason}）` : reason;
+      });
+      throw new RequestFailure('来源授权记录不完整或存在失效绑定，暂不能覆盖保存。'
+        + (details.length ? ' ' + details.join('；') : ''));
+    }
+    let baseline = snapshotGrants(snapshot);
+    let digest = snapshot.snapshotDigest;
+    let revision = snapshot.revision;
+    let validUntilLimit = snapshot.validUntilLimit ?? null;
+    let blocked = false;
+    let withdrawing = false;
+    let attempt = createWriteAttempt();
+    const baselineVersions = new Set((snapshot.versions ?? []).map((version) => version.versionId));
+    const description = '保存整份资料授权。未列入的旧版本或旧员工授权会被收回。';
+    const grants = node('div');
+    const diffHost = node('div');
+    diffHost.className = 'source-diff-host';
+    diffHost.setAttribute('role', 'status');
+    const rows = [];
+
+    function readRows() {
+      return rows.map((record) => ({
+        versionId: record.versionInput.value.trim(),
+        externalUserKey: record.keyInput.value.trim(),
+        actions: record.select.value.split(' '),
+      }));
+    }
+
+    function updateDiff() {
+      const current = readRows().filter((row) => row.versionId && row.externalUserKey);
+      const diff = diffGrants(baseline, current);
+      diffHost.replaceChildren();
+      if (!diff.added.length && !diff.removed.length) {
+        diffHost.append(node('p', '授权清单与当前记录一致。'));
+        return;
+      }
+      const list = node('ul');
+      list.className = 'source-diff';
+      for (const item of diff.added) {
+        const line = node('li', `新增授权 · 版本 ${item.versionId} · 员工 ${item.externalUserKey} · ${ACTION_LABELS[item.action] ?? item.action}`);
+        line.dataset.diff = 'added';
+        list.append(line);
+      }
+      for (const item of diff.removed) {
+        const line = node('li', `将收回 · 版本 ${item.versionId} · 员工 ${item.externalUserKey} · ${ACTION_LABELS[item.action] ?? item.action}`);
+        line.dataset.diff = 'removed';
+        list.append(line);
+      }
+      diffHost.append(node('p', `将新增 ${diff.added.length} 项，收回 ${diff.removed.length} 项。`), list);
+    }
+
+    function addGrant(versionId, externalUserKey = '', actions = ['VIEW']) {
+      const row = node('fieldset');
+      const newVersion = !baselineVersions.has(versionId);
+      const legend = versionId === entry.versionId
+        ? (newVersion ? '当前审核版本（尚未授权）' : '当前审核版本')
+        : '版本授权';
+      const versionField = input('版本 ID', 'versionId', { value: versionId });
+      const keyField = input('已核验的来源员工 ID', 'externalUserKey', { value: externalUserKey, maxLength: 256 });
+      const chosen = sortActions(actions).join(' ') || 'VIEW';
+      const actionsField = choice('允许操作', 'actions', ACTION_OPTIONS, chosen in ACTION_OPTIONS ? chosen : 'VIEW');
+      const versionInput = versionField.querySelector('input');
+      const keyInput = keyField.querySelector('input');
+      const select = actionsField.querySelector('select');
+      const record = { row, versionInput, keyInput, select };
+      const remove = button('移除这项', () => {
+        const index = rows.indexOf(record);
+        if (index >= 0) rows.splice(index, 1);
+        row.remove();
+        updateDiff();
+      });
+      row.append(node('legend', legend), versionField, keyField, actionsField, remove);
+      grants.append(row);
+      rows.push(record);
+      for (const control of [versionInput, keyInput, select]) {
+        control.addEventListener('input', updateDiff);
+        control.addEventListener('change', updateDiff);
+      }
+      updateDiff();
+      return record;
+    }
+
     const action = button('添加版本或员工授权', () => {
       withdrawing = false;
       revoke.disabled = false;
       $('editor-description').textContent = description;
       addGrant(entry.versionId);
+      updateDiff();
     });
     const revoke = button('收回全部授权', () => {
       grants.replaceChildren();
+      rows.splice(0, rows.length);
       withdrawing = true;
       revoke.disabled = true;
       $('editor-description').textContent = '保存后，所有已授权员工都将失去该资料的来源访问权限。';
+      updateDiff();
     });
+
+    for (const version of snapshot.versions ?? []) {
+      for (const grant of version.grants ?? []) {
+        addGrant(version.versionId, grant.externalUserKey, grant.actions);
+      }
+    }
+    if (!baselineVersions.has(entry.versionId)) {
+      const hint = node('p', '当前选中的版本尚未授权，请填写已核验的来源员工后保存。');
+      hint.className = 'settings-note';
+      grants.append(hint);
+      addGrant(entry.versionId, '', ['VIEW']);
+    }
+    updateDiff();
+
+    async function reloadSnapshot() {
+      const fresh = (await request(`/api/v1/items/${entry.itemId}/source-acl`))?.data;
+      if (!fresh || typeof fresh !== 'object') throw new RequestFailure('重新读取来源授权失败。');
+      baseline = snapshotGrants(fresh);
+      digest = fresh.snapshotDigest;
+      revision = fresh.revision;
+      validUntilLimit = fresh.validUntilLimit ?? null;
+      attempt = createWriteAttempt();
+      if (fresh.editable === true) {
+        blocked = false;
+        updateDiff();
+        return;
+      }
+      blocked = true;
+      diffHost.replaceChildren(node('p', '最新来源授权记录不完整或存在失效绑定，暂不能保存。请关闭后重新核对绑定。'));
+    }
+
     const now = new Date();
+    const previousNote = node('p', snapshot.checkedAt
+      ? `上次核验：${snapshot.checkedAt}；原有效至：${snapshot.validUntil ?? '—'}。请重新核验授权依据与有效期。`
+      : '请重新核验授权依据与有效期。');
+    previousNote.className = 'settings-note';
     edit('审核来源授权', description, [
-      input('授权依据', 'authorizationRef', { maxLength: 512 }), time('核验时间', 'checkedAt', now),
-      time('授权有效至', 'validUntil', new Date(now.getTime() + 5 * 60000)), grants, action, revoke,
+      previousNote, input('授权依据', 'authorizationRef', { maxLength: 512 }),
+      time('核验时间', 'checkedAt', now), time('授权有效至', 'validUntil', new Date(now.getTime() + 5 * 60000)),
+      grants, diffHost, action, revoke,
     ], async (form) => {
-      if (!grants.children.length && !withdrawing) throw new RequestFailure('请添加来源授权，或明确选择收回全部授权。');
-      const versions = new Map();
-      const keys = form.getAll('externalUserKey');
-      const actions = form.getAll('actions');
-      form.getAll('versionId').forEach((version, index) => {
-        const id = version.trim();
-        if (!versions.has(id)) versions.set(id, []);
-        versions.get(id).push({ externalUserKey: keys[index].trim(), actions: actions[index].split(' ') });
+      if (blocked) throw new RequestFailure('来源授权记录已变化且不完整，请关闭后重新核对。');
+      if (!rows.length && !withdrawing) throw new RequestFailure('请添加来源授权，或明确选择收回全部授权。');
+      const payload = buildSourceAclPayload({
+        authorizationRef: form.get('authorizationRef'),
+        checkedAt: iso(form, 'checkedAt'),
+        validUntil: iso(form, 'validUntil'),
+        rows: withdrawing && !rows.length ? [] : readRows(),
+        validUntilLimit,
       });
-      const result = await write(`/api/v1/items/${entry.itemId}/source-acl`, 'PUT', {
-        authorizationRef: form.get('authorizationRef'), checkedAt: iso(form, 'checkedAt'),
-        validUntil: iso(form, 'validUntil'), agentAllowed: actions.some((value) => value.includes('AGENT_READ')),
-        versions: [...versions].map(([versionId, entries]) => ({ versionId, grants: entries })),
-      }, entry.itemRevision);
-      if (viewState().view === 'ops') await openJob(runId);
+      const path = `/api/v1/items/${entry.itemId}/source-acl`;
+      let result;
+      try {
+        result = await request(path, {
+          method: 'PUT', body: payload, revision,
+          key: attempt('PUT', path, payload, revision, digest),
+          headers: { 'X-Source-ACL-Digest': digest },
+        });
+      } catch (error) {
+        if (error.status === 409) {
+          await reloadSnapshot();
+          throw new RequestFailure('来源授权或员工绑定已变化，已重新加载最新清单并展示差异，请核对后重新保存。', {
+            code: error.code, traceId: error.traceId,
+          });
+        }
+        throw error;
+      }
+      if (onSaved) await onSaved(result);
+      else if (runId && viewState().view === 'ops') await openJob(runId);
       notice(`来源授权已保存。追踪号 ${result.traceId}`);
     }, '保存授权');
   }
 
-  return { open, review, replay };
+  return { open, review, replay, openAlerts };
 }

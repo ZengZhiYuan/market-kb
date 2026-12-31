@@ -6,19 +6,32 @@
 !.env.*.example
 *.env
 .venv/
+/.local-storage/
+/.local-dws/
+.codegraph
 __pycache__/
 *.py[cod]
 .pytest_cache/
 /frontend/node_modules/
 
-# 本地文档、测试和生成产物
+# 本地文档和生成产物
 /docs/
-/tests/
 /outputs/
+# 测试源码纳入版本管理；本地数据库副本、配置和临时产物仍不提交
+/tests/*
+!/tests/*.py
+!/tests/*.mjs
+!/tests/fixtures/
+!/tests/fixtures/**
+/tests/**/*.local.*
+/tests/**/__pycache__/
+
 /AGENTS.md
 /README.md
 /integrations/*/README.md
 /deploy/**/*.md
+!/deploy/k8s/README.md
+/prod-deploy/
 /*.docx
 /*.pdf
 /*.pptx

@@ -1,0 +1,19 @@
+# 仅首次创建。已有员工授权时复用原 PVC，切勿删除重建。
+# 将 storageClassName 核对为本集群专用的 NAS 动态存储类（独立子目录、Retain）。
+# 生产 API 和来源进程使用同一命名空间和同一 PVC，UID/GID 10001 需要读写权限。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: scai-market-kb-employee-dws
+  namespace: default
+  labels:
+    app.kubernetes.io/name: scai-market-kb
+    app.kubernetes.io/component: employee-dws
+spec:
+  accessModes:
+    - ReadWriteMany
+  volumeMode: Filesystem
+  storageClassName: alicloud-nas-subpath
+  resources:
+    requests:
+      storage: 20Gi

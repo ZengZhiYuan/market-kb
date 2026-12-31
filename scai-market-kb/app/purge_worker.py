@@ -1,7 +1,7 @@
 from psycopg import Connection
 
 from app.audit import append_audit
-from app.object_storage import OSSStorage, ObjectStore, StorageError, object_key
+from app.object_storage import configured_storage, ObjectStore, StorageError, object_key
 from app.outbox import OutboxTask, PermanentTaskError, RetryableTaskError, enqueue
 
 DELETE_BLOB = "DELETE_PRIVATE_BLOB"
@@ -88,7 +88,7 @@ def delete_private_blob(connection: Connection, task: OutboxTask, storage: Objec
 
 
 def handle_delete_blob(connection: Connection, task: OutboxTask) -> None:
-    storage = OSSStorage.from_env()
+    storage = configured_storage()
     if storage is None:
         raise RetryableTaskError("PURGE_OSS_NOT_CONFIGURED")
     delete_private_blob(connection, task, storage)

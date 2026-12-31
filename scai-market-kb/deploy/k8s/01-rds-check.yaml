@@ -4,7 +4,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: scai-market-kb-check-2026121501
+  name: scai-market-kb-check-__KB_BUILD__
   namespace: default
 spec:
   backoffLimit: 0
@@ -27,7 +27,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: check
-          image: scyy-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/scai-ai/scai-market-kb:v1.0.0-prod.2026121501
+          image: scyy-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/scai-ai/scai-market-kb:__KB_TAG__
           imagePullPolicy: Always
           command: ["python", "-m", "app.migrate"]
           args: ["--expected-database", "songcheng-new", "--expected-schema", "scai_market_kb", "--check"]

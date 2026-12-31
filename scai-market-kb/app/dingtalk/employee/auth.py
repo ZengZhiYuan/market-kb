@@ -2,6 +2,7 @@
 
 import logging
 import threading
+import time
 from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID, uuid4
@@ -23,6 +24,7 @@ from app.dingtalk.employee.device import (
     DeviceConfigurationError, DeviceLoginError, employee_environment, employee_executable, login_device, logout_slot, safe_profile,
 )
 from app.dingtalk.settings import setting
+from app.dingtalk.employee.preflight import startup_check
 from app.local_accounts import require_admin
 from app.local_auth import AuthInput, LocalAuthRoute, auth_result, lock_local_web_actor, read_local_session
 from app.web_auth import SESSION_COOKIE, AuthError, auth_connection
@@ -98,7 +100,7 @@ def touch_grant(database_url: str, grant: EmployeeGrant) -> None:
 DIRECTORY = """
  SELECT u.id AS owner_id,u.login_name,u.display_name,u.status AS account_status,u.login_method,
         i.id AS binding_id,i.corp_id,i.external_user_id,i.scan_login_enabled,g.version,g.verified_at,
-        g.confirmed_at,g.consent_version,a.reason,a.verification_url,a.user_code,a.expires_at,
+        g.confirmed_at,g.consent_version,a.id AS attempt_id,a.reason,a.verification_url,a.user_code,a.expires_at,
         CASE WHEN a.state='PENDING' AND a.identity_id IS NOT DISTINCT FROM i.id AND (a.expires_at IS NULL OR a.expires_at>clock_timestamp())
                   AND NOT pg_try_advisory_xact_lock(hashtextextended(a.id::text, 19701)) THEN 'PENDING'
              WHEN i.id IS NULL THEN 'UNBOUND'
@@ -114,6 +116,17 @@ DIRECTORY = """
 """
 MESSAGES = {
     "DEVICE_LOGIN_FAILED": "钉钉授权未完成，可重新发起。",
+    "DEVICE_CODE_EXPIRED": "本次设备码已过期，请重新发起并使用新页面确认。",
+    "DEVICE_CONSENT_DENIED": "钉钉返回了拒绝授权的结果。如需授权，请重新发起。",
+    "DEVICE_EXCHANGE_FAILED": "未能向钉钉换取访问凭据。请重新发起，若仍失败请联系管理员检查授权服务。",
+    "DEVICE_PERMISSION_CHECK_FAILED": "暂时无法核实企业数据访问权限，请联系管理员检查钉钉接口连接。",
+    "DEVICE_PERMISSION_DENIED": "钉钉未允许当前账号通过 CLI 读取资料，请联系企业管理员检查 CLI 访问范围。",
+    "DEVICE_CHANNEL_DENIED": "当前访问渠道未获准，请联系企业管理员检查钉钉 CLI 渠道设置。",
+    "DEVICE_ENTERPRISE_DENIED": "钉钉未通过本次企业安全认证，请联系企业管理员核对安全策略。",
+    "DEVICE_PERSIST_FAILED": "钉钉工具未能保存登录凭据，请联系管理员检查服务账号和凭据目录。",
+    "DEVICE_LOGIN_TIMEOUT": "等待钉钉授权结果超时，请重新发起。",
+    "DEVICE_NETWORK_FAILED": "服务连接钉钉时发生网络或证书错误，请联系管理员检查网络和代理设置。",
+    "DEVICE_VERIFY_TIMEOUT": "钉钉确认后的凭据核验超时，请联系管理员检查授权服务。",
     "DEVICE_RECEIPT_INVALID": "未能核验钉钉授权回执，请重新授权。",
     "DEVICE_STORAGE_UNVERIFIED": "钉钉确认后未能核实本机凭证，请检查服务运行账号和凭证存储。",
     "DEVICE_IDENTITY_MISMATCH": "扫码的钉钉账号与已验证员工身份不一致，请使用本人绑定的账号。",
@@ -154,7 +167,18 @@ def _one(connection, owner, trace, *, own=False):
         row = rows.execute(DIRECTORY + " AND u.id=%(owner)s", {"corp": _corp(), "owner": owner}).fetchone()
     if row is None:
         raise _denied(trace)
-    return _employee(row, own=own)
+    result = _employee(row, own=own)
+    if own and result.get("message") and row["attempt_id"]:
+        # 只匹配当前申请，不能拿刷新请求的追踪号或同一账号上一次失败的记录。
+        failure = connection.execute(
+            """SELECT trace_id FROM audit_event
+               WHERE resource_id=%s AND actor_user_id=%s AND action='DWS_AUTH_CONFIRMATION_FAILED'
+                 AND result='FAILED' AND details->>'attemptId'=%s
+               ORDER BY created_at DESC LIMIT 1""", (owner, owner, str(row["attempt_id"])),
+        ).fetchone()
+        if failure:
+            result["failureTraceId"] = failure[0]
+    return result
 
 
 def _logout(slot, profile):
@@ -201,12 +225,13 @@ def _watch(connection, attempt, owner, identity, expected, trace, attached):
     accepted = False
     old = None
     database_outcome_known = True
+    started = time.monotonic()
     try:
         def prompt(url, code, expires):
             if not connection.execute("""UPDATE dws_employee_attempt SET verification_url=%s,user_code=%s,expires_at=%s
                                       WHERE owner_id=%s AND id=%s AND state='PENDING'""",
                                       (url, code, expires, owner, attempt)).rowcount:
-                raise DeviceLoginError("DEVICE_LOGIN_FAILED")
+                raise DeviceLoginError("DEVICE_LOGIN_FAILED", stage="publish")
 
         returned = login_device(attempt, prompt, attached)
         with connection.transaction():
@@ -233,21 +258,31 @@ def _watch(connection, attempt, owner, identity, expected, trace, attached):
                          action="DWS_AUTH_CONFIRMED", result="SUCCESS", trace_id=trace, details={"consentVersion": CONSENT_VERSION})
         accepted = True
     except (DeviceLoginError, DeviceConfigurationError, OSError) as error:
-        reason = str(error) if isinstance(error, DeviceLoginError) else "DEVICE_PROCESS_FAILED"
+        reason, stage, exit_code = "DEVICE_PROCESS_FAILED", "process", None
+        if isinstance(error, DeviceLoginError):
+            reason = str(error) if str(error) in MESSAGES else "DEVICE_LOGIN_FAILED"
+            stage = error.stage if error.stage in {
+                "request", "publish", "wait", "confirmed", "exchange", "permission", "persist", "receipt", "verify", "identity",
+            } else "unknown"
+            exit_code = error.exit_code if type(error.exit_code) is int else None
+        elapsed = int((time.monotonic() - started) * 1000)
+        LOGGER.warning("dws_auth_failed trace_id=%s stage=%s reason=%s exit_code=%s elapsed_ms=%d",
+                       trace, stage, reason, exit_code, elapsed)
         with connection.transaction():
             connection.execute("""UPDATE dws_employee_attempt SET state='FAILED',reason=%s,user_code=NULL,
                                   verification_url=NULL,expires_at=NULL WHERE id=%s AND owner_id=%s""", (reason, attempt, owner))
             append_audit(connection, actor_kind="USER", actor_user_id=owner, resource_id=owner,
-                         action="DWS_AUTH_CONFIRMATION_FAILED", result="FAILED", reason_code=reason, trace_id=trace)
+                         action="DWS_AUTH_CONFIRMATION_FAILED", result="FAILED", reason_code=reason, trace_id=trace,
+                         details={"attemptId": str(attempt), "stage": stage, "exitCode": exit_code, "elapsedMs": elapsed})
     except psycopg.Error as error:
         # 连接可能在提交回执前断开。保留隔离槽以免退出实际上已提交的授权，后续查询以库内记录为准。
         database_outcome_known = False
-        LOGGER.error("DWS 授权确认数据库连接失败，员工=%s，trace=%s，sqlstate=%s", owner, trace, error.sqlstate)
+        LOGGER.error("dws_auth_database_failed trace_id=%s sqlstate=%s", trace, error.sqlstate)
     finally:
         connection.close()
         clean = old if accepted else (attempt, returned) if returned else None
         if database_outcome_known and clean and not _logout(*clean):
-            LOGGER.warning("DWS 旧凭证槽退出失败，授权员工=%s，trace=%s", owner, trace)
+            LOGGER.warning("dws_auth_cleanup_failed trace_id=%s", trace)
 
 
 def _owner_lock(connection, owner):
@@ -257,6 +292,7 @@ def _owner_lock(connection, owner):
 
 def register_employee_auth(app: FastAPI, database_url: str) -> None:
     router = APIRouter(prefix="/api/v1/dws", route_class=LocalAuthRoute)
+    startup_error = startup_check(LOGGER)
 
     # 服务正常退出时立即结束本进程持有的设备流；意外退出由数据库会话锁识别失联申请。
     app.router.add_event_handler("shutdown", shutdown_attempt_processes)
@@ -266,7 +302,10 @@ def register_employee_auth(app: FastAPI, database_url: str) -> None:
         trace = request.state.trace_id
         with auth_connection(database_url, trace) as connection:
             actor = read_local_session(connection, request.cookies.get(SESSION_COOKIE), trace)
-            return auth_result(_one(connection, actor.user_id, trace, own=True), trace)
+            data = _one(connection, actor.user_id, trace, own=True)
+            if startup_error:
+                data["serviceWarning"] = "钉钉授权服务启动检查未通过，请联系管理员检查 DWS 配置后重启服务。"
+            return auth_result(data, trace)
 
     @router.post("/me/authorization")
     def begin(request: Request, body: Consent):

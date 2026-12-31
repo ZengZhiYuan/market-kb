@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WorkBuddy 侧栏选择原型（未连接真实宿主）</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 24px; max-width: 880px; }
+    section { border: 1px solid #ddd; border-radius: 8px; padding: 16px; margin-block: 16px; }
+    button { margin: 4px 4px 4px 0; padding: 6px 10px; }
+    pre { background: #f6f8fa; padding: 12px; overflow: auto; white-space: pre-wrap; }
+    .note { color: #8a5300; }
+  </style>
+</head>
+<body>
+  <h1>WorkBuddy 侧栏选择原型</h1>
+  <p class="note">这是本地原型，不代表真实 WorkBuddy 侧栏已交付。只有宿主提供会话标识、选择事件并完成安装/选中/问答/回跳四步实机验证后，才可标记通过。</p>
+  <p>场景：同一员工在同一/不同对话打开两份<strong>同名不同内容</strong>的文件 <code>2026 季度方案.pdf</code>，验证选择按员工 + 客户端 + 对话隔离且引用固定版本。</p>
+
+  <section>
+    <h2>当前上下文</h2>
+    <label>员工 <input id="employee" value="employee-a"></label>
+    <label>客户端 <input id="client" value="workbuddy-desktop"></label>
+    <label>对话 <input id="conversation" value="conversation-1"></label>
+    <button id="open" type="button">切换到此对话</button>
+    <button id="choose-v1" type="button">选中对话一的方案 V1</button>
+    <button id="choose-v2" type="button">选中对话二的同名另一文件 V1</button>
+    <button id="ask" type="button">提问（重新取授权摘录）</button>
+    <button id="disconnect" type="button">断开并清空选择</button>
+  </section>
+
+  <section>
+    <h2>状态</h2>
+    <pre id="state"></pre>
+  </section>
+
+  <script type="module">
+    import { current } from './selection.js';
+    import { createSidebarHost } from './host.js';
+
+    const $ = (id) => document.getElementById(id);
+    const context = () => ({
+      employeeId: $('employee').value,
+      clientId: $('client').value,
+      conversationId: $('conversation').value,
+    });
+    const render = () => {
+      $('state').textContent = JSON.stringify({
+        context: context(),
+        selection: current(context()),
+        hostAnswer: host.currentAnswer(),
+      }, null, 2);
+    };
+    const host = createSidebarHost({
+      loadExcerpt: async ({ context: ctx, reference }) => {
+        await new Promise((resolve) => setTimeout(resolve, ctx.conversationId.endsWith('2') ? 40 : 10));
+        return {
+          citation: `kb://items/${reference.itemId}/versions/${reference.versionId}`,
+          content: reference.itemId === 'item-a' ? '对话一方案正文' : '对话二同名文件正文',
+        };
+      },
+      onChange: render,
+    });
+
+    $('open').onclick = () => { host.open(context()); render(); };
+    $('choose-v1').onclick = () => {
+      $('conversation').value = 'conversation-1';
+      host.open(context());
+      host.select(context(), { itemId: 'item-a', versionId: 'version-a-1', locator: { page: 2 } });
+      render();
+    };
+    $('choose-v2').onclick = () => {
+      $('conversation').value = 'conversation-2';
+      host.open(context());
+      host.select(context(), { itemId: 'item-b', versionId: 'version-b-1', locator: { page: 1 } });
+      render();
+    };
+    $('ask').onclick = async () => { await host.ask(context(), '这份方案的要点是什么？'); render(); };
+    $('disconnect').onclick = () => { host.disconnect(context()); render(); };
+    render();
+  </script>
+</body>
+</html>

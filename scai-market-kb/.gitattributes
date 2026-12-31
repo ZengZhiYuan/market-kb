@@ -7,3 +7,11 @@
 /outputs/phase-1-pilot-*/image-verification.json -text whitespace=cr-at-eol
 /outputs/phase-1-pilot-*/smoke-evidence.json -text whitespace=cr-at-eol
 /outputs/phase-1-pilot-*/source-schedule.example.json -text
+/deploy/test-server/jenkins-deploy.sh text eol=lf
+/Jenkinsfile.test text eol=lf
+/Jenkinsfile text eol=lf
+/deploy/k8s/*.yaml text eol=lf
+/deploy/k8s/*.sql text eol=lf
+/deploy/k8s/README.md text eol=lf
+/deploy/k8s/*.sh text eol=lf
+/deploy/build/*.sh text eol=lf

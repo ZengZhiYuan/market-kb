@@ -1,17 +1,21 @@
+import json
 from contextlib import contextmanager
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Query, Request
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.audit import append_audit
 from app.catalog import CatalogRoute, result
+from app.idempotency import complete_request, request_key_digest, reserve_request
 from app.item_access import ItemAccess
+from app.item_tags import active_tag_details, tag_item_counts
 from app.local_auth import lock_local_web_actor, read_local_session
-from app.module_access import effective_modules
+from app.module_access import effective_modules, require_module
+from app.policy_routes import replay_response
 from app.upload_classification import require_tag_creator, tag_key
 from app.upload_validation import INDEXABLE_BLOBS, MAX_INDEX_BYTES
-from app.web_auth import SESSION_COOKIE, AuthError, auth_connection
+from app.web_auth import SESSION_COOKIE, AuthError, auth_connection, digest_token
 
 
 class TagName(BaseModel):
@@ -46,6 +50,33 @@ class SyncTargets(BaseModel):
 
 class Decision(BaseModel):
     accept: bool = Field(strict=True)
+
+
+class TagBindingInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    add_tag_ids: list[UUID] = Field(default_factory=list, alias="addTagIds", max_length=100)
+    remove_tag_ids: list[UUID] = Field(default_factory=list, alias="removeTagIds", max_length=100)
+    expected_default_version_id: UUID | None = Field(default=None, alias="expectedDefaultVersionId")
+
+    @model_validator(mode="after")
+    def validate_changes(self):
+        added, removed = self.add_tag_ids, self.remove_tag_ids
+        if len(set(added)) != len(added) or len(set(removed)) != len(removed):
+            raise ValueError("标签列表包含重复项")
+        if set(added) & set(removed):
+            raise ValueError("同一标签不能同时添加和移除")
+        return self
+
+
+class VersionTagRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    item_id: UUID = Field(alias="itemId")
+    version_id: UUID = Field(alias="versionId")
+
+
+class VersionTagBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[VersionTagRef] = Field(min_length=1, max_length=100)
 
 
 def classifications(connection, versions, user):
@@ -179,6 +210,46 @@ def sync_tags(connection, source, target):
     )
 
 
+def require_item_in_space(access, space_id, item_id):
+    item = access.item(item_id)
+    if item.space_id != space_id:
+        raise access.denied("ITEM_NOT_FOUND")
+    return item
+
+
+def version_tag_data(access, space_id, item_id, version_id):
+    item = require_item_in_space(access, space_id, item_id)
+    if item.kind == "FOLDER":
+        raise access.denied("ITEM_VERSION_NOT_FOUND")
+    access.read(item_id, version_id=version_id)
+    default = access.read(item_id)
+    try:
+        access.require_manual_write(item_id)
+        editable = item.kind == "DOCUMENT"
+    except AuthError as error:
+        if error.status != 403:
+            raise
+        editable = False
+    version_no, = access.connection.execute("SELECT version_no FROM kb_version WHERE id=%s", (version_id,)).fetchone()
+    return {
+        "itemId": str(item_id), "versionId": str(version_id), "versionNo": version_no,
+        "defaultVersionId": str(default.version_id) if default.version_id else None,
+        "isDefault": default.version_id == version_id,
+        "tags": active_tag_details(access.connection, [version_id]).get(version_id, []),
+        "canEdit": editable,
+    }
+
+
+def tag_edit_target(access, space_id, item_id, version_id):
+    item = require_item_in_space(access, space_id, item_id)
+    if item.kind != "DOCUMENT":
+        raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_TAG_WRITE_FORBIDDEN", access.trace_id,
+                        public_message="仅文档资料支持编辑标签。")
+    decision = access.require_manual_write(item_id)
+    access.read(item_id, version_id=version_id)
+    return item, decision
+
+
 def register_tag_settings(app, database_url):
     router = APIRouter(prefix="/api/v1/spaces/{space_id}", route_class=CatalogRoute)
 
@@ -208,13 +279,19 @@ def register_tag_settings(app, database_url):
                 "SELECT id,name FROM kb_tag_category WHERE space_id=%s ORDER BY name_key", (space_id,)
             )]
             term = tag_key(q)
-            tags = [tag_data(row) for row in db.execute(
+            rows = db.execute(
                 """SELECT t.id,t.name,t.category_id,t.color,t.active FROM kb_tag t
                    LEFT JOIN kb_tag_category c ON c.id=t.category_id
                    WHERE t.space_id=%s AND (t.active OR %s)
                    AND (strpos(t.name_key,%s)>0 OR strpos(c.name_key,%s)>0)
                    ORDER BY c.name_key NULLS LAST,t.name_key""", (space_id, manager, term, term)
-            )]
+            ).fetchall()
+            counts = tag_item_counts(access, space_id) if rows else {}
+            tags = []
+            for row in rows:
+                data = tag_data(row)
+                data["itemCount"] = counts.get(row[0], 0)
+                tags.append(data)
             return result(trace, {"categories": categories, "tags": tags, "canManage": manager,
                                   "canCreate": manager and "create_tag" in effective_modules(db, actor.user_id)})
 
@@ -271,5 +348,119 @@ def register_tag_settings(app, database_url):
                 audit_change(access, "TAG_LIBRARY_SYNC", target, details={"sourceSpaceId": str(space_id), "tagCount": count})
                 targets.append({"spaceId": str(target), "tagCount": count})
             return result(trace, {"targets": targets})
+
+    @router.get("/items/{item_id}/versions/{version_id}/tags")
+    def item_version_tags(request: Request, space_id: UUID, item_id: UUID, version_id: UUID):
+        trace = uuid4().hex
+        with auth_connection(database_url, trace, failure_reason="ITEM_TAG_DATABASE_ERROR") as db, db.transaction():
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            actor = read_local_session(db, request.cookies.get(SESSION_COOKIE), trace)
+            require_module(db, actor.user_id, "browse", trace)
+            access = ItemAccess(db, None, actor.user_id, trace)
+            return result(trace, version_tag_data(access, space_id, item_id, version_id))
+
+    @router.post("/version-tags/batch")
+    def batch_version_tags(request: Request, space_id: UUID, body: VersionTagBatch):
+        trace = uuid4().hex
+        with auth_connection(database_url, trace, failure_reason="ITEM_TAG_DATABASE_ERROR") as db, db.transaction():
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            actor = read_local_session(db, request.cookies.get(SESSION_COOKIE), trace)
+            require_module(db, actor.user_id, "browse", trace)
+            access = ItemAccess(db, None, actor.user_id, trace)
+            access.space_role(space_id)
+            for entry in body.items:
+                item = require_item_in_space(access, space_id, entry.item_id)
+                if item.kind == "FOLDER":
+                    raise access.denied("ITEM_VERSION_NOT_FOUND")
+                access.read(entry.item_id, version_id=entry.version_id)
+            details = active_tag_details(db, [entry.version_id for entry in body.items])
+            return result(trace, {"items": [{
+                "itemId": str(entry.item_id), "versionId": str(entry.version_id),
+                "tags": details.get(entry.version_id, []),
+            } for entry in body.items]})
+
+    @router.put("/items/{item_id}/versions/{version_id}/tags")
+    def update_item_version_tags(request: Request, space_id: UUID, item_id: UUID, version_id: UUID, body: TagBindingInput):
+        trace = uuid4().hex
+        key = request_key_digest(request)
+        if key is None:
+            raise AuthError(400, "INVALID_ARGUMENT", "ITEM_TAG_IDEMPOTENCY_KEY_INVALID", trace,
+                            public_message="标签更新请求参数无效。")
+        add_ids = sorted(set(body.add_tag_ids), key=str)
+        remove_ids = sorted(set(body.remove_tag_ids), key=str)
+        expected_default = body.expected_default_version_id
+        fingerprint = digest_token(json.dumps([
+            str(space_id), str(item_id), str(version_id), [str(tag) for tag in add_ids],
+            [str(tag) for tag in remove_ids], str(expected_default) if expected_default else None,
+        ], sort_keys=True))
+        with auth_connection(database_url, trace, failure_reason="ITEM_TAG_DATABASE_ERROR") as db, db.transaction():
+            actor = lock_local_web_actor(db, request, trace)
+            initial = ItemAccess(db, None, actor.user_id, trace)
+            tag_edit_target(initial, space_id, item_id, version_id)
+            db.execute("SELECT id FROM kb_item WHERE id=%s FOR NO KEY UPDATE", (item_id,)).fetchone()
+            actor = read_local_session(db, request.cookies.get(SESSION_COOKIE), trace)
+            access = ItemAccess(db, None, actor.user_id, trace)
+            _, decision = tag_edit_target(access, space_id, item_id, version_id)
+            slot = (actor.user_id, "ITEM_TAG_UPDATE", key)
+            replay = reserve_request(db, slot, fingerprint, trace, "ITEM_TAG")
+            if replay is not None:
+                return result(replay, replay_response(db, slot, replay, trace))
+            if expected_default is not None and decision.version_id != expected_default:
+                raise AuthError(409, "VERSION_CONFLICT", "ITEM_TAG_VERSION_CHANGED", trace,
+                                public_message="资料默认版本已更新，请刷新后重新编辑标签。")
+            tag_rows = {}
+            if add_ids or remove_ids:
+                rows = db.execute(
+                    "SELECT id, space_id, active FROM kb_tag WHERE id = ANY(%s::uuid[]) ORDER BY id FOR SHARE",
+                    ([*add_ids, *remove_ids],),
+                ).fetchall()
+                for tag_id, tag_space, active in rows:
+                    if tag_space != space_id:
+                        raise AuthError(404, "RESOURCE_NOT_FOUND", "TAG_NOT_FOUND", trace,
+                                        public_message="标签不存在或已删除，请刷新后重试。")
+                    tag_rows[tag_id] = active
+            for tag_id in add_ids:
+                if tag_id not in tag_rows:
+                    raise AuthError(404, "RESOURCE_NOT_FOUND", "TAG_NOT_FOUND", trace,
+                                    public_message="标签不存在或已删除，请刷新后重试。")
+                if not tag_rows[tag_id]:
+                    raise AuthError(409, "TAG_DISABLED", "TAG_DISABLED", trace, public_message="该标签已停用，无法添加。")
+            removed = []
+            if remove_ids:
+                removable = [tag_id for tag_id in remove_ids if tag_id in tag_rows]
+                if removable:
+                    removed = [row[0] for row in db.execute(
+                        "DELETE FROM kb_version_tag WHERE version_id=%s AND tag_id=ANY(%s::uuid[]) RETURNING tag_id",
+                        (version_id, removable),
+                    ).fetchall()]
+            added = []
+            if add_ids:
+                added = [row[0] for row in db.execute(
+                    """INSERT INTO kb_version_tag(version_id, tag_id)
+                       SELECT %s, unnest(%s::uuid[])
+                       ON CONFLICT DO NOTHING
+                       RETURNING tag_id""",
+                    (version_id, add_ids),
+                ).fetchall()]
+            version_no, = db.execute("SELECT version_no FROM kb_version WHERE id=%s", (version_id,)).fetchone()
+            default_id = decision.version_id
+            data = {
+                "itemId": str(item_id), "versionId": str(version_id), "versionNo": version_no,
+                "defaultVersionId": str(default_id) if default_id else None,
+                "isDefault": default_id == version_id,
+                "tags": active_tag_details(db, [version_id]).get(version_id, []),
+                "addedTagIds": [str(tag) for tag in sorted(added, key=str)],
+                "removedTagIds": [str(tag) for tag in sorted(removed, key=str)],
+            }
+            append_audit(
+                db, actor_kind="USER", actor_user_id=actor.user_id, space_id=space_id,
+                resource_id=item_id, version_id=version_id, action="ITEM_TAG_UPDATE", result="SUCCESS",
+                trace_id=trace, details={
+                    "addedTagIds": data["addedTagIds"], "removedTagIds": data["removedTagIds"],
+                    "defaultVersionId": data["defaultVersionId"], "response": data,
+                },
+            )
+            complete_request(db, slot, trace)
+        return result(replay or trace, data)
 
     app.include_router(router)

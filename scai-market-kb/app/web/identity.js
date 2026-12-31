@@ -32,6 +32,7 @@ let selected;
 let nextCursor;
 let directory;
 let directoryRequest = 0;
+let disposed = false;
 let citationVersionPath;
 let activeModules = new Set();
 let moduleChoices;
@@ -54,13 +55,16 @@ let searchNextOffset = null;
 let searchIndexRevision = null;
 
 function notice(message = '', failed = false) {
-  $('notice').textContent = message;
-  $('notice').hidden = !message;
-  $('notice').classList.toggle('alert-danger', failed);
-  $('notice').classList.toggle('alert-light', !failed);
+  const target = $('notice');
+  if (!target) return;
+  target.textContent = message;
+  target.hidden = !message;
+  target.classList.toggle('alert-danger', failed);
+  target.classList.toggle('alert-light', !failed);
 }
 
 async function api(path, { method = 'GET', body, revision, idempotencyKey } = {}) {
+  if (disposed) return new Promise(() => {});
   const headers = new Headers();
   if (body) headers.set('Content-Type', 'application/json');
   if (method !== 'GET' && session) headers.set('X-CSRF-Token', session.csrfToken);
@@ -72,12 +76,13 @@ async function api(path, { method = 'GET', body, revision, idempotencyKey } = {}
 }
 
 function showFailure(error) {
+  if (disposed || !$('notice')) return;
   if (citationItem && [401, 403, 404, 503].includes(error.status)) $('citation').hidden = true;
   if (error.status === 401 && session) {
     session = null;
     selected = null;
     accountUi.setState(({ selectionRequest }) => ({ employeeId: null, selectionRequest: selectionRequest + 1 }));
-    $('sign-out').hidden = true;
+    window.dispatchEvent(new CustomEvent('kb:auth-lost'));
     $('profile').hidden = true;
     $('admin-users').hidden = true;
     updateAccountOnboarding();
@@ -517,7 +522,6 @@ $('account-detail-tab').addEventListener('hidden.bs.tab', () => {
 
 async function showSession() {
   $('guest').hidden = true;
-  $('sign-out').hidden = false;
   const profile = await api('/api/v1/me');
   activeModules = new Set(profile.modules);
   if (citationItem) {
@@ -673,6 +677,7 @@ async function loadDirectory(space, trail, cursor = null) {
 
 $('show-enrollment').addEventListener('click', () => { notice(); showEnrollment(true); });
 $('show-login').addEventListener('click', () => { notice(); $('enrollment').reset(); showEnrollment(false); });
+
 for (const id of ['scan-login-link', 'scan-login-current']) {
   $(id).addEventListener('click', event => {
     const link = event.currentTarget;
@@ -703,14 +708,6 @@ $('enrollment').addEventListener('submit', (event) => {
     notice('密码已设置，请登录。');
   });
 });
-$('sign-out').addEventListener('click', (event) => {
-  void perform(event.currentTarget, async () => {
-    await api(`${sessionPath}/logout`, { method: 'POST' });
-    clearCredential();
-    clearDirectoryCredential();
-    location.replace(publicPath('/kb/login'));
-  });
-});
 $('more-users').addEventListener('click', (event) => void perform(event.currentTarget, () => loadUsers(true)));
 $('directory-back').addEventListener('click', (event) => {
   const { space, trail } = directory;
@@ -726,11 +723,13 @@ $('directory-more').addEventListener('click', (event) =>
 
 function employeeStatus(message = '') {
   const status = $('dingtalk-employee-status');
+  if (!status) return;
   status.textContent = message;
   status.hidden = !message;
 }
 
 function pickerMessage(list, message) {
+  if (!list) return;
   const row = document.createElement('li');
   row.className = 'picker-empty';
   row.textContent = message;
@@ -828,16 +827,20 @@ function drawChildDepartments() {
 }
 
 function employeeInBrowser() {
-  const searching = $('dingtalk-department-browser').hidden;
+  const browser = $('dingtalk-department-browser');
+  if (!browser) return null;
+  const searching = browser.hidden;
   const list = $(searching ? 'dingtalk-search-results' : 'dingtalk-employee-select');
-  const radio = list.querySelector('input:checked');
+  const radio = list?.querySelector('input:checked');
   return radio && (searching ? searchEmployees : departmentEmployees).get(radio.value);
 }
 
 function updateEmployeeSelection() {
+  const selection = $('dingtalk-employee-selection');
+  if (!selection) return;
   const person = employeeInBrowser();
   const department = person?.departmentPaths?.[0];
-  $('dingtalk-employee-selection').textContent = person
+  selection.textContent = person
     ? `已选：${person.displayName}${department ? ` · ${department}` : ''}`
     : '尚未选择员工';
   $('dingtalk-employee-create').disabled = !person || person.bound || loadingEmployees;
@@ -906,6 +909,7 @@ function drawDepartmentEmployees() {
 
 function searchStatus(message = '') {
   const count = $('dingtalk-search-count');
+  if (!count) return;
   count.textContent = message;
   count.hidden = !message;
 }
@@ -1220,26 +1224,37 @@ $('configure-spaces').addEventListener('submit', (event) => {
     }
   });
 });
-window.addEventListener('pagehide', () => {
+const viewAbort = new AbortController();
+function releaseView() {
+  clearTimeout(searchTimer);
   clearCredential();
   clearDirectoryCredential();
-  if (citationItem) $('citation').hidden = true;
-});
+  if (citationItem && $('citation')) $('citation').hidden = true;
+}
+window.addEventListener('pagehide', releaseView, { signal: viewAbort.signal });
 window.addEventListener('pageshow', (event) => {
   if (citationItem && event.persisted) location.reload();
-});
+}, { signal: viewAbort.signal });
+window.addEventListener('kb:viewhide', () => {
+  disposed = true;
+  releaseView();
+  viewAbort.abort();
+}, { signal: viewAbort.signal });
 
 async function boot() {
   try {
     loginOptions = await api(`${sessionPath}/login-options`);
+    if (disposed) return;
     configureScanLogin();
     showEnrollment(false);
     session = await api(sessionPath);
+    if (disposed) return;
     if (agentContinue || sessionStorage.getItem('kb-workspace-return')) {
       if (continueLogin()) return;
     }
     await showSession();
   } catch (error) {
+    if (disposed) return;
     if (error.status === 401) $('guest').hidden = false;
     else showFailure(error);
   }

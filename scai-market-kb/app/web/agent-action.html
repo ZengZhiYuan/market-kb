@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>确认知识库操作 · 宋城企业知识库</title>
+  <link rel="icon" href="{{KB_URL_PREFIX}}/kb/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/secondary.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/kb.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/identity.css">
+  <script type="module" src="{{KB_URL_PREFIX}}/kb/assets/agent-action.js"></script>
+</head>
+<body class="bg-light">
+  <main class="container py-5">
+    <section class="card">
+      <div class="card-body">
+        <h1 class="h4 mb-2">确认知识库操作</h1>
+        <p class="text-muted mb-3">此页面使用当前登录员工会话确认或取消对话中发起的资料操作。确认后仍需助理调用执行工具；批准仅可使用一次并在有效期内有效。</p>
+        <div id="notice" class="alert alert-light" role="status" hidden></div>
+        <pre id="action-details" class="mb-3" aria-live="polite">加载中…</pre>
+        <div class="d-flex gap-2">
+          <button id="confirm-action" class="btn btn-primary" type="button" hidden>确认执行此项操作</button>
+          <button id="cancel-action" class="btn btn-outline-secondary" type="button" hidden>取消批准</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

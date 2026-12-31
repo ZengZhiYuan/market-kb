@@ -1,11 +1,25 @@
 import { extractNamingValues } from './naming-extract.js';
 import { createCommandMenu, icon } from './kb-ui.js';
 import { createIngestWorkspace } from './kb-ingest.js';
+import { createItemPolicyEditor } from './item-policy.js';
 import { showSuggestions } from './upload-tags.js';
+import { createPersonalTags } from './personal-tags.js';
+import { createWriteAttempt } from './write-attempt.mjs';
+import { settingsViews, settingsViewsFor } from './app-shell-routes.mjs';
+import { createSpaceAdmin } from './space-admin.js';
+import {
+  checkpointId, clearCheckpoint, clearCheckpoints, manifestDigest, planResume, planUnknownCompletion,
+  readCheckpoint, writeCheckpoint,
+} from './upload-checkpoint.mjs';
+import { toSearchPeriod } from './search-period.mjs';
+import { catalogKinds, fileTypes, isTreeType, kindsForType } from './catalog-tree.mjs';
+import { acceptsUploadFolder, canChooseUploadFolder, defaultUploadFolder } from './upload-folder.mjs';
+import {
+  getActiveView, loadMe, loadSession, navigate as shellNavigate, notifyAuthLost, resetSession,
+} from './app-shell-runtime.mjs';
 import { createStore, internalPath, publicPath, requestApi, requestApiEnvelope } from './vendor/secondary-runtime.js';
 
 const $ = (id) => document.getElementById(id);
-const sessionPath = '/api/v1/session';
 const resourcePattern = /^\/kb\/items\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
 const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const localWorkspace = internalPath(location.pathname) === '/kb/workspace';
@@ -32,11 +46,10 @@ const centeredListHeaders = new Set(['所属空间', '空间', '来源', '更新
 const jobNames = { BACKFILL: '历史回补', INCREMENTAL: '增量采集', IMPORT: '授权导入' };
 const jobStates = { QUEUED: '待执行', RUNNING: '执行中', COMPLETED: '已完成', FAILED: '失败', NEEDS_ATTENTION: '待处理',
   WAITING_SOURCE: '等待来源产物', PENDING: '待归档', STORED: '已归档', BLOCKED: '授权受限', NOT_GENERATED: '源端未生成' };
-const fileTypes = {
-  FOLDER: 'folder', DOCUMENT: 'document', CHAT_MESSAGE: 'chat', CHAT_ATTACHMENT: 'chat',
-  MEETING_RECORDING: 'meeting', MEETING_TRANSCRIPT: 'meeting', MEETING_MINUTES: 'meeting', MEETING_ATTACHMENT: 'meeting',
-};
-const workspaceUi = createStore(() => ({ view: 'all', query: '', type: 'all', favorites: new Set(), selecting: false, selected: new Set() }));
+const workspaceUi = createStore(() => ({
+  view: 'all', query: '', type: 'all', favorites: new Set(), selecting: false, selected: new Set(),
+  searchFrom: '', searchTo: '',
+}));
 const viewState = workspaceUi.getState;
 const model = {
   session: null, spaces: [], space: null, folders: [], cursor: null, collection: 0,
@@ -44,8 +57,16 @@ const model = {
   details: 0, preview: 0, upload: null, uploadBusy: false, systemAdmin: false,
   modalPreview: null, ingestSpaces: [],
   movable: new Map(), batchBusy: false, batchAttempt: null,
+  expandedFolders: new Set(),
+  detail: null,
 };
 const itemMenu = createCommandMenu($('item-menu-trigger'), $('item-menu'), $('item-submenu'), run);
+let editorAttempt = null;
+
+function releaseEditorAttempt() {
+  editorAttempt?.clear();
+  editorAttempt = null;
+}
 
 class RequestFailure extends Error {
   constructor(message, { code, traceId, status, ossStatus } = {}) {
@@ -56,10 +77,14 @@ class RequestFailure extends Error {
 
 const ingest = createIngestWorkspace({ $, model, viewState, button, node, input, field, edit, request, notice, allows: (module) => allows(module),
   closeDetails, loadCollection, openJob, upload, RequestFailure });
+const policyEditor = createItemPolicyEditor({
+  node, field, button, edit, request, notice, RequestFailure, loadCollection, viewState,
+});
 
-function node(tag, text) {
+function node(tag, text, className) {
   const element = document.createElement(tag);
   if (text !== undefined) element.textContent = text;
+  if (className) element.className = className;
   return element;
 }
 
@@ -84,14 +109,18 @@ function link(label, path) {
 }
 
 function notice(message, kind = 'info') {
-  $('notice').textContent = message;
-  $('notice').hidden = !message;
-  $('notice').dataset.kind = kind;
-  $('notice').classList.toggle('alert-danger', kind === 'error');
-  $('notice').classList.toggle('alert-light', kind !== 'error');
+  const target = $('notice');
+  if (!target) return;
+  target.textContent = message;
+  target.hidden = !message;
+  target.dataset.kind = kind;
+  target.classList.toggle('alert-danger', kind === 'error');
+  target.classList.toggle('alert-light', kind !== 'error');
 }
 
 function loggedOut() {
+  const previousUser = model.session?.userId;
+  if (previousUser) clearCheckpoints(previousUser);
   ++model.collection;
   model.session = null;
   model.spaces = [];
@@ -99,23 +128,29 @@ function loggedOut() {
   model.personalSpace = null;
   model.personalSpaceRequest = null;
   model.navigating = false;
-  setCollectionBusy(false);
   model.systemAdmin = false;
   model.folders = [];
-  workspaceUi.setState({ query: '', favorites: new Set() });
+  model.expandedFolders.clear();
+  workspaceUi.setState({ query: '', favorites: new Set(), searchFrom: '', searchTo: '' });
   $('query').value = '';
+  $('search-from').value = '';
+  $('search-to').value = '';
   model.upload = null;
   model.batchAttempt = null;
   model.batchBusy = false;
+  model.detail = null;
+  notifyAuthLost();
+  // 离开工作台视图时 DOM 已缓存到内存，仅在挂载状态下更新页面。
+  if (!$('workspace')) return;
+  setCollectionBusy(false);
+  personalTags.reset();
   resetSelection();
   closeDetails();
   for (const id of ['list', 'list-head', 'spaces', 'folder-path']) $(id).replaceChildren();
-  for (const id of ['username', 'transfer-title', 'transfer-status']) $(id).textContent = '';
+  for (const id of ['transfer-title', 'transfer-status']) $(id).textContent = '';
   if ($('editor').open) $('editor').close();
+  releaseEditorAttempt();
   $('transfer').hidden = true;
-  $('account').hidden = true;
-  $('account').open = false;
-  $('search-form').hidden = true;
   $('workspace').hidden = true;
   $('entry').hidden = false;
   $('login').hidden = false;
@@ -131,13 +166,18 @@ async function run(action) {
   try { await action(); } catch (error) { failure(error); }
 }
 
-async function request(path, { method = 'GET', body, key, revision, connectionRevision, query } = {}) {
+async function request(path, { method = 'GET', body, key, revision, connectionRevision, query, headers: extraHeaders } = {}) {
   const headers = new Headers();
   if (method !== 'GET') headers.set('X-CSRF-Token', model.session.csrfToken);
   if (body !== undefined) headers.set('Content-Type', 'application/json');
   if (key) headers.set('Idempotency-Key', key);
   if (revision !== undefined) headers.set('If-Match', `"${revision}"`);
   if (connectionRevision !== undefined) headers.set('X-Source-Connection-Revision', String(connectionRevision));
+  if (extraHeaders) {
+    for (const [name, value] of Object.entries(extraHeaders)) {
+      if (value !== undefined && value !== null) headers.set(name, String(value));
+    }
+  }
   return (await requestApiEnvelope(publicPath(path), { method, headers, body, query })) ?? {};
 }
 
@@ -157,6 +197,18 @@ function sourceName(item, version = item) {
   const platform = item.sourcePlatform ?? version.declaredSourcePlatform;
   return declaredSourceNames[platform] ?? platform ?? '知识库';
 }
+
+const personalTags = createPersonalTags({
+  $, model, viewState, node, request, notice, failure, publicPath, localWorkspace,
+  findSpace: (id) => findSpace(id),
+  run: (action) => run(action),
+  loadCollection: (options) => loadCollection(options),
+  reloadForTagFilter: () => reloadForTagFilter(),
+  restoreAfterTagFilter: (saved) => restoreAfterTagFilter(saved),
+  captureViewState: () => captureViewState(),
+  onVersionTagsSaved: (item, response) => onVersionTagsSaved(item, response),
+  afterFilteredRowRemoved: () => afterFilteredRowRemoved(),
+});
 
 async function loadFavoriteItems(start, type) {
   const ids = [...viewState().favorites];
@@ -185,6 +237,8 @@ function renderFavorite(control, item) {
 }
 
 function renderSpaces() {
+  $('space-admin-link').hidden = !hasSettingsView('spaces');
+  $('space-hint').hidden = Boolean(model.spaces.length) || hasSettingsView('spaces');
   $('spaces').replaceChildren(...model.spaces.map((space) => {
     const entry = button(space.name, () => switchSpace(space), 'space', 'building');
     entry.dataset.spaceId = space.id;
@@ -201,19 +255,34 @@ function directoryUrl(space, folder = null) {
   return `${base}?${query}`;
 }
 
-const settingsViews = ['manage', 'audit', 'jobs', 'ops'];
+const spaceAdmin = createSpaceAdmin({ node, cell, button, field, input, edit, notice, request,
+  async refresh() {
+    resetSession();
+    const profile = await loadMe();
+    model.spaces = profile.spaces;
+    model.modules = new Set(profile.modules);
+    model.systemAdmin = profile.systemAdmin;
+    renderSpaces();
+    await openSettings('spaces');
+  },
+});
+const settingsDescriptions = {
+  spaces: '管理集团和景区空间。点击「成员」可按姓名或登录名分配权限。个人空间由员工本人管理。',
+  manage: '查看你管理的企业空间中的文件、文件夹和采集资料。可按权限发布新版本、管理授权、删除或恢复资料。个人空间的文件不在这里显示。',
+  audit: '按时间查看企业空间的操作记录，包括操作人、结果和追踪号。同一份资料可能有多条记录，个人空间的操作不在这里显示。',
+  jobs: '查看外部来源的采集进度、时间范围和结果。点击任务查看明细。普通文件上传不产生采集任务。',
+  ops: '这里只列出失败或需要处理的采集任务。可按权限重试、补传原件或补跑。点击「来源与范围」查看采集配置。',
+};
 const ingestView = (view) => view === 'jobs' || view === 'ops';
 function settingsSpaces(view) {
+  if (view === 'spaces') return [];
   if (ingestView(view) && model.systemAdmin) return model.ingestSpaces;
   return model.spaces.filter((space) => space.role === 'SPACE_ADMIN');
 }
 
 function hasSettingsView(view) {
-  const managed = model.spaces.some((space) => space.role === 'SPACE_ADMIN');
-  if (view === 'manage') return managed && (allows('lifecycle') || allows('publishing'));
-  if (view === 'audit') return managed && allows('audit');
-  return (managed || model.systemAdmin) && (allows('source_tasks') || allows('source_acl')
-    || (view === 'ops' && model.systemAdmin && allows('source_config')));
+  return settingsViewsFor({ spaces: model.spaces, systemAdmin: model.systemAdmin, modules: [...(model.modules ?? [])] },
+    { localIdentity: localWorkspace }).includes(view);
 }
 
 function openSettings(view = settingsViews.find(hasSettingsView), spaceId = null) {
@@ -221,14 +290,17 @@ function openSettings(view = settingsViews.find(hasSettingsView), spaceId = null
   const query = new URLSearchParams({ view: 'settings', section: view });
   if (spaceId) query.set('spaceId', spaceId);
   notice('');
+  personalTags.resetFilter();
   return loadCollection({ target: { view, settingsSpaceId: spaceId, space: null, folders: [], searchQuery: '',
     url: (localWorkspace ? '/kb/workspace?' : '/kb?') + query } });
 }
 
 function renderNavigation() {
+  if (!document.getElementById('workspace-content')) return;
   const folder = currentFolder();
   const { view, type } = viewState();
   const directory = view === 'directory';
+  $('workspace-content').classList.toggle('directory-view', directory);
   const inTrash = view === 'trash';
   const settings = settingsViews.includes(view);
   $('heading').textContent = settings ? '设置' : inTrash ? model.space.name : directory ? (folder?.title || model.space?.name || '知识空间') : viewTitles[view];
@@ -261,11 +333,16 @@ function renderNavigation() {
   $('upload').hidden = !write || !allows('upload');
   $('upload').disabled = model.uploadBusy;
   $('source-settings').hidden = !localWorkspace || view !== 'ops' || !hasSettingsView('ops');
+  $('source-reviews').hidden = !localWorkspace || view !== 'ops' || !hasSettingsView('ops')
+    || !allows('source_acl') || !model.space;
   $('tabs').querySelector('[data-view="all"]').hidden = !allows('browse');
   $('tabs').querySelector('[data-view="starred"]').hidden = !allows('favorites') || !allows('browse');
+  $('new-space').hidden = view !== 'spaces';
   $('settings-panel').hidden = !settings;
   $('admin-tabs').hidden = !settings;
   if (settings) {
+    $('settings-scope').hidden = view === 'spaces';
+    $('settings-description').textContent = settingsDescriptions[view];
     for (const tab of $('admin-tabs').children) {
       tab.hidden = !hasSettingsView(tab.dataset.view);
       tab.setAttribute('aria-pressed', String(tab.dataset.view === view));
@@ -285,22 +362,26 @@ function renderNavigation() {
     tab.setAttribute('aria-pressed', String(tab.dataset.view === view));
   }
   for (const tab of $('filters').querySelectorAll('[data-type]')) tab.setAttribute('aria-pressed', String(!inTrash && tab.dataset.type === type));
+  personalTags.render();
 }
 
 function switchSpace(space, folders = [], url = directoryUrl(space, folders.at(-1))) {
   notice('');
   $('query').value = '';
+  personalTags.resetFilter();
   return loadCollection({ target: { space, folders, view: 'directory', searchQuery: '', url } });
 }
 
 function showOverview(view = 'all') {
   $('query').value = '';
   notice('');
+  personalTags.resetFilter();
   const url = localWorkspace ? '/kb/workspace' : '/kb';
   return loadCollection({ target: { space: null, folders: [], view, searchQuery: '', url } });
 }
 
 async function navigateFolder(folders) {
+  personalTags.resetFilter();
   if (await switchSpace(model.space, folders)) $('heading').focus();
 }
 
@@ -316,21 +397,17 @@ async function loadFolderTrail(item) {
   return folders;
 }
 
-async function openCatalogFolder(item) {
-  notice('');
-  const target = { space: item.space, trailItem: item, view: 'directory', searchQuery: '', url: directoryUrl(item.space, item) };
-  if (await loadCollection({ target })) $('heading').focus();
-}
-
 function openSpaceTrash(space) {
   notice('');
   $('query').value = '';
+  personalTags.resetFilter();
   return loadCollection({target: {space, folders: [], view: 'trash', searchQuery: '', url: directoryUrl(space) + '&tab=trash'}});
 }
 
 function openPersonalSpace(view = 'directory') {
   notice('');
   $('query').value = '';
+  personalTags.resetFilter();
   const url = '/kb/workspace?view=personal' + (view === 'trash' ? '&tab=trash' : '');
   const target = { personal: true, space: null, folders: [], view, searchQuery: '', url };
   return loadCollection({ target });
@@ -357,16 +434,104 @@ function cell(row, value) {
   row.append(element);
 }
 
-function directoryRow(item) {
+function setFolderDepth(row, depth) {
+  row.dataset.depth = depth;
+  row.style.setProperty('--folder-depth', depth);
+}
+
+function collapseFolder(row) {
+  row.querySelector('.folder-toggle').setAttribute('aria-expanded', 'false');
+  model.expandedFolders.delete(row.dataset.itemId);
+  const selected = new Set(viewState().selected);
+  while (Number(row.nextElementSibling?.dataset.depth) > Number(row.dataset.depth)) {
+    const child = row.nextElementSibling;
+    if (child.classList.contains('selected')) closeDetails();
+    const id = child.dataset.itemId;
+    model.expandedFolders.delete(id);
+    model.movable.delete(id);
+    selected.delete(id);
+    child.remove();
+  }
+  workspaceUi.setState({ selected });
+  renderSelection();
+}
+
+function restoreFolders(rows, items) {
+  for (const [index, row] of rows.entries()) {
+    if (model.expandedFolders.has(row.dataset.itemId)) expandFolder(row, items[index]);
+  }
+}
+
+function expandFolder(row, folder) {
+  const parentId = folder.id;
+  const space = folder.space ?? model.space;
+  const depth = Number(row.dataset.depth) + 1;
+  row.querySelector('.folder-toggle').setAttribute('aria-expanded', 'true');
+  model.expandedFolders.add(parentId);
+  // Each open branch owns its own paging row. Removing it also invalidates pending responses.
+  const marker = node('tr', undefined, 'folder-status');
+  setFolderDepth(marker, depth);
+  const status = node('div');
+  status.setAttribute('role', 'status');
+  cell(marker, status);
+  // Keep the same cells as file rows when narrow layouts hide metadata columns.
+  while (marker.cells.length < row.cells.length) cell(marker, '');
+  row.after(marker);
+
+  async function loadChildren(cursor) {
+    status.textContent = '正在加载…';
+    const query = new URLSearchParams({ parentId });
+    if (cursor) query.set('cursor', cursor);
+    for (const kind of catalogKinds(viewState().type)) query.append('kinds', kind);
+    let result;
+    try {
+      result = await request(`${spaceUrl('', space)}/items?${query}`);
+    } catch (error) {
+      if (!marker.isConnected) return;
+      if (error.status === 401) throw error;
+      status.replaceChildren(node('span', error.message), button('重试', () => loadChildren(cursor), 'quiet'));
+      return;
+    }
+    if (!marker.isConnected) return;
+    const { nextCursor } = result.data;
+    // Space-specific listings omit the location columns shown in the cross-space overview.
+    const items = folder.space
+      ? result.data.items.map(item => ({ ...item, space, folderPath: [...folder.folderPath, folder.title] }))
+      : result.data.items;
+    const rows = items.map(item => directoryRow(item, depth));
+    alignListRows(rows);
+    marker.before(...rows);
+    if (nextCursor) {
+      status.replaceChildren(button('加载更多', () => loadChildren(nextCursor), 'quiet'));
+    } else if (!cursor && !rows.length) {
+      status.textContent = '此文件夹为空';
+    } else {
+      marker.remove();
+    }
+    renderSelection();
+    restoreFolders(rows, items);
+  }
+  run(() => loadChildren(null));
+}
+
+function directoryRow(item, depth = 0) {
   const row = node('tr');
   row.dataset.itemId = item.id;
   const view = viewState().view;
   const overview = view === 'all';
-  const open = item.kind === 'FOLDER'
-    ? (overview ? () => openCatalogFolder(item) : () => navigateFolder([...model.folders, item])) : () => openItem(item);
+  const personalDirectory = view === 'directory' && isPersonal();
+  const filtered = view === 'directory' && Boolean(personalTags.filterQuery(model.space));
+  const tree = isTreeType(viewState().type) && !filtered && (overview || view === 'directory');
+  if (tree) setFolderDepth(row, depth);
+  const folderToggle = tree && item.kind === 'FOLDER';
+  function open() {
+    if (item.kind !== 'FOLDER') return openItem(item);
+    if (folderToggle) return openButton.getAttribute('aria-expanded') === 'true' ? collapseFolder(row) : expandFolder(row, item);
+    return navigateFolder([...model.folders, item]);
+  }
   const entry = node('div');
   entry.className = 'directory-entry';
-  if (viewState().view === 'directory' && allows('move') && item.actions.includes('MOVE')) {
+  if (tree && !overview && allows('move') && item.actions.includes('MOVE')) {
     model.movable.set(item.id, item);
     const check = Object.assign(node('input'), { type: 'checkbox', className: 'row-select', value: item.id });
     check.setAttribute('aria-label', '选择 ' + item.title);
@@ -381,11 +546,21 @@ function directoryRow(item) {
     entry.append(check);
   }
   const openButton = button('', open, 'link-button', fileTypes[item.kind] ?? 'file');
+  if (folderToggle) {
+    openButton.classList.add('folder-toggle');
+    openButton.setAttribute('aria-expanded', 'false');
+    openButton.prepend(icon('right'));
+  }
   const title = node('span', item.title);
   title.className = 'file-name';
   openButton.title = item.title;
   openButton.append(title);
   entry.append(openButton);
+  if (filtered) {
+    const location = node('div', item.folderPath?.length ? item.folderPath.join(' / ') : '根目录', 'tag-result-location');
+    location.title = location.textContent;
+    entry.append(location);
+  }
   const source = sourceName(item);
   const changedAt = node('time', shortDate.format(new Date(item.updatedAt)));
   changedAt.dateTime = item.updatedAt;
@@ -401,6 +576,7 @@ function directoryRow(item) {
   entry.append(summary);
 
   cell(row, entry);
+  if (personalDirectory) row.append(personalTags.createTagCell(item));
   if (overview) cell(row, catalogLocation(item));
   cell(row, source);
   cell(row, changedAt);
@@ -418,7 +594,11 @@ function directoryRow(item) {
     renderFavorite(favorite, item);
     actions.append(favorite);
   }
-  const commands = ['all', 'directory'].includes(view) ? [...organizeEntries(item), ...personalPublicationEntries(item)] : [];
+  const commands = ['all', 'directory'].includes(view) ? [...organizeEntries(item), ...tagEditEntries(item), ...personalPublicationEntries(item)] : [];
+  if (folderToggle && item.actions.includes('CREATE_FOLDER')) {
+    if (allows('create_folder')) commands.push({ label: '新建子文件夹', icon: 'folder-add', action: () => editFolder(item) });
+    if (allows('upload')) commands.push({ label: '上传到此文件夹', icon: 'upload', action: () => editUpload(null, item) });
+  }
   if (item.actions.includes('TRASH')) commands.push(deleteCommand(item));
   if (commands.length) {
     const more = node('button');
@@ -459,21 +639,30 @@ function catalogLocation(item) {
   return location;
 }
 
+// Batch moves accept siblings only. The first selected row determines the source folder.
+function selectionSiblings() {
+  const first = model.movable.get(viewState().selected.values().next().value);
+  const parentId = first ? first.parentId : currentFolder()?.id ?? null;
+  return new Set(Array.from(model.movable.values()).filter(item => item.parentId === parentId).map(item => item.id));
+}
+
 function renderSelection() {
   const { movable, batchBusy } = model;
   const { selected, selecting } = viewState();
   $('selection-toggle').hidden = viewState().view !== 'directory' || !movable.size;
   $('selection-actions').hidden = !selecting;
-  $('selection-toggle').textContent = selecting ? '取消多选' : '多选';
+  $('selection-label').textContent = selecting ? '取消多选' : '多选';
   $('selection-toggle').setAttribute('aria-pressed', String(selecting));
   $('selection-toggle').disabled = batchBusy;
   $('selection-count').textContent = '已选 ' + selected.size + ' 项';
-  $('select-loaded').disabled = batchBusy || movable.size > BATCH_MOVE_LIMIT || selected.size === movable.size;
+  const siblings = selectionSiblings();
+  $('select-loaded').disabled = batchBusy || siblings.size > BATCH_MOVE_LIMIT || selected.size === siblings.size;
+  $('select-loaded').textContent = model.expandedFolders.size ? '全选同级已加载项' : '全选已加载';
   $('move-selected').disabled = batchBusy || !selected.size;
   $('list-container').classList.toggle('selecting', selecting);
   for (const box of $('list').querySelectorAll('.row-select')) {
     box.checked = selected.has(box.value);
-    box.disabled = batchBusy;
+    box.disabled = batchBusy || (selected.size > 0 && !siblings.has(box.value));
   }
 }
 
@@ -492,6 +681,10 @@ function adminRow(item) {
   const controls = node('div');
   controls.className = 'actions';
   if (item.pendingRelease && allows('publishing')) controls.append(button('发布新版本', () => editPublication(item, item.pendingRelease, true)));
+  if (viewState().view === 'manage' && allows('publishing') && item.kind !== 'FOLDER'
+    && findSpace(item.spaceId)?.role === 'SPACE_ADMIN' && findSpace(item.spaceId)?.kind !== 'PERSONAL') {
+    controls.append(button('管理授权', () => policyEditor.openItemPolicy(item, () => loadCollection({ type: viewState().type }))));
+  }
   const lifecycle = viewState().view === 'manage' ? allows('lifecycle') && findSpace(item.spaceId)?.role === 'SPACE_ADMIN' : canManageLifecycle();
   if (lifecycle && allows(item.state === 'TRASHED' ? 'restore' : 'trash') && ['ACTIVE', 'PENDING', 'TRASHED'].includes(item.state)) {
     controls.append(button(item.state === 'TRASHED' ? '恢复' : '删除', () => editItemLifecycle(item)));
@@ -504,6 +697,16 @@ function deleteCommand(item) {
   return { label: '删除', action: () => editItemLifecycle(item) };
 }
 
+function tagEditEntries(item) {
+  if (viewState().view !== 'directory' || !personalTags.canEditItem(item)) return [];
+  return [{
+    label: '编辑标签',
+    action: () => personalTags.openEditor(item, item.defaultVersionId, {
+      expectDefault: true, opener: $('file-actions-' + item.id) ?? document.activeElement,
+    }),
+  }];
+}
+
 function editItemLifecycle(item) {
   const restore = item.state === 'TRASHED';
   const label = restore ? '恢复' : '删除';
@@ -511,14 +714,16 @@ function editItemLifecycle(item) {
   const personal = findSpace(item.spaceId)?.kind === 'PERSONAL';
   const retention = personal ? $('personal-trash-hint').textContent : '删除后可在该空间的「已删除」中查看，保留期内可恢复。';
   const description = restore ? `恢复「${title}」？` : `删除「${title}」？${retention}`;
-  const key = crypto.randomUUID();
+  const attempt = createWriteAttempt();
   edit(label, description, [input('操作原因', 'reason', { maxLength: 255 })], async (values) => {
-    const result = await request(`${itemUrl(item.id)}/${restore ? 'restore' : 'trash'}`, {
-      method: 'POST', key, revision: item.revision, body: { reason: values.get('reason') },
+    const path = `${itemUrl(item.id)}/${restore ? 'restore' : 'trash'}`;
+    const body = { reason: values.get('reason') };
+    const result = await request(path, {
+      method: 'POST', key: attempt('POST', path, body, item.revision), revision: item.revision, body,
     });
     await loadCollection({ type: viewState().type });
     notice(`${label}已提交，当前状态为${stateNames[result.data.state]}。追踪号 ${result.traceId}`);
-  }, label, true);
+  }, label, true, attempt);
 }
 
 function statusBadge(label, state) {
@@ -574,16 +779,23 @@ function jobRow(job) {
 
 function setCollectionBusy(busy) {
   const content = $('workspace-content');
+  if (!content) return;
   content.inert = busy;
   content.setAttribute('aria-busy', String(busy));
   if (!busy) $('collection-progress').hidden = true;
 }
 
-function commitCollectionView({ space, folders, view, searchQuery, type, url }) {
+function commitCollectionView({ space, folders, view, searchQuery, type, url, searchFrom = '', searchTo = '' }) {
+  if (view !== viewState().view || space?.id !== model.space?.id ||
+      folders.at(-1)?.id !== currentFolder()?.id || personalTags.filterQuery(space)) {
+    model.expandedFolders.clear();
+  }
   model.space = space;
   model.folders = folders;
-  workspaceUi.setState({ view, query: searchQuery, type });
-  if (url) history.replaceState(null, '', publicPath(url));
+  workspaceUi.setState({ view, query: searchQuery, type, searchFrom, searchTo });
+  $('search-from').value = view === 'search' ? searchFrom : '';
+  $('search-to').value = view === 'search' ? searchTo : '';
+  if (url && getActiveView() === 'workspace') history.replaceState(null, '', publicPath(url));
   closeDetails();
   $('list').replaceChildren();
   resetSelection();
@@ -593,6 +805,11 @@ function commitCollectionView({ space, folders, view, searchQuery, type, url }) 
   $('list-container').classList.toggle('browsing', ['all', 'directory', 'starred', 'search'].includes(view));
   $('list-container').classList.toggle('directory', ['all', 'directory', 'starred'].includes(view));
   $('list-container').classList.toggle('all-catalog', view === 'all');
+  $('list-container').classList.toggle('space-admin', view === 'spaces');
+  $('list-container').querySelector('table').setAttribute('aria-label', settingsViews.includes(view)
+    ? $('admin-tabs').querySelector(`[data-view="${view}"]`).textContent : '知识库资料');
+  $('list-container').classList.toggle('space-directory', view === 'directory' || view === 'all');
+  $('list-container').classList.toggle('personal-directory', Boolean(space && space.kind === 'PERSONAL' && view === 'directory'));
   renderNavigation();
 }
 
@@ -600,22 +817,31 @@ async function loadCollection({ next = false, type = 'all', target } = {}) {
   if ((!target && model.navigating) || (next && !model.cursor)) return;
   const ticket = ++model.collection;
   const previous = viewState();
-  const { view = previous.view, searchQuery = previous.query, url } = target ?? {};
-  let { space = model.space, folders = model.folders } = target ?? {};
-  if (next) type = previous.type;
+  const { view = previous.view, searchQuery = previous.query, url, searchFrom, searchTo } = target ?? {};
+  let { space = model.space } = target ?? {};
+  const folders = target?.folders ?? model.folders;
+  let appliedFrom = target ? (searchFrom ?? '') : (previous.searchFrom ?? '');
+  let appliedTo = target ? (searchTo ?? '') : (previous.searchTo ?? '');
+  if (next) {
+    type = previous.type;
+    appliedFrom = previous.searchFrom ?? '';
+    appliedTo = previous.searchTo ?? '';
+  }
   const query = new URLSearchParams();
   const fileHeadings = ['名称', '来源', '更新时间', ''];
   const choices = {
+    spaces: { headings: ['空间名称', '编码', '类型', '状态', '操作'], render: spaceAdmin.row,
+      empty: '还没有企业空间。点击「新建空间」创建集团或景区空间，再为员工分配角色。' },
     all: { headings: ['名称', '所属空间', '来源', '更新时间', ''], render: directoryRow, empty: '暂无可查用的资料。' },
     directory: { path: '/items', headings: fileHeadings, render: directoryRow, empty: '此目录暂无可查用的资料。' },
     starred: { headings: fileHeadings, render: directoryRow, empty: '暂无可访问的收藏。' },
     trash: { path: '/items', headings: ['资料', '状态', '更新时间', '操作'], render: adminRow, empty: '暂无已删除资料。' },
-    manage: { path: '/items', headings: ['资料', '所属空间', '状态', '更新时间', '操作'], render: adminRow, empty: '暂无资料。' },
-    audit: { path: '/audit', headings: ['时间', '所属空间', '操作人', '操作', '结果', '资料 ID', '追踪号'], render: auditRow, empty: '暂无审计记录。' },
+    manage: { path: '/items', headings: ['资料', '所属空间', '状态', '更新时间', '操作'], render: adminRow, empty: '所选范围暂无资料。可切换空间，或进入企业空间上传文件、创建文件夹。' },
+    audit: { path: '/audit', headings: ['时间', '所属空间', '操作人', '操作', '结果', '资料 ID', '追踪号'], render: auditRow, empty: '所选范围暂无审计记录。可切换空间，或在创建文件夹、发布资料后回来查看。' },
     search: { headings: ['资料', '空间', '类型'], render: searchRow, empty: '没有匹配且可查用的资料。' },
-    jobs: { headings: ['任务', '所属空间', '平台', '状态', '采集窗口', '错误码'], render: jobRow, empty: '暂无采集任务。' },
+    jobs: { headings: ['任务', '所属空间', '平台', '状态', '采集窗口', '错误码'], render: jobRow, empty: '所选范围暂无采集任务。请联系管理员在「采集运维 → 来源与范围」配置来源并发起采集。' },
   };
-  const layout = view === 'ops' ? { ...choices.jobs, empty: '暂无需要处理的采集任务。' } : choices[view];
+  const layout = view === 'ops' ? { ...choices.jobs, empty: '暂无需要处理的采集任务。请到「采集任务」查看全部进度和结果。' } : choices[view];
   model.navigating = Boolean(target);
   itemMenu.close();
   setCollectionBusy(true);
@@ -623,7 +849,9 @@ async function loadCollection({ next = false, type = 'all', target } = {}) {
     if (ticket === model.collection) $('collection-progress').hidden = false;
   }, 180);
   let targetResolved = false;
-  const commitView = () => commitCollectionView({ space, folders, view, searchQuery, type, url });
+  const commitView = () => commitCollectionView({
+    space, folders, view, searchQuery, type, url, searchFrom: appliedFrom, searchTo: appliedTo,
+  });
 
   try {
     if (target && Object.hasOwn(target, 'settingsSpaceId')) {
@@ -638,16 +866,23 @@ async function loadCollection({ next = false, type = 'all', target } = {}) {
       }
     }
     if (target?.personal) space = await resolvePersonalSpace();
-    if (target?.trailItem) folders = await loadFolderTrail(target.trailItem);
     if (ticket !== model.collection) return;
     targetResolved = true;
 
     if (next) query.set('cursor', model.cursor);
-    const kinds = Object.keys(fileTypes).filter((kind) => fileTypes[kind] === type);
+    const kinds = kindsForType(type);
+    const tagQuery = ['directory', 'search'].includes(view) ? personalTags.filterQuery(space) : null;
     if (['all', 'directory'].includes(view)) {
+      if (view === 'all' && isTreeType(type)) query.set('rootOnly', 'true');
       const folder = folders.at(-1);
-      if (view === 'directory' && folder) query.set('parentId', folder.id);
-      for (const kind of kinds) query.append('kinds', kind);
+      if (view === 'directory' && tagQuery) {
+        for (const tagId of tagQuery.tagIds) query.append('tagIds', tagId);
+        query.set('tagMatch', tagQuery.tagMatch);
+      } else if (view === 'directory' && folder) query.set('parentId', folder.id);
+      for (const kind of catalogKinds(type)) {
+        if (tagQuery && kind === 'FOLDER') continue;
+        query.append('kinds', kind);
+      }
     }
     if (ingestView(view) && space) query.set('spaceId', space.id);
     if (view === 'ops') query.set('attention', 'true');
@@ -655,14 +890,24 @@ async function loadCollection({ next = false, type = 'all', target } = {}) {
 
     let result;
     let empty = type === 'all' ? layout.empty : '暂无匹配资料。';
+    if (tagQuery) empty = '暂无符合当前标签条件的资料。';
     if (['all', 'directory'].includes(view) && !allows('browse')) empty = '当前账号未开通资料浏览。';
-    else if (ingestView(view) && !(allows('source_tasks') || allows('source_acl'))) empty = '';
-    else if (view === 'search') result = await request('/api/v1/search', {
-      method: 'POST', query: true, body: {
+    else if (view === 'spaces') result = await request(`/api/v1/admin/spaces?${query}`);
+    else if (ingestView(view) && !(allows('source_tasks') || allows('source_acl'))) empty = '当前账号仅可配置来源。请点击「来源与范围」，查看任务需开通采集任务或来源审核权限。';
+    else if (view === 'search') {
+      const period = toSearchPeriod(appliedFrom, appliedTo);
+      const body = {
         q: searchQuery, kinds, cursor: query.get('cursor'), spaceIds: space ? [space.id] : [],
         includePersonal: localWorkspace && !space,
-      },
-    });
+      };
+      if (period.from) body.from = period.from;
+      if (period.to) body.to = period.to;
+      if (tagQuery) {
+        body.tagIds = tagQuery.tagIds;
+        body.tagMatch = tagQuery.tagMatch;
+      }
+      result = await request('/api/v1/search', { method: 'POST', query: true, body });
+    }
     else if (view === 'all') result = await request(`/api/v1/items?${query}`);
     else if (ingestView(view)) result = await request(`/api/v1/admin/runs?${query}`);
     else if (!space && ['manage', 'audit'].includes(view)) result = await request(`/api/v1/admin${layout.path}?${query}`);
@@ -678,7 +923,9 @@ async function loadCollection({ next = false, type = 'all', target } = {}) {
       $('empty').textContent = empty;
       return [];
     }
-    return renderCollection(result, layout, view, empty);
+    const personalDirectory = view === 'directory' && space?.kind === 'PERSONAL';
+    const renderLayout = personalDirectory ? { ...layout, headings: ['名称', '标签', '来源', '更新时间', ''] } : layout;
+    return renderCollection(result, renderLayout, view, empty);
   } catch (error) {
     if (ticket !== model.collection) return;
     if (targetResolved && error.status !== 401) {
@@ -697,21 +944,26 @@ async function loadCollection({ next = false, type = 'all', target } = {}) {
   }
 }
 
+function alignListRows(rows) {
+  for (const column of $('list-head').querySelectorAll('th.text-center')) {
+    for (const row of rows) row.cells[column.cellIndex].classList.add('text-center');
+  }
+}
+
 function renderCollection(result, layout, view, empty) {
-  const rows = result.data.items.map(layout.render);
+  const rows = result.data.items.map(item => layout.render(item));
   const headings = node('tr');
-  for (const [index, heading] of layout.headings.entries()) {
+  for (const heading of layout.headings) {
     const column = node('th', heading);
     column.scope = 'col';
     if (!heading) column.setAttribute('aria-label', '行操作');
-    if (centeredListHeaders.has(heading)) {
-      column.classList.add('text-center');
-      for (const row of rows) row.cells[index].classList.add('text-center');
-    }
+    if (centeredListHeaders.has(heading)) column.classList.add('text-center');
     headings.append(column);
   }
   $('list-head').replaceChildren(headings);
+  alignListRows(rows);
   $('list').append(...rows);
+  restoreFolders(rows, result.data.items);
   if (view === 'all' && result.data.partial) {
     $('catalog-status').textContent = `部分来源暂不可查用。追踪号 ${result.traceId}`;
     $('catalog-status').hidden = false;
@@ -725,10 +977,121 @@ function renderCollection(result, layout, view, empty) {
   return result.data.items;
 }
 
+function captureViewState() {
+  const state = viewState();
+  const space = model.space;
+  return {
+    view: state.view,
+    folders: [...model.folders],
+    query: state.query,
+    searchFrom: state.searchFrom,
+    searchTo: state.searchTo,
+    type: state.type,
+    url: space && state.view === 'directory' ? directoryUrl(space, model.folders.at(-1)) : null,
+  };
+}
+
+async function reloadForTagFilter() {
+  const space = model.space;
+  if (!space) return;
+  const state = viewState();
+  if (state.view === 'search') {
+    await loadCollection({
+      type: state.type,
+      target: {
+        space, folders: state.folders, view: 'search', searchQuery: state.query,
+        searchFrom: state.searchFrom, searchTo: state.searchTo,
+      },
+    });
+    return;
+  }
+  await loadCollection({
+    type: state.type,
+    target: { space, folders: [], view: 'directory', searchQuery: '' },
+  });
+}
+
+async function restoreAfterTagFilter(saved) {
+  const space = model.space;
+  if (!space) return;
+  const state = viewState();
+  if (state.view === 'search') {
+    await loadCollection({
+      type: state.type,
+      target: {
+        space, folders: saved?.folders ?? state.folders, view: 'search', searchQuery: state.query,
+        searchFrom: state.searchFrom, searchTo: state.searchTo,
+      },
+    });
+    return;
+  }
+  if (saved?.view === 'search' && saved.query) {
+    await loadCollection({
+      type: saved.type ?? state.type,
+      target: {
+        space, folders: saved.folders, view: 'search', searchQuery: saved.query,
+        searchFrom: saved.searchFrom, searchTo: saved.searchTo,
+      },
+    });
+    return;
+  }
+  const folders = saved?.view === 'directory' && Array.isArray(saved.folders) ? saved.folders : [];
+  await loadCollection({
+    type: saved?.type ?? state.type ?? 'all',
+    target: {
+      space, folders, view: 'directory', searchQuery: '',
+      url: saved?.url ?? directoryUrl(space, folders.at(-1)),
+    },
+  });
+}
+
+async function afterFilteredRowRemoved() {
+  if ($('list').rows.length > 0) {
+    $('list-container').hidden = false;
+    $('empty').textContent = '';
+    return;
+  }
+  if (model.cursor) {
+    $('empty').textContent = '';
+    await loadCollection({ next: true });
+    return;
+  }
+  $('list-container').hidden = true;
+  $('empty').textContent = '暂无符合当前标签条件的资料。';
+}
+
+function onVersionTagsSaved(item, response) {
+  const detail = model.detail;
+  if (!detail || detail.item.id !== item.id || detail.selected.id !== response.versionId) return;
+  const classification = detail.selected.classification;
+  if (classification) {
+    classification.tagDetails = response.tags;
+    classification.tags = response.tags.map((tag) => tag.name);
+  }
+  if (response.isDefault) {
+    detail.item.defaultVersionId = response.defaultVersionId;
+    detail.item.tags = response.tags;
+    item.defaultVersionId = response.defaultVersionId;
+    item.tags = response.tags;
+  }
+  showVersion(detail.item, detail.selected, detail.versions, detail.locator);
+}
+
+function applyVersionClassification(item, selected, updated, versions, locator) {
+  selected.classification = updated;
+  if (selected.id === item.defaultVersionId) {
+    item.tags = updated.tagDetails ?? [];
+    personalTags.refreshRow(item);
+    if (model.detail?.item.id === item.id) model.detail.item.tags = item.tags;
+  }
+  showVersion(item, selected, versions, locator);
+}
+
 function closeDetails() {
   itemMenu.close();
   ++model.details;
   ++model.preview;
+  model.detail = null;
   if ($('preview-dialog').open) $('preview-dialog').close();
   $('details').hidden = true;
   $('job-details').hidden = true;
@@ -738,6 +1101,42 @@ function closeDetails() {
   $('list').querySelector('.selected')?.classList.remove('selected');
   for (const id of ['detail-title', 'version-meta', 'version-actions', 'preview']) $(id).replaceChildren();
   for (const id of ['job-summary', 'job-items', 'job-actions', 'source-connections', 'source-actions']) $(id).replaceChildren();
+}
+
+async function openSourceReviews(cursor = null) {
+  if (!model.space) throw new RequestFailure('请先在“景区 / 空间”选择要审核的空间。');
+  if (!cursor) closeDetails();
+  const ticket = model.details;
+  const query = new URLSearchParams({ spaceId: model.space.id, limit: '50' });
+  if (cursor) query.set('cursor', cursor);
+  const { data } = await request(`/api/v1/admin/source-reviews?${query}`);
+  if (ticket !== model.details) return;
+  const stateLabels = {
+    PENDING: '待审核', EXPIRED: '授权到期', GRANTED: '已授权', REVOKED: '已收回', RECHECK: '需重新核验',
+  };
+  const list = $('source-connections');
+  for (const entry of data.items) {
+    const row = node('div');
+    row.className = 'actions source-scope';
+    const label = node('p');
+    const state = node('span', stateLabels[entry.reviewState] || entry.reviewState);
+    state.className = 'badge rounded-pill';
+    state.dataset.state = entry.reviewState;
+    label.append(node('strong', `资料 ${entry.itemId}`), node('span', `版本 ${entry.versionId}`), state);
+    row.append(label);
+    if (entry.canReview) {
+      row.append(button('审核来源授权', () => ingest.review(null, entry, () => openSourceReviews())));
+    }
+    list.append(row);
+  }
+  if (!data.items.length) list.append(node('p', '暂无待审核或需核验的资料。'));
+  const actions = $('source-actions');
+  actions.replaceChildren();
+  if (data.nextCursor) actions.append(button('加载更多资料', () => openSourceReviews(data.nextCursor)));
+  $('source-title').textContent = '待审核资料';
+  $('source-details').hidden = false;
+  if (!cursor) $('source-title').focus();
+  $('source-title').tabIndex = -1;
 }
 
 async function openJob(id, cursor = null) {
@@ -798,14 +1197,14 @@ async function openJob(id, cursor = null) {
 async function openItem(item, versionId = null, locator = null, focus = true) {
   closeDetails();
   const ticket = model.details;
+  const row = Array.from($('list').rows).find(({ dataset }) => dataset.itemId === item.id);
   const { data } = await request(`${itemUrl(item.id)}/versions`);
-  if (ticket !== model.details) return;
+  if (ticket !== model.details || (row && !row.isConnected)) return;
   const versions = data.items;
   const version = versions.find(({ id }) => id === (versionId || item.defaultVersionId));
   $('detail-title').textContent = item.title;
   $('details').hidden = false;
   $('collection-layout').classList.add('has-detail');
-  const row = Array.from($('list').rows).find(({ dataset }) => dataset.itemId === item.id);
   row?.classList.add('selected');
   if (focus) $('detail-title').focus();
   if (!version) {
@@ -831,8 +1230,11 @@ async function openItem(item, versionId = null, locator = null, focus = true) {
 
 function showVersion(item, selected, versions, locator = null) {
   ++model.preview;
+  model.detail = { item, selected, versions, locator };
   $('preview').replaceChildren();
   const workspace = item.space ?? findSpace(item.spaceId);
+  const personal = workspace?.kind === 'PERSONAL';
+  const editable = personal && personalTags.canEditItem(item);
   const sourceLabel = !item.sourcePlatform && selected.declaredSourcePlatform ? '来源平台（上传人填写）' : '来源';
   const metadata = [
     ['空间', workspace?.name],
@@ -841,8 +1243,55 @@ function showVersion(item, selected, versions, locator = null) {
     ['版本', `V${selected.versionNo}${selected.id === item.defaultVersionId ? '（默认）' : ''}`],
   ];
   $('version-meta').replaceChildren(...metadata.filter(([, value]) => value).flatMap(([label, value]) => [node('dt', label), node('dd', value)]));
+  if (selected.contentIndex) {
+    const contentLabels = {
+      PENDING: '正文正在处理',
+      UNSUPPORTED: '此版本暂不支持正文检索',
+      FAILED: '正文处理失败，可凭追踪号排查',
+      READY: '正文可检索',
+      NO_TEXT: '未提取到可检索文字',
+      UNKNOWN: '暂无处理记录',
+    };
+    const index = selected.contentIndex;
+    const detail = node('span', contentLabels[index.state] || index.state);
+    detail.dataset.state = index.state;
+    if ((index.state === 'FAILED' || index.state === 'UNSUPPORTED') && index.reason) {
+      detail.append(`（${index.reason}）`);
+    }
+    if (index.traceId && (index.state === 'FAILED' || index.state === 'UNSUPPORTED')) {
+      detail.append(` 追踪号 ${index.traceId}`);
+    }
+    $('version-meta').append(node('dt', '正文检索'), node('dd', detail));
+  }
   const classification = selected.classification;
-  if (classification?.tagDetails?.length) {
+  if (personal) {
+    const tagDetails = classification?.tagDetails ?? [];
+    if (tagDetails.length || editable) {
+      const tags = node('dd');
+      tags.className = 'detail-tags';
+      if (tagDetails.length) {
+        const chips = node('div');
+        chips.className = 'tag-chips';
+        for (const tag of tagDetails) {
+          chips.append(personalTags.createTagChip(tag, {
+            onSelect: (selectedTag) => run(() => personalTags.filterByTag(selectedTag.id)),
+          }));
+        }
+        tags.append(chips);
+      } else {
+        const empty = node('span', '暂未添加标签');
+        empty.className = 'muted';
+        tags.append(empty);
+      }
+      if (editable) {
+        const editButton = button('编辑标签', () => personalTags.openEditor(item, selected.id, {
+          expectDefault: selected.id === item.defaultVersionId, opener: editButton,
+        }), 'tag-edit-button');
+        tags.append(editButton);
+      }
+      $('version-meta').append(node('dt', '标签'), tags);
+    }
+  } else if (classification?.tagDetails?.length) {
     const tags = node('dd');
     for (const tag of classification.tagDetails) {
       const chip = node('span', tag.name);
@@ -855,8 +1304,8 @@ function showVersion(item, selected, versions, locator = null) {
   const suggestions = $('version-tag-suggestions');
   suggestions.replaceChildren();
   if (classification) showSuggestions(suggestions, classification, request, (updated) => {
-    selected.classification = updated;
-    showVersion(item, selected, versions, locator);
+    applyVersionClassification(item, selected, updated, versions, locator);
+    run(() => personalTags.refreshAfterMutation({ reloadList: false }));
   });
   const path = `${itemUrl(item.id)}/versions/${selected.id}`;
   const controls = $('version-actions');
@@ -878,6 +1327,11 @@ function showVersion(item, selected, versions, locator = null) {
     fileEntries.push({ label: '跨空间发布', icon: 'file', action: () => editPublication(item, selected) });
   }
   fileEntries.push(...personalPublicationEntries(item, selected.id));
+  if (editable) {
+    fileEntries.push({ label: '编辑标签', icon: 'layers', action: () => personalTags.openEditor(item, selected.id, {
+      expectDefault: selected.id === item.defaultVersionId, opener: $('item-menu-trigger'),
+    }) });
+  }
   const menu = [{ label: '版本', icon: 'history', children: versionEntries }];
   fileEntries.push(...organizeEntries(item));
   if (item.actions.includes('TRASH')) fileEntries.push(deleteCommand(item));
@@ -1028,7 +1482,9 @@ function field(label, control) {
   return wrapper;
 }
 
-function edit(title, description, fields, submit, confirmLabel = '确定', retainOnError = false) {
+function edit(title, description, fields, submit, confirmLabel = '确定', retainOnError = false, attempt = null) {
+  releaseEditorAttempt();
+  editorAttempt = attempt;
   $('editor-title').textContent = title;
   $('editor-description').textContent = description;
   $('editor-description').hidden = !description;
@@ -1037,28 +1493,37 @@ function edit(title, description, fields, submit, confirmLabel = '确定', retai
   $('editor-fields').replaceChildren(...fields);
   $('confirm').disabled = false;
   $('confirm').textContent = confirmLabel;
+  let submitting = false;
   const onSubmit = async (event) => {
     event.preventDefault();
+    if (submitting) return;
     const values = new FormData(event.currentTarget);
     if (!retainOnError) {
       $('editor').close();
       await run(() => submit(values));
       return;
     }
+    submitting = true;
     $('confirm').disabled = true;
     $('editor-error').hidden = true;
     const current = () => $('editor').open && $('editor-form').onsubmit === onSubmit;
     try {
       await submit(values);
-      if (current()) $('editor').close();
+      if (current()) {
+        $('editor').close();
+        if (editorAttempt === attempt) releaseEditorAttempt();
+      }
     } catch (error) {
       failure(error);
-      if (current() && error.status === 401) $('editor').close();
-      else if (current()) {
+      if (current() && [401, 409].includes(error.status)) {
+        if (editorAttempt === attempt) releaseEditorAttempt();
+        $('editor').close();
+      } else if (current()) {
         $('editor-error').textContent = $('notice').textContent;
         $('editor-error').hidden = false;
       }
     } finally {
+      submitting = false;
       if (current()) $('confirm').disabled = false;
     }
   };
@@ -1069,11 +1534,17 @@ function edit(title, description, fields, submit, confirmLabel = '确定', retai
 function organizeEntries(item) {
   const actions = [];
   if (allows('rename') && item.actions.includes('RENAME')) actions.push({
-    label: '重命名', action: () => edit('重命名', '', [input('名称', 'title', { value: item.title, maxLength: 255 })],
-      (form) => updateItem(item, { title: form.get('title') }, '已重命名。')),
+    label: '重命名', action: () => {
+      const attempt = createWriteAttempt();
+      edit('重命名', '', [input('名称', 'title', { value: item.title, maxLength: 255 })],
+        (form) => updateItem(item, { title: form.get('title') }, '已重命名。', attempt), '确定', true, attempt);
+    },
   });
   if (allows('move') && item.actions.includes('MOVE')) actions.push({
-    label: '移动', action: () => editMove([item], (parentId) => updateItem(item, { parentId }, '已移动。')),
+    label: '移动', action: () => {
+      const attempt = createWriteAttempt();
+      editMove([item], (parentId) => updateItem(item, { parentId }, '已移动。', attempt), false, attempt);
+    },
   });
   return actions;
 }
@@ -1137,10 +1608,12 @@ async function editPersonalPublication(item, versionId) {
   $('confirm').disabled = true;
 }
 
-async function updateItem(item, body, message) {
+async function updateItem(item, body, message, attempt = null) {
   notice('');
-  const result = await request(itemUrl(item.id), {
-    method: 'PATCH', key: crypto.randomUUID(), revision: item.revision, body,
+  const path = itemUrl(item.id);
+  const key = attempt ? attempt('PATCH', path, body, item.revision) : crypto.randomUUID();
+  const result = await request(path, {
+    method: 'PATCH', key, revision: item.revision, body,
   });
   if (['all', 'directory', 'search'].includes(viewState().view)) await loadCollection({ type: viewState().type });
   notice(message + '追踪号 ' + result.traceId);
@@ -1164,10 +1637,14 @@ async function moveSelected(items, parentId) {
     const result = await request(path, { method: 'POST', key: model.batchAttempt.key, body });
     if (model.session !== session) return;
     model.batchAttempt = null;
-    if (viewState().view === 'directory' && model.space?.id === spaceId && (currentFolder()?.id ?? null) === sourceParentId) {
+    if (viewState().view === 'directory' && model.space?.id === spaceId &&
+        ((currentFolder()?.id ?? null) === sourceParentId || model.expandedFolders.has(sourceParentId))) {
       await loadCollection({ type: viewState().type });
     }
     notice('已移动 ' + result.data.movedCount + ' 项。追踪号 ' + result.traceId);
+  } catch (error) {
+    if (model.session === session && [401, 409].includes(error.status)) model.batchAttempt = null;
+    throw error;
   } finally {
     if (model.session === session) {
       model.batchBusy = false;
@@ -1187,7 +1664,10 @@ function createFolderPicker(accepts, onLocationChange) {
   status.setAttribute('role', 'status');
   const more = button('加载更多文件夹', () => browse(currentSpace, trail, cursor), 'quiet');
   more.hidden = true;
-  directory.append(path, folders, status, more);
+  const moreSlot = node('div');
+  moreSlot.className = 'move-more';
+  moreSlot.append(more);
+  directory.append(path, folders, status, moreSlot);
   let trail = [];
   let cursor = null;
   let ticket = 0;
@@ -1201,7 +1681,6 @@ function createFolderPicker(accepts, onLocationChange) {
     if (!space) return;
     const parentId = trail.at(-1)?.id ?? null;
     if (!next) {
-      folders.replaceChildren();
       path.replaceChildren(button(space.name, () => browse(space), 'quiet'));
       trail.forEach((folder, index) => {
         const segment = node('div');
@@ -1210,6 +1689,8 @@ function createFolderPicker(accepts, onLocationChange) {
         path.append(segment);
       });
     }
+    folders.inert = true;
+    folders.setAttribute('aria-busy', 'true');
     more.hidden = true;
     status.textContent = '正在加载文件夹…';
     const params = new URLSearchParams({ kinds: 'FOLDER' });
@@ -1220,13 +1701,23 @@ function createFolderPicker(accepts, onLocationChange) {
       result = await request('/api/v1/spaces/' + space.id + '/items?' + params);
     } catch (error) {
       if (latest !== ticket || !directory.isConnected || !$('editor').open) return;
+      folders.inert = false;
+      folders.removeAttribute('aria-busy');
+      if (!next) folders.replaceChildren();
       if (error.status === 401) throw error;
       status.textContent = error.traceId ? error.message + '（追踪号 ' + error.traceId + '）' : error.message;
       return;
     }
     if (latest !== ticket || !directory.isConnected || !$('editor').open) return;
+    folders.inert = false;
+    folders.removeAttribute('aria-busy');
     const choices = result.data.items.filter(accepts);
-    folders.append(...choices.map((folder) => button(folder.title, () => browse(space, [...destination, folder]), 'link-button', 'folder')));
+    const buttons = choices.map((folder) => button(folder.title, () => browse(space, [...destination, folder]), 'link-button', 'folder'));
+    if (next) folders.append(...buttons);
+    else {
+      folders.replaceChildren(...buttons);
+      folders.scrollTop = 0;
+    }
     cursor = result.data.nextCursor;
     more.hidden = !cursor;
     status.textContent = folders.childElementCount || cursor ? '' : '暂无可进入的子文件夹。';
@@ -1235,7 +1726,7 @@ function createFolderPicker(accepts, onLocationChange) {
   return { element: directory, browse };
 }
 
-async function editMove(items, submit, batch = false) {
+async function editMove(items, submit, batch = false, attempt = null) {
   const [item] = items;
   const space = item.space ?? findSpace(item.spaceId);
   if (!space) throw new RequestFailure('该空间已不可访问。');
@@ -1247,48 +1738,95 @@ async function editMove(items, submit, batch = false) {
     $('confirm').disabled = !loaded || parentId === item.parentId;
   });
   edit(batch ? '批量移动' : '移动', batch ? '已选 ' + items.length + ' 项' : item.title, [picker.element],
-    () => submit(parentId), '移动到这里');
+    () => submit(parentId), '移动到这里', true, attempt);
   await picker.browse(space);
 }
 
-function editFolder() {
-  const path = `${spaceUrl()}/folders`;
-  const parentId = currentFolder()?.id || null;
-  edit('新建文件夹', '', [input('文件夹名称', 'title', { maxLength: 255 })], async (form) => {
-    const result = await request(path, { method: 'POST', key: crypto.randomUUID(), body: { parentId, title: form.get('title') } });
+function editFolder(folder = null) {
+  const path = `${spaceUrl('', folder?.space ?? model.space)}/folders`;
+  const writeFolder = folder ?? personalTags.activeWriteFolder();
+  const parentId = writeFolder !== undefined ? (writeFolder?.id ?? null) : (currentFolder()?.id || null);
+  const attempt = createWriteAttempt();
+  edit('新建文件夹', folder?.title ?? '', [input('文件夹名称', 'title', { maxLength: 255 })], async (form) => {
+    const body = { parentId, title: form.get('title') };
+    const result = await request(path, {
+      method: 'POST', key: attempt('POST', path, body, parentId), body,
+    });
+    if (folder) model.expandedFolders.add(folder.id);
     await loadCollection();
     notice(`文件夹已创建。追踪号 ${result.traceId}`);
-  });
+  }, '确定', true, attempt);
 }
 
 function editPublication(item, version, release = false) {
   const destination = Object.assign(node('select'), { name: 'space', required: true });
-  for (const space of model.spaces.filter((space) => space.role === 'SPACE_ADMIN' && space.id !== item.spaceId)) {
-    destination.append(Object.assign(node('option', space.name), { value: space.id }));
+  const targetSpaces = model.spaces.filter((space) => space.role === 'SPACE_ADMIN' && space.id !== item.spaceId);
+  if (!release) {
+    destination.add(new Option('选择目标空间', ''));
+    for (const space of targetSpaces) {
+      destination.append(Object.assign(node('option', space.name), { value: space.id }));
+    }
   }
   const audience = Object.assign(node('select'), { name: 'audience' });
   const audiences = localWorkspace ? [['USER', '员工']] : [['USER', '员工'], ['DEPARTMENT', '部门'], ['ROLE', '钉钉角色']];
   for (const [value, label] of audiences) {
     audience.append(Object.assign(node('option', label), { value }));
   }
-  const fields = release ? [] : [field('目标空间', destination), input('目标文件夹 ID（选填）', 'parent', { required: false })];
-  fields.push(field('受众类型', audience), input('受众在知识库中的 UUID', 'subject', { maxLength: 36 }),
+  const subjectPicker = policyEditor.createSubjectPicker({});
+  const fields = [];
+  let destinationTrail = [];
+  let locationFieldset = null;
+  let locationPicker = null;
+  if (!release) {
+    locationFieldset = node('fieldset');
+    locationFieldset.className = 'publication-location';
+    locationFieldset.hidden = true;
+    locationPicker = createFolderPicker((folder) => folder.actions.includes('CREATE_FOLDER'), (space, trail, loaded) => {
+      destinationTrail = trail;
+      $('confirm').disabled = !space || !loaded || !destination.value;
+      $('confirm').textContent = !space ? '确认发布' : trail.length ? '发布到此文件夹' : '直接发布到此空间';
+    });
+    locationFieldset.append(node('legend', '发布位置'), locationPicker.element);
+    destination.addEventListener('change', () => run(async () => {
+      const space = targetSpaces.find(({ id }) => id === destination.value) || null;
+      destinationTrail = [];
+      locationFieldset.hidden = !space;
+      $('confirm').disabled = true;
+      if (space) await locationPicker.browse(space);
+    }));
+    fields.push(field('目标空间', destination), locationFieldset);
+  }
+  fields.push(field('受众类型', audience), subjectPicker,
     input('发布授权单号或引用', 'proof', { maxLength: 512 }));
   for (const [action, label] of [['DOWNLOAD', '允许下载原件'], ['AGENT_READ', '允许 Agent 读取']]) {
     if (version.actions.includes(action)) fields.push(input(label, action, { type: 'checkbox', required: false }));
   }
   const title = release ? '发布新版本' : '跨空间发布';
+  const attempt = createWriteAttempt();
   edit(title, `${item.title || item.id} · 版本 ${version.versionNo}`, fields, async (form) => {
     const actions = ['VIEW', 'PREVIEW', ...['DOWNLOAD', 'AGENT_READ'].filter((action) => form.has(action))];
+    const subjectType = localWorkspace ? 'USER' : form.get('audience');
+    const subject = form.get('subject').trim();
+    if (!subject) throw new RequestFailure('请选择或填写受众员工 UUID。');
     const body = { authorizationRef: form.get('proof'), grants: actions.map((action) => ({
-      subjectType: form.get('audience'), subjectId: form.get('subject').trim(), action,
+      subjectType, subjectId: subject, action,
     })) };
-    if (!release) Object.assign(body, { versionId: version.id, targetSpaceId: form.get('space'), targetParentId: form.get('parent').trim() || null });
+    if (!release) {
+      const targetSpaceId = form.get('space');
+      if (!targetSpaceId) throw new RequestFailure('请选择可发布的目标空间。');
+      Object.assign(body, {
+        versionId: version.id, targetSpaceId, targetParentId: destinationTrail.at(-1)?.id ?? null,
+      });
+    }
     const path = release ? `${itemUrl(item.id)}/versions/${version.id}/release` : `${itemUrl(item.id)}/publications`;
-    const result = await request(path, { method: 'POST', body, key: crypto.randomUUID(), revision: release ? item.revision : undefined });
+    const revision = release ? item.revision : undefined;
+    const result = await request(path, {
+      method: 'POST', body, key: attempt('POST', path, body, revision), revision,
+    });
     if (release) await loadCollection();
     notice(`发布已完成。追踪号 ${result.traceId}`);
-  });
+  }, '确定', true, attempt);
+  if (!release) $('confirm').disabled = true;
 }
 
 function transfer(message, refresh = false) {
@@ -1323,7 +1861,11 @@ function uploadNamingFields(rule, fileControl) {
   manual.type = 'button';
   manual.className = 'btn btn-outline-secondary';
   manual.hidden = true;
-  if (smart.length) fields.push(status, retry, manual);
+  if (smart.length) {
+    const hint = node('small', '自动字段提取使用管理员配置的命名服务；可改为手动填写，或取消勾选按命名规则生成文件名以保留原名。');
+    hint.className = 'muted';
+    fields.push(hint, status, retry, manual);
+  }
   let generation = 0;
   let pending = false;
   let failed = false;
@@ -1391,15 +1933,41 @@ function uploadNamingFields(rule, fileControl) {
   return fields;
 }
 
-async function editUpload(item) {
+async function editUpload(item, folder = null) {
   if (model.uploadBusy) return;
+  const activeWriteFolder = personalTags.activeWriteFolder();
+  const writeFolder = folder ?? activeWriteFolder;
+  const collection = model.collection;
   const destination = {
-    spaceId: item?.spaceId || model.space.id,
-    parentId: item ? item.parentId : currentFolder()?.id || null,
+    spaceId: item?.spaceId ?? folder?.spaceId ?? model.space.id,
+    parentId: item ? item.parentId : (writeFolder !== undefined ? (writeFolder?.id ?? null) : (currentFolder()?.id || null)),
   };
   if (item) Object.assign(destination, { targetItemId: item.id, expectedVersionId: item.defaultVersionId });
+  const targetSpace = item ? null : (folder?.space ?? model.space);
+  let folderPicker = null;
+  let folderTrail = [];
+  if (canChooseUploadFolder(item, targetSpace)) {
+    const chosenFolder = defaultUploadFolder(folder, activeWriteFolder, currentFolder());
+    if (chosenFolder) {
+      folderTrail = !folder && activeWriteFolder === undefined
+        ? [...model.folders]
+        : await loadFolderTrail(chosenFolder);
+    }
+    if (collection !== model.collection) return;
+    destination.parentId = folderTrail.at(-1)?.id ?? null;
+    folderPicker = createFolderPicker(acceptsUploadFolder, (_, trail) => {
+      destination.parentId = trail.at(-1)?.id ?? null;
+      $('confirm').textContent = trail.length ? '上传到此文件夹' : '上传到此空间';
+    });
+  }
   const file = input('选择文件', 'file', { type: 'file', accept: Object.keys(mimeTypes).map((ext) => `.${ext}`).join(',') });
   const fields = [file];
+  if (folderPicker) {
+    const location = node('fieldset');
+    location.className = 'upload-location';
+    location.append(node('legend', '上传目录'), folderPicker.element);
+    fields.push(location);
+  }
   let namingRule;
   if (localWorkspace) {
     const source = Object.assign(node('select'), { name: 'declaredSourcePlatform' });
@@ -1407,7 +1975,6 @@ async function editUpload(item) {
     for (const [platform, name] of Object.entries(declaredSourceNames)) source.add(new Option(name, platform));
     fields.push(field('来源平台（选填）', source));
     if (!item) {
-      const collection = model.collection;
       namingRule = (await request('/api/v1/spaces/' + destination.spaceId + '/naming-rule')).data;
       if (collection !== model.collection) return;
       fields.push(...uploadNamingFields(namingRule, file.querySelector('input')));
@@ -1431,7 +1998,7 @@ async function editUpload(item) {
     });
     fields.push(autoTag, hint);
   }
-  edit(item ? '上传新版本' : '上传文件', item?.title || '', fields, (form) => {
+  edit(item ? '上传新版本' : '上传文件', item?.title || folder?.title || '', fields, (form) => {
     const declaredSourcePlatform = form.get('declaredSourcePlatform');
     if (declaredSourcePlatform) destination.declaredSourcePlatform = declaredSourcePlatform;
     if (localWorkspace) {
@@ -1448,17 +2015,28 @@ async function editUpload(item) {
     }
     return upload(destination, form.get('file'));
   });
+  if (folderPicker) await folderPicker.browse(targetSpace, folderTrail);
 }
 
 async function signedPut(signature, body, traceId, part) {
-  // 预签名 OSS 请求使用独立的跨域传输，严格保持签名头、原始文件字节和匿名请求语义。
+  // 本机和 OSS 都只使用服务端签发的上传凭据，保留原始文件字节，不发送登录 Cookie。
+  const local = signature.url.startsWith('/');
   let response;
   try {
     response = await fetch(signature.url, {
       method: 'PUT', credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', headers: signature.headers, body,
     });
   } catch {
-    throw new RequestFailure('无法上传到对象存储，请检查网络或联系管理员检查跨域配置。', { code: 'UPLOAD_OSS_NETWORK', traceId });
+    throw new RequestFailure(local ? '连接本地文件服务失败，请检查开发服务是否正在运行。' :
+      '无法上传到对象存储，请检查网络或联系管理员检查跨域配置。', {
+      code: local ? 'LOCAL_UPLOAD_NETWORK' : 'UPLOAD_OSS_NETWORK', traceId,
+    });
+  }
+  if (local && !response.ok) {
+    const message = response.status === 403 ? '本地上传凭据已失效，请重新选择文件上传。' :
+      response.status === 503 ? '本地文件写入失败，请检查存储目录权限和磁盘空间。' :
+      `本地文件上传失败（HTTP ${response.status}），请重新选择文件上传。`;
+    throw new RequestFailure(message, { code: 'LOCAL_UPLOAD_FAILED', status: response.status, traceId });
   }
   if (!response.ok) throw new RequestFailure(`对象存储拒绝上传（HTTP ${response.status}）`, {
     code: 'UPLOAD_OSS_REJECTED', ossStatus: response.status, traceId,
@@ -1471,18 +2049,20 @@ async function signedPut(signature, body, traceId, part) {
   return eTag;
 }
 
-async function uploadPart(path, partNumber, body, active) {
+async function uploadPart(path, partNumber, body, active, session = model.session) {
   for (let attempt = 1; attempt <= 3; ++attempt) {
-    if (model.upload !== active) return;
+    if (model.upload !== active || model.session !== session) return;
     const signature = await request(`${path}/parts`, { method: 'POST', body: { partNumbers: [partNumber] } });
-    if (model.upload !== active) return;
+    if (model.upload !== active || model.session !== session) return;
     try {
-      return await signedPut(signature.data.parts[0], body, signature.traceId, true);
+      const eTag = await signedPut(signature.data.parts[0], body, signature.traceId, true);
+      if (model.upload !== active || model.session !== session) return;
+      return eTag;
     } catch (error) {
-      const retryable = error.code === 'UPLOAD_OSS_NETWORK' || (
+      const retryable = ['UPLOAD_OSS_NETWORK', 'LOCAL_UPLOAD_NETWORK'].includes(error.code) || (
         error.code === 'UPLOAD_OSS_REJECTED' && ([408, 429].includes(error.ossStatus) || error.ossStatus >= 500)
       );
-      if (model.upload !== active || !retryable || attempt === 3) throw error;
+      if (model.upload !== active || model.session !== session || !retryable || attempt === 3) throw error;
       transfer(`分片 ${partNumber} 将重试（${error.ossStatus || error.code}）。追踪号 ${signature.traceId}`);
       await delay(300 * attempt);
     }
@@ -1514,6 +2094,167 @@ async function fingerprintFile(file, active) {
   }
 }
 
+function clearUploadResumeRecords(active) {
+  if (!active) return;
+  if (active.checkpointId) clearCheckpoint(active.checkpointId);
+  if (active.registrationCheckpointId) clearCheckpoint(active.registrationCheckpointId);
+  active.checkpointId = null;
+  active.registrationCheckpointId = null;
+}
+
+async function resolveImportDestination(active, registerImport, fileSpec, session) {
+  const recordId = await checkpointId(session.userId, {
+    destination: { importRegistration: true }, ...fileSpec,
+  });
+  if (model.upload !== active || model.session !== session) return null;
+  active.registrationCheckpointId = recordId;
+  const existing = readCheckpoint(recordId);
+  if (existing?.importItemId && existing.spaceId) {
+    return {
+      spaceId: existing.spaceId, parentId: existing.parentId ?? null,
+      importItemId: existing.importItemId, runId: existing.runId ?? null,
+    };
+  }
+  const key = existing?.registrationKey ?? crypto.randomUUID();
+  if (!writeCheckpoint(recordId, { userId: session.userId, registrationKey: key })) {
+    notice('当前浏览器无法保存授权导入断点，刷新页面后可能需要重新登记。');
+  }
+  const resolved = await registerImport({
+    sha256: fileSpec.sha256, sizeBytes: fileSpec.sizeBytes, contentType: fileSpec.contentType, key,
+  });
+  if (model.upload !== active || model.session !== session) return null;
+  if (!resolved?.importItemId || !resolved.spaceId) {
+    throw new RequestFailure('授权导入登记未返回有效记录。');
+  }
+  writeCheckpoint(recordId, {
+    userId: session.userId, registrationKey: key,
+    importItemId: resolved.importItemId, spaceId: resolved.spaceId, parentId: resolved.parentId ?? null,
+    runId: resolved.runId ?? null,
+  });
+  return resolved;
+}
+
+async function submitCompletion(active, path, parts, checkpoint, id, session) {
+  const digest = await manifestDigest(parts);
+  if (!checkpoint.completeKey || checkpoint.manifestDigest !== digest) {
+    checkpoint.completeKey = crypto.randomUUID();
+    checkpoint.manifestDigest = digest;
+    writeCheckpoint(id, checkpoint);
+  }
+  let retried = false;
+  for (;;) {
+    if (model.upload !== active || model.session !== session) return null;
+    try {
+      const completed = await request(`${path}/complete`, {
+        method: 'POST', key: checkpoint.completeKey, body: { parts },
+      });
+      if (model.upload !== active || model.session !== session) return null;
+      active.traceId = completed.traceId;
+      active.submitted = true;
+      return { status: null };
+    } catch (error) {
+      if (model.upload !== active || model.session !== session) return null;
+      const uncertain = !error.status || error.status >= 500;
+      if (!uncertain) {
+        if ([401, 403, 404, 409].includes(error.status)) clearUploadResumeRecords(active);
+        throw error;
+      }
+      let status;
+      try {
+        status = await request(path);
+      } catch (statusError) {
+        if ([401, 403, 404].includes(statusError.status)) clearUploadResumeRecords(active);
+        throw statusError;
+      }
+      if (model.upload !== active || model.session !== session) return null;
+      active.traceId = status.traceId;
+      const plan = planUnknownCompletion({ status: status.data });
+      if (plan.action === 'RETRY_COMPLETE' && !retried) {
+        retried = true;
+        continue;
+      }
+      if (plan.action === 'POLL' || plan.action === 'SHOW_RESULT') {
+        active.submitted = true;
+        return { status };
+      }
+      if (plan.action === 'CLEAR') {
+        clearUploadResumeRecords(active);
+        active.submitted = false;
+        throw new RequestFailure(`上传未完成（${plan.reason}）。追踪号 ${status.traceId}`, {
+          code: plan.reason, traceId: status.traceId,
+        });
+      }
+      throw error;
+    }
+  }
+}
+
+async function transferAndComplete(active, file, checkpoint, id, path, createBody, session, { created = null, resume = null } = {}) {
+  const multipart = (created ? created.mode : checkpoint.mode) === 'MULTIPART';
+  if (!multipart) {
+    let signature = null;
+    if (created?.upload) {
+      signature = created.upload;
+    } else {
+      // 会话仍开放时用原创建键获取新签名，不新建第二个会话。
+      const replayed = await request('/api/v1/uploads', {
+        method: 'POST', key: checkpoint.createKey, body: createBody,
+      });
+      if (model.upload !== active || model.session !== session) return;
+      if (replayed.data.uploadId !== checkpoint.uploadId) {
+        throw new RequestFailure('上传会话与本地断点不一致，请重新选择文件上传。', { traceId: replayed.traceId });
+      }
+      active.traceId = replayed.traceId;
+      signature = replayed.data.upload;
+    }
+    if (!signature) throw new RequestFailure('无法获取上传地址。');
+    await signedPut(signature, file, active.traceId, false);
+    if (model.upload !== active || model.session !== session) return;
+    const result = await submitCompletion(active, path, [], checkpoint, id, session);
+    if (!result) return;
+    await checkUpload(active, result.status);
+    return;
+  }
+  let partSize, partCount, parts, missing;
+  if (created) {
+    partSize = created.partSize;
+    partCount = created.partCount;
+    parts = [];
+    missing = Array.from({ length: partCount }, (_, index) => index + 1);
+    checkpoint.partSize = partSize;
+    checkpoint.partCount = partCount;
+    checkpoint.mode = 'MULTIPART';
+    checkpoint.parts = [];
+  } else {
+    partSize = checkpoint.partSize;
+    partCount = resume.partCount;
+    parts = resume.parts;
+    missing = resume.missingParts;
+    checkpoint.parts = parts;
+  }
+  if (!Number.isInteger(partSize) || partSize < 1 || !Number.isInteger(partCount) || partCount < 1) {
+    clearUploadResumeRecords(active);
+    throw new RequestFailure('上传断点缺少有效的分片信息，请重新选择文件上传。');
+  }
+  writeCheckpoint(id, checkpoint);
+  for (const partNumber of missing) {
+    if (model.upload !== active || model.session !== session) return;
+    transfer(`正在上传分片 ${partNumber}/${partCount}。追踪号 ${active.traceId}`);
+    const start = (partNumber - 1) * partSize;
+    const eTag = await uploadPart(path, partNumber, file.slice(start, start + partSize), active, session);
+    if (!eTag || model.upload !== active || model.session !== session) return;
+    // 只有收到有效 ETag 的分片才推进断点。
+    parts = [...parts.filter((part) => part.partNumber !== partNumber), { partNumber, eTag }]
+      .sort((left, right) => left.partNumber - right.partNumber);
+    checkpoint.parts = parts;
+    writeCheckpoint(id, checkpoint);
+  }
+  const manifest = parts.slice().sort((left, right) => left.partNumber - right.partNumber);
+  const result = await submitCompletion(active, path, manifest, checkpoint, id, session);
+  if (!result) return;
+  await checkUpload(active, result.status);
+}
+
 async function upload(destination, file, registerImport = null) {
   if (model.uploadBusy) throw new RequestFailure('请等待当前文件上传完成。');
   notice('');
@@ -1522,6 +2263,8 @@ async function upload(destination, file, registerImport = null) {
     throw new RequestFailure('文件为空、格式不受支持或超出大小限制。');
   }
   if (!window.isSecureContext) throw new RequestFailure('上传需要 HTTPS 或本机开发地址。');
+  const session = model.session;
+  const userId = session.userId;
   model.upload = { name: file.name };
   $('transfer-tags').replaceChildren();
   model.uploadBusy = true;
@@ -1530,63 +2273,84 @@ async function upload(destination, file, registerImport = null) {
   transfer('正在计算文件校验值…');
   try {
     const sha256 = await fingerprintFile(file, active);
-    if (model.upload !== active) return;
-    if (registerImport) destination = await registerImport({ sha256, sizeBytes: file.size, contentType });
-    if (model.upload !== active) return;
-    const checkpointKey = 'kb-multipart:' + JSON.stringify([
-      model.session.userId, destination, file.name, file.size, contentType, sha256,
-    ]);
-    let checkpoint = JSON.parse(sessionStorage.getItem(checkpointKey));
-    let spec;
-    if (checkpoint) {
-      spec = checkpoint.spec;
-      Object.assign(active, { id: spec.uploadId, checkpointKey });
-      const status = await request(`/api/v1/uploads/${active.id}`);
-      if (model.upload !== active) return;
-      active.traceId = status.traceId;
-      if (status.data.state !== 'CREATED') {
-        active.submitted = true;
-        await checkUpload(active, status);
-        return;
+    if (model.upload !== active || model.session !== session) return;
+    const fileSpec = { fileName: file.name, sizeBytes: file.size, contentType, sha256 };
+    if (registerImport) {
+      const resolved = await resolveImportDestination(active, registerImport, fileSpec, session);
+      if (!resolved || model.upload !== active || model.session !== session) return;
+      destination = {
+        spaceId: resolved.spaceId, parentId: resolved.parentId ?? null, importItemId: resolved.importItemId,
+      };
+      active.runId = resolved.runId ?? null;
+    }
+    if (!destination.targetItemId) active.folderId = destination.parentId;
+    active.spaceId = destination.spaceId;
+    const id = await checkpointId(userId, { destination, ...fileSpec });
+    if (model.upload !== active || model.session !== session) return;
+    active.checkpointId = id;
+    let checkpoint = readCheckpoint(id);
+    const createBody = { ...destination, fileName: file.name, sizeBytes: file.size, contentType, sha256 };
+    let plan = planResume({ checkpoint, status: null });
+    if (plan.action === 'CLEAR') {
+      clearUploadResumeRecords(active);
+      throw new RequestFailure(`上传断点已失效（${plan.reason}），请重新选择文件上传。`);
+    }
+    if (plan.action === 'NEW_CREATE' || plan.action === 'REPLAY_CREATE') {
+      if (plan.action === 'NEW_CREATE') {
+        checkpoint = { userId, createKey: crypto.randomUUID(), createdAt: Date.now(), uploadId: null };
       }
-    } else {
-      const created = await request('/api/v1/uploads', {
-        method: 'POST', key: crypto.randomUUID(), body: { ...destination, fileName: file.name, sizeBytes: file.size, contentType, sha256 },
+      if (!writeCheckpoint(id, checkpoint)) {
+        notice('当前浏览器无法保存上传断点，刷新页面后需重新选择文件。');
+      }
+      // 创建键在发出请求前落盘；响应丢失后原样重提只会得到同一个会话。
+      const response = await request('/api/v1/uploads', {
+        method: 'POST', key: checkpoint.createKey, body: createBody,
       });
-      if (model.upload !== active) return;
-      spec = created.data;
-      Object.assign(active, { id: spec.uploadId, traceId: created.traceId });
-      if (spec.mode === 'MULTIPART') {
-        const { uploadId, partSize, partCount } = spec;
-        checkpoint = { spec: { uploadId, partSize, partCount }, parts: [] };
-        sessionStorage.setItem(checkpointKey, JSON.stringify(checkpoint));
-        active.checkpointKey = checkpointKey;
-      }
+      if (model.upload !== active || model.session !== session) return;
+      const created = response.data;
+      active.id = created.uploadId;
+      active.traceId = response.traceId;
+      checkpoint = {
+        ...checkpoint,
+        uploadId: created.uploadId,
+        mode: created.mode,
+        expiresAt: created.expiresAt ?? null,
+        partSize: created.partSize ?? null,
+        partCount: created.partCount ?? null,
+        parts: [],
+      };
+      writeCheckpoint(id, checkpoint);
+      await transferAndComplete(active, file, checkpoint, id, `/api/v1/uploads/${created.uploadId}`, createBody, session, { created });
+      return active;
     }
-    const path = `/api/v1/uploads/${spec.uploadId}`;
-    const parts = checkpoint?.parts ?? [];
-    if (!checkpoint) {
-      await signedPut(spec.upload, file, active.traceId, false);
-    } else {
-      // Only a successful PUT with an ETag advances the checkpoint.
-      for (let partNumber = parts.length + 1; partNumber <= spec.partCount; ++partNumber) {
-        if (model.upload !== active) return;
-        transfer(`正在上传分片 ${partNumber}/${spec.partCount}。追踪号 ${active.traceId}`);
-        const start = (partNumber - 1) * spec.partSize;
-        const eTag = await uploadPart(path, partNumber, file.slice(start, start + spec.partSize), active);
-        if (model.upload !== active) return;
-        parts.push({ partNumber, eTag });
-        sessionStorage.setItem(checkpointKey, JSON.stringify(checkpoint));
-      }
+    // 已有会话号：先查询服务端实际状态，不根据本地页面推断是否入库。
+    active.id = checkpoint.uploadId;
+    let status;
+    try {
+      status = await request(`/api/v1/uploads/${checkpoint.uploadId}`);
+    } catch (error) {
+      if ([401, 403, 404].includes(error.status)) clearUploadResumeRecords(active);
+      throw error;
     }
-    if (model.upload !== active) return;
-    const completed = await request(`${path}/complete`, { method: 'POST', key: crypto.randomUUID(), body: { parts } });
-    active.traceId = completed.traceId;
-    active.submitted = true;
-    await checkUpload(active);
+    if (model.upload !== active || model.session !== session) return;
+    active.traceId = status.traceId;
+    plan = planResume({ checkpoint, status: status.data });
+    if (plan.action === 'CLEAR') {
+      clearUploadResumeRecords(active);
+      active.submitted = false;
+      transfer(`上传未完成（${plan.reason}）。追踪号 ${status.traceId}`);
+      return;
+    }
+    if (plan.action === 'POLL' || plan.action === 'SHOW_RESULT') {
+      active.submitted = true;
+      await checkUpload(active, status);
+      return active;
+    }
+    await transferAndComplete(active, file, checkpoint, id, `/api/v1/uploads/${checkpoint.uploadId}`, createBody, session, { resume: plan });
+    return active;
   } catch (error) {
     if (model.upload === active) {
-      transfer(active.checkpointKey && !active.submitted ? '上传已中断。重新选择同一文件可继续。' : '上传处理遇到错误。',
+      transfer(active.checkpointId && !active.submitted ? '上传已中断。重新选择同一文件可继续。' : '上传处理遇到错误。',
         Boolean(active.submitted));
     }
     throw error;
@@ -1602,15 +2366,33 @@ async function checkUpload(active = model.upload, status = null) {
   for (let round = 0; round < 18; ++round) {
     if (model.upload !== active) return;
     if (!active.tagPolls) transfer(`正在校验并入库。追踪号 ${active.traceId}`);
-    const { data } = status || await request(`/api/v1/uploads/${active.id}`);
+    let response = status;
+    if (!response) {
+      try {
+        response = await request(`/api/v1/uploads/${active.id}`);
+      } catch (error) {
+        if (model.upload !== active) return;
+        if ([401, 403, 404].includes(error.status)) {
+          clearUploadResumeRecords(active);
+          active.submitted = false;
+          transfer(`无法查询上传状态（${error.code || error.status}）。追踪号 ${error.traceId || ''}`);
+        }
+        throw error;
+      }
+    }
     status = null;
     if (model.upload !== active) return;
-    if (data.state !== 'VERIFYING' && active.checkpointKey) sessionStorage.removeItem(active.checkpointKey);
+    const { data } = response;
+    if (data.state !== 'VERIFYING') clearUploadResumeRecords(active);
     if (data.state === 'COMPLETED') {
       const classification = data.classification;
       const pending = classification && ['QUEUED','RUNNING'].includes(classification.state);
-      if (!active.listRefreshed && viewState().view === 'directory') {
-        await loadCollection();
+      const pendingRelease = data.releaseState === 'PENDING_RELEASE';
+      if (!active.listRefreshed && ['all', 'directory'].includes(viewState().view)) {
+        if ((viewState().view === 'all' || model.space?.id === active.spaceId) && active.folderId) {
+          model.expandedFolders.add(active.folderId);
+        }
+        await loadCollection({ type: viewState().type });
         active.listRefreshed = true;
       }
       if (model.upload !== active) return;
@@ -1623,16 +2405,26 @@ async function checkUpload(active = model.upload, status = null) {
         return;
       }
       active.submitted = false;
-      transfer(`版本已入库。${classification?.tags.length ? '已添加标签：' + classification.tags.join('、') + '。' : ''}追踪号 ${active.traceId}`);
+      const releaseNotice = pendingRelease ? '新版本已入库，当前仍展示已发布版本。请到资料管理发布或联系空间管理员。' : '';
+      transfer(`${releaseNotice || '版本已入库。'}${classification?.tags.length ? '已添加标签：' + classification.tags.join('、') + '。' : ''}追踪号 ${active.traceId || response.traceId}`);
+      if (pendingRelease && hasSettingsView('manage') && !isPersonal()) {
+        $('transfer-status').append(' ', button('进入资料管理', () => openSettings('manage', active.spaceId)));
+      }
       if (classification) {
-        const draw = (value) => showSuggestions($('transfer-tags'), value, request, draw);
+        const draw = (value) => showSuggestions($('transfer-tags'), value, request, (updated) => {
+          draw(updated);
+          run(() => personalTags.refreshAfterMutation({ reloadList: true }));
+        });
         draw(classification);
+        if (pending || classification.tags?.length || active.tagPolls) {
+          run(() => personalTags.refreshAfterMutation({ reloadList: true }));
+        }
       }
       return;
     }
     if (data.state !== 'VERIFYING') {
       active.submitted = false;
-      transfer(`上传未完成（${data.errorCode || data.state}）。追踪号 ${active.traceId}`);
+      transfer(`上传未完成（${data.errorCode || data.state}）。追踪号 ${response.traceId || active.traceId}`);
       return;
     }
     await delay(2000);
@@ -1642,8 +2434,16 @@ async function checkUpload(active = model.upload, status = null) {
 
 async function initialize() {
   try {
-    const { data } = await request(sessionPath);
-    model.session = data;
+    model.session = await loadSession();
+    const session = model.session;
+    // 换号后清理上一员工留在本页签的上传断点和授权导入登记。
+    try {
+      const owner = localStorage.getItem('kb-upload-owner');
+      if (owner && owner !== session.userId) clearCheckpoints(owner);
+      localStorage.setItem('kb-upload-owner', session.userId);
+    } catch {
+      // localStorage 不可用时仅依赖每个用户独立的断点摘要。
+    }
   } catch (error) {
     if (error.status !== 401) throw error;
     loggedOut();
@@ -1652,28 +2452,40 @@ async function initialize() {
     $('loading').hidden = true;
   }
   $('entry').hidden = true;
-  $('account').hidden = false;
   $('workspace').hidden = false;
-  $('username').textContent = model.session.displayName;
   const saved = JSON.parse(localStorage.getItem(favoritesKey()) ?? '[]');
   if (!Array.isArray(saved) || saved.some((id) => typeof id !== 'string' || !idPattern.test(id))) {
     throw new RequestFailure('此浏览器的收藏记录格式无效。');
   }
   workspaceUi.setState({ favorites: new Set(saved) });
-  const { data } = await request('/api/v1/me');
-  model.spaces = data.spaces;
-  model.personalSpace = data.personalSpace ?? null;
-  model.autoTagLimits = data.autoTagLimits;
-  if (localWorkspace) model.modules = new Set(data.modules);
-  model.systemAdmin = data.systemAdmin;
-  $('avatar').textContent = Array.from(model.session.displayName)[0] || '';
-  $('search-form').hidden = !allows('search');
-  $('workspace-settings').hidden = !settingsViews.some(hasSettingsView);
-  $('account-link').hidden = !localWorkspace;
+  const profile = await loadMe();
+  model.spaces = profile.spaces;
+  model.personalSpace = profile.personalSpace ?? null;
+  model.autoTagLimits = profile.autoTagLimits;
+  if (localWorkspace) model.modules = new Set(profile.modules);
+  model.systemAdmin = profile.systemAdmin;
   $('personal-files').hidden = !localWorkspace || !allows('personal');
-  $('dingtalk-workspace').hidden = !localWorkspace;
-  $('user-admin-link').hidden = !localWorkspace || !model.systemAdmin;
   renderSpaces();
+  await applyLocationInner();
+}
+
+async function searchAction() {
+  const query = $('query').value.trim();
+  if (!query) throw new RequestFailure('请输入搜索词。');
+  const searchFrom = $('search-from').value;
+  const searchTo = $('search-to').value;
+  toSearchPeriod(searchFrom, searchTo);
+  notice('');
+  const target = { searchQuery: query, view: 'search', searchFrom, searchTo };
+  if (settingsViews.includes(viewState().view)) Object.assign(target, { space: null, folders: [], url: localWorkspace ? '/kb/workspace' : '/kb' });
+  await loadCollection({ target });
+}
+
+async function applyLocationInner() {
+  if (!model.session) {
+    loggedOut();
+    return;
+  }
   const stored = sessionStorage.getItem(returnKey);
   sessionStorage.removeItem(returnKey);
   const current = new URL(location.href);
@@ -1682,8 +2494,7 @@ async function initialize() {
   const targetUrl = targetPath + target.search;
   // 钉钉页沿用登录流程已允许的工作台回跳地址。
   if (localWorkspace && target.searchParams.get('view') === 'dingtalk') {
-    location.replace(publicPath('/kb/dingtalk'));
-    return;
+    return shellNavigate('/kb/dingtalk', { replace: true });
   }
   if (localWorkspace && target.searchParams.get('view') === 'personal') {
     return openPersonalSpace(target.searchParams.get('tab') === 'trash' ? 'trash' : 'directory');
@@ -1693,6 +2504,13 @@ async function initialize() {
   }
   if (localWorkspace && target.searchParams.get('view') === 'jobs') {
     return openSettings('ops');
+  }
+  const headerQuery = target.searchParams.get('q');
+  if (headerQuery) {
+    $('query').value = headerQuery;
+    $('search-from').value = target.searchParams.get('from') ?? '';
+    $('search-to').value = target.searchParams.get('to') ?? '';
+    return searchAction();
   }
   const itemId = targetPath && (localWorkspace ? target.searchParams.get('itemId') : resourcePattern.exec(targetPath)?.[1]);
   if (!itemId) {
@@ -1729,6 +2547,14 @@ async function initialize() {
   await handleEntryAction(target.searchParams.get('action'), item.kind === 'FOLDER' ? null : item, target.searchParams.get('versionId'));
 }
 
+export function applyLocation() {
+  return run(applyLocationInner);
+}
+
+export function searchFromHeader() {
+  return run(searchAction);
+}
+
 async function handleEntryAction(action, item = null, versionId = null) {
   if (action === 'manage' && isAdmin() && (allows('lifecycle') || allows('publishing'))) {
     await openSettings('manage', model.space.id);
@@ -1762,58 +2588,25 @@ $('login').addEventListener('click', () => {
     sessionStorage.setItem(returnKey, path + location.search);
   }
 });
-$('logout').addEventListener('click', () => run(async () => {
-  await request(`${sessionPath}/logout`, { method: 'POST' });
-  if (localWorkspace) {
-    sessionStorage.removeItem('kb-workspace-return');
-    location.replace(publicPath('/kb/login'));
-    return;
-  }
-  history.replaceState(null, '', publicPath('/kb'));
-  sessionStorage.removeItem(returnKey);
-  notice('');
-  loggedOut();
-}));
 $('create-folder').addEventListener('click', () => run(editFolder));
 $('personal-files').addEventListener('click', (event) => {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   run(openPersonalSpace);
 });
-$('search-form').addEventListener('submit', (event) => {
-  event.preventDefault();
-  run(async () => {
-    const query = $('query').value.trim();
-    if (!query) throw new RequestFailure('请输入搜索词。');
-    notice('');
-    const target = { searchQuery: query, view: 'search' };
-    if (settingsViews.includes(viewState().view)) Object.assign(target, { space: null, folders: [], url: localWorkspace ? '/kb/workspace' : '/kb' });
-    await loadCollection({ target });
-  });
-});
 $('clear-search').addEventListener('click', () => run(async () => {
   $('query').value = '';
+  $('search-from').value = '';
+  $('search-to').value = '';
   notice('');
-  await loadCollection({ target: { searchQuery: '', view: model.space ? 'directory' : 'all' } });
+  await loadCollection({
+    target: { searchQuery: '', view: model.space ? 'directory' : 'all', searchFrom: '', searchTo: '' },
+  });
 }));
 $('folder-up').addEventListener('click', () => run(() => navigateFolder(model.folders.slice(0, -1))));
 $('query').addEventListener('search', () => {
-  if (!$('query').value && viewState().view === 'search') $('clear-search').click();
+  if (getActiveView() === 'workspace' && !$('query').value && viewState().view === 'search') $('clear-search').click();
 });
-document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && $('account').open) {
-    $('account').open = false;
-    $('account').querySelector('summary').focus();
-  }
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !$('search-form').hidden && !$('editor').open) {
-    event.preventDefault();
-    $('query').focus();
-  }
-});
-document.addEventListener('click', (event) => {
-  if ($('account').open && !$('account').contains(event.target)) $('account').open = false;
-});
-$('personal-trash').addEventListener('click', () => run(() => openSpaceTrash(model.space)));
 for (const tab of $('filters').querySelectorAll('[data-type]')) {
   tab.addEventListener('click', () => run(async () => {
     notice('');
@@ -1830,7 +2623,7 @@ $('selection-toggle').addEventListener('click', () => {
   renderSelection();
 });
 $('select-loaded').addEventListener('click', () => {
-  workspaceUi.setState({ selected: new Set(model.movable.keys()) });
+  workspaceUi.setState({ selected: selectionSiblings() });
   renderSelection();
 });
 $('move-selected').addEventListener('click', () => run(() => {
@@ -1839,12 +2632,11 @@ $('move-selected').addEventListener('click', () => run(() => {
 }));
 $('close-details').addEventListener('click', closeDetails);
 $('close-job').addEventListener('click', closeDetails);
+$('space-admin-link').addEventListener('click', () => run(() => openSettings('spaces')));
+$('new-space').addEventListener('click', () => run(() => spaceAdmin.create()));
 $('source-settings').addEventListener('click', () => run(() => ingest.open()));
+$('source-reviews').addEventListener('click', () => run(() => openSourceReviews()));
 $('close-sources').addEventListener('click', closeDetails);
-$('workspace-settings').addEventListener('click', () => run(async () => {
-  $('account').open = false;
-  await openSettings();
-}));
 for (const tab of $('admin-tabs').children) {
   tab.addEventListener('click', () => run(() => {
     const view = tab.dataset.view;
@@ -1854,7 +2646,13 @@ for (const tab of $('admin-tabs').children) {
   }));
 }
 $('settings-space').addEventListener('change', () => run(() => openSettings(viewState().view, $('settings-space').value || null)));
-$('cancel').addEventListener('click', () => $('editor').close());
+$('cancel').addEventListener('click', () => {
+  releaseEditorAttempt();
+  $('editor').close();
+});
+$('editor').addEventListener('close', () => {
+  if (!$('editor').open) releaseEditorAttempt();
+});
 $('preview-dialog').addEventListener('close', () => {
   if ($('preview-dialog').open) return;
   if (model.modalPreview === model.preview) ++model.preview;
@@ -1864,8 +2662,9 @@ for (const tab of document.querySelectorAll('.sidebar [data-view]')) {
   tab.addEventListener('click', () => run(async () => {
     if (['all', 'starred'].includes(tab.dataset.view)) return showOverview(tab.dataset.view);
     notice('');
+    personalTags.resetFilter();
     await loadCollection({ target: { view: tab.dataset.view } });
   }));
 }
 for (const placeholder of document.querySelectorAll('[data-icon]')) placeholder.replaceWith(icon(placeholder.dataset.icon));
-run(initialize);
+export const ready = run(initialize);

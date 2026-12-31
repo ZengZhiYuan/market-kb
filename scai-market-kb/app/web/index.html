@@ -8,15 +8,29 @@
   <link rel="icon" href="{{KB_URL_PREFIX}}/kb/assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/vendor/secondary-bootstrap.css">
   <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/kb.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/identity.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/dingtalk/workspace.css">
   <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/secondary.css">
-  <script type="module" src="{{KB_URL_PREFIX}}/kb/assets/kb.js"></script>
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/personal-tags.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/space-settings.css">
+  <link rel="stylesheet" href="{{KB_URL_PREFIX}}/kb/assets/shell.css">
+  <script type="module" src="{{KB_URL_PREFIX}}/kb/assets/app-shell.js"></script>
 </head>
-<body class="kb-secondary kb-app">
-  <header class="site-header">
+<body class="kb-secondary kb-app kb-shell kb-booting" data-local-identity="{{KB_LOCAL_IDENTITY}}">
+  <header class="site-header" id="site-header">
+    <div class="site-header-inner">
     <a class="brand" href="{{KB_URL_PREFIX}}/kb"><span data-icon="book"></span>宋城企业知识库</a>
-    <form class="search" id="search-form" role="search" hidden>
-      <span data-icon="search"></span>
-      <input type="search" id="query" name="q" maxlength="128" required aria-label="搜索知识库" placeholder="搜索资料">
+    <form class="search-form" id="search-form" role="search" hidden>
+      <div class="search">
+        <span data-icon="search"></span>
+        <input type="search" id="query" name="q" maxlength="128" required aria-label="搜索知识库" placeholder="搜索资料">
+      </div>
+      <span class="search-period-label" id="search-period-label">中国标准时间</span>
+      <div class="search-period">
+        <input type="date" id="search-from" aria-label="开始日期（中国标准时间）" aria-describedby="search-period-label">
+        <span aria-hidden="true">至</span>
+        <input type="date" id="search-to" aria-label="结束日期（中国标准时间）" aria-describedby="search-period-label">
+      </div>
     </form>
     <details class="account" id="account" hidden>
       <summary class="profile" aria-label="账号菜单"><span id="avatar" class="avatar" aria-hidden="true"></span><span id="username"></span><span data-icon="down"></span></summary>
@@ -28,8 +42,11 @@
         <button id="logout" type="button" class="dropdown-item">退出</button>
       </div>
     </details>
+  
+    </div>
   </header>
-
+  <div id="view-root" class="shell-view-root">
+    <div id="workspace-view" class="view-panel" data-view="workspace">
   <section class="notice alert alert-light" id="notice" hidden aria-live="polite"></section>
   <main class="entry" id="entry" aria-labelledby="entry-title">
     <div class="entry-card">
@@ -56,6 +73,8 @@
       <div>
         <h2>空间</h2>
         <nav class="sidebar-nav list-group list-group-flush" id="spaces" aria-label="知识空间"></nav>
+        <button type="button" id="space-admin-link" class="btn btn-link" hidden>管理企业空间</button>
+        <p id="space-hint" class="muted small px-2" hidden>暂无可访问的企业空间，请联系管理员分配空间角色。</p>
       </div>
     </aside>
 
@@ -68,23 +87,30 @@
       <div class="heading">
         <div class="workspace-title"><h1 id="heading" tabindex="-1">知识空间</h1><p id="view-space" class="muted" hidden></p></div>
         <div class="actions" id="directory-actions">
-          <a id="space-tags" class="btn btn-outline-secondary" hidden>标签管理</a>
-          <a id="space-naming" class="btn btn-outline-secondary" hidden>命名规则</a>
-          <button type="button" id="create-folder" class="btn btn-outline-secondary" hidden><span data-icon="folder-add"></span>新建文件夹</button>
-          <button id="selection-toggle" type="button" class="btn btn-outline-secondary" aria-pressed="false" aria-controls="selection-actions" hidden>多选</button>
-          <button type="button" id="upload" class="btn btn-primary" hidden><span data-icon="upload"></span>上传文件</button>
+          <div class="space-tools">
+            <a id="space-tags" class="btn btn-outline-secondary" hidden><span data-icon="tag"></span>标签管理</a>
+            <a id="space-naming" class="btn btn-outline-secondary" hidden><span data-icon="pencil"></span>命名规则</a>
+          </div>
+          <div class="create-actions">
+            <button type="button" id="create-folder" class="btn btn-outline-secondary" hidden><span data-icon="folder-add"></span>新建文件夹</button>
+            <button type="button" id="upload" class="btn btn-primary" hidden><span data-icon="upload"></span>上传文件</button>
+          </div>
+          <button type="button" id="new-space" class="btn btn-primary" hidden>新建空间</button>
           <button type="button" id="source-settings" class="btn btn-primary" hidden><span data-icon="layers"></span>来源与范围</button>
+          <button type="button" id="source-reviews" class="btn btn-outline-secondary" hidden>待审核资料</button>
         </div>
         <button type="button" id="clear-search" class="btn btn-outline-secondary" hidden><span data-icon="left"></span>回到目录</button>
       </div>
       <div id="settings-panel" hidden>
         <nav class="filters nav nav-tabs" id="admin-tabs" aria-label="设置栏目" hidden>
+          <button type="button" class="nav-link" data-view="spaces" hidden>空间管理</button>
           <button type="button" class="nav-link" data-view="manage">资料管理</button>
           <button type="button" class="nav-link" data-view="audit">审计记录</button>
           <button type="button" class="nav-link" data-view="jobs">采集任务</button>
           <button type="button" class="nav-link" data-view="ops">采集运维</button>
         </nav>
-        <div class="settings-scope">
+        <p id="settings-description" class="muted mt-3 mb-3"></p>
+        <div class="settings-scope" id="settings-scope">
           <label for="settings-space">景区 / 空间</label>
           <select id="settings-space" class="form-select" aria-controls="list"></select>
         </div>
@@ -96,22 +122,49 @@
         <button id="check-upload" type="button" class="btn btn-outline-secondary" hidden>查看状态</button>
       </section>
       <div class="columns" id="collection-layout">
+        <aside id="tag-panel" class="tag-panel" aria-label="标签分类" hidden>
+          <div class="tag-panel-head">
+            <h2><span data-icon="layers"></span>标签分类</h2>
+            <button type="button" id="tag-panel-collapse" aria-label="收起标签" aria-controls="tag-panel" aria-expanded="true">收起<span data-icon="left"></span></button>
+          </div>
+          <label class="tag-panel-search"><span data-icon="search"></span><input id="tag-panel-query" type="search" placeholder="搜索标签或类目" aria-label="搜索标签或类目" autocomplete="off"></label>
+          <div id="tag-panel-body" class="tag-panel-body" role="region" aria-label="标签分类列表"></div>
+        </aside>
         <section class="list-region" aria-label="资料列表">
-          <nav class="filters nav nav-tabs" id="filters" aria-label="资料类型" hidden>
-            <button type="button" class="nav-link" data-type="all" aria-pressed="true">全部</button>
-            <button type="button" class="nav-link" data-type="document" aria-pressed="false">文档</button>
-            <button type="button" class="nav-link" data-type="chat" aria-pressed="false">聊天记录</button>
-            <button type="button" class="nav-link" data-type="meeting" aria-pressed="false">会议资料</button>
-            <button type="button" class="nav-link" id="personal-trash" aria-pressed="false" hidden>已删除</button>
-          </nav>
+          <div class="list-toolbar" id="list-toolbar">
+            <h2 class="list-toolbar-title">资料列表</h2>
+            <button type="button" id="tag-panel-toggle" class="btn btn-outline-secondary" aria-controls="tag-panel" aria-expanded="false" hidden><span data-icon="layers"></span>标签筛选</button>
+            <nav class="filters nav nav-tabs" id="filters" aria-label="资料类型" hidden>
+              <button type="button" class="nav-link" data-type="all" aria-pressed="true">全部</button>
+              <button type="button" class="nav-link" data-type="document" aria-pressed="false">文档</button>
+              <button type="button" class="nav-link" data-type="chat" aria-pressed="false">聊天记录</button>
+              <button type="button" class="nav-link" data-type="meeting" aria-pressed="false">会议资料</button>
+              <button type="button" class="nav-link" id="personal-trash" aria-pressed="false" hidden>已删除</button>
+            </nav>
+            <button id="selection-toggle" type="button" class="btn btn-outline-secondary" aria-pressed="false" aria-controls="selection-actions" hidden><span data-icon="select"></span><span id="selection-label">多选</span></button>
+          </div>
           <p id="personal-trash-hint" class="muted mt-3" hidden>已删除的资料保留 7 天，期间可恢复，到期后自动删除。</p>
+          <section id="tag-filter-bar" class="tag-filter-bar" aria-label="当前标签筛选条件" hidden>
+            <div class="tag-filter-row">
+              <span class="tag-filter-title">已选标签：</span>
+              <div id="tag-filter-chips" class="tag-chips"></div>
+              <label class="tag-filter-mode">筛选方式
+                <select id="tag-match" class="form-select form-select-sm" aria-label="标签筛选方式">
+                  <option value="ANY">满足任一</option>
+                  <option value="ALL">同时满足</option>
+                </select>
+              </label>
+              <button type="button" id="tag-filter-clear" class="btn btn-outline-secondary">清空筛选</button>
+            </div>
+            <p id="tag-filter-keyword" class="tag-filter-keyword muted" hidden></p>
+          </section>
           <p id="catalog-status" class="catalog-status alert alert-warning" role="status" hidden></p>
           <div id="selection-actions" class="actions selection-tools" hidden>
             <span id="selection-count" role="status"></span>
             <button id="select-loaded" type="button" class="btn btn-outline-secondary">全选已加载</button>
             <button id="move-selected" type="button" class="btn btn-primary">批量移动</button>
           </div>
-          <div class="workspace-empty"><span data-icon="folder"></span><p id="empty" role="status"></p></div>
+          <div class="workspace-empty"><span data-icon="folder"></span><p id="empty" role="status"></p><button type="button" id="empty-clear-tags" class="btn btn-outline-secondary" hidden>清空筛选</button></div>
           <div class="table-responsive table-scroll" id="list-container" hidden>
             <table class="table table-hover align-middle" aria-label="知识库资料"><thead id="list-head"></thead><tbody id="list"></tbody></table>
           </div>
@@ -166,5 +219,33 @@
       <div class="modal-footer"><button id="cancel" class="btn btn-outline-secondary" type="button">取消</button><button id="confirm" class="btn btn-primary" type="submit">确定</button></div>
     </form>
   </dialog>
+  <dialog id="tag-dialog" class="modal-content tag-dialog" aria-labelledby="tag-dialog-title">
+    <form id="tag-dialog-form" novalidate>
+      <div class="modal-header">
+        <h2 id="tag-dialog-title">编辑标签</h2>
+        <button type="button" id="tag-dialog-close" class="icon-button" aria-label="关闭编辑标签"><span data-icon="close"></span></button>
+      </div>
+      <div class="modal-body">
+        <p id="tag-dialog-item" class="muted"></p>
+        <div class="tag-dialog-selected">
+          <div class="tag-dialog-selected-head"><span>已选标签</span><span id="tag-dialog-count" class="tag-dialog-count" role="status">0 个</span></div>
+          <div id="tag-dialog-chips" class="tag-chips"></div>
+        </div>
+        <label class="tag-dialog-search"><span data-icon="search"></span><input id="tag-dialog-query" type="search" placeholder="搜索标签" aria-label="搜索标签" autocomplete="off"></label>
+        <p id="tag-dialog-error" class="form-error" role="alert" hidden></p>
+        <p id="tag-dialog-note" class="muted tag-dialog-note" hidden></p>
+        <div id="tag-dialog-options" class="tag-dialog-options" role="group" aria-label="可选标签"></div>
+      </div>
+      <div class="modal-footer tag-dialog-footer">
+        <a id="tag-dialog-manage" class="btn btn-outline-secondary" href="#">标签管理</a>
+        <div class="tag-dialog-actions">
+          <button type="button" id="tag-dialog-cancel" class="btn btn-outline-secondary">取消</button>
+          <button type="submit" id="tag-dialog-save" class="btn btn-primary">保存</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+    </div>
+  </div>
 </body>
 </html>

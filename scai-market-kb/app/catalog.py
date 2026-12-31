@@ -17,6 +17,7 @@ from app.audit import append_audit
 from app.dingtalk import DingTalkClient
 from app.idempotency import complete_request, request_key_digest, reserve_request
 from app.item_access import ItemAccess, ItemRead
+from app.item_tags import active_tag_details, tag_matching_versions
 from app.item_web_access import item_web_access, lock_item_web_actor, read_item_web_actor
 from app.module_access import effective_modules
 from app.space_access import list_accessible_spaces, personal_space
@@ -32,6 +33,10 @@ ContentKind = Literal[
     "MEETING_MINUTES", "MEETING_ATTACHMENT",
 ]
 CatalogKind = Literal["FOLDER", ContentKind]
+
+
+def folders_first(kinds: list[CatalogKind]) -> bool:
+    return not kinds or ("FOLDER" in kinds and len(kinds) > 1)
 
 
 class FolderCreate(BaseModel):
@@ -68,21 +73,35 @@ def folder_title(raw: str, trace_id: str) -> tuple[str, str]:
 
 def signed_cursor(
     secret: str, user_id: UUID, space_id: UUID | None, parent_id: UUID | None, anchor: tuple[str, UUID], kinds: list[CatalogKind],
+    tag_scope: tuple[list[str], str] | None = None, *, root_only: bool = False,
 ) -> str:
     name_key, item_id = anchor
-    position = json.dumps(["catalog-directory-v2", str(user_id), str(space_id), str(parent_id), item_id.hex, name_key, kinds])
+    position_data = ["catalog-directory-v2", str(user_id), str(space_id), str(parent_id), item_id.hex, name_key, kinds]
+    if root_only:
+        position_data.append("root-only")
+    if tag_scope is None and folders_first(kinds):
+        position_data.append("folders-first")
+    if tag_scope is not None:
+        position_data.append([tag_scope[0], tag_scope[1]])
+    position = json.dumps(position_data)
     signature = hmac.digest(secret.encode("utf-8"), position.encode("utf-8"), "sha256").hex()
     return f"{item_id.hex}.{signature}"
 
 
 def cursor_position(
     access: ItemAccess, secret: str, space_id: UUID | None, parent_id: UUID | None, cursor: str, kinds: list[CatalogKind],
+    tag_scope: tuple[list[str], str] | None = None, *, root_only: bool = False,
 ) -> tuple[str, UUID]:
     match = CURSOR_PATTERN.fullmatch(cursor)
     if match is None:
         raise invalid_request("CATALOG_CURSOR_INVALID", access.trace_id)
     anchor = UUID(hex=match[1])
-    if space_id is None:
+    if tag_scope is not None:
+        position = access.connection.execute(
+            "SELECT name_key, id FROM kb_item WHERE id=%s AND space_id=%s AND state='ACTIVE' AND kind <> 'FOLDER'",
+            (anchor, space_id),
+        ).fetchone()
+    elif space_id is None:
         position = access.connection.execute("SELECT name_key, id FROM kb_item WHERE id=%s", (anchor,)).fetchone()
     else:
         position = access.connection.execute(
@@ -92,7 +111,7 @@ def cursor_position(
     if position is None:
         reason = "CATALOG_CURSOR_INVALID" if space_id is None else "CATALOG_CURSOR_POSITION_MISSING"
         raise invalid_request(reason, access.trace_id)
-    expected = signed_cursor(secret, access.user_id, space_id, parent_id, position, kinds)
+    expected = signed_cursor(secret, access.user_id, space_id, parent_id, position, kinds, tag_scope, root_only=root_only)
     if not hmac.compare_digest(cursor, expected):
         raise invalid_request("CATALOG_CURSOR_INVALID", access.trace_id)
     return position
@@ -125,6 +144,7 @@ def item_metadata(access: ItemAccess, decisions: list[ItemRead]) -> list[dict]:
         ([decision.item_id for decision in decisions], [decision.version_id for decision in decisions]),
     ).fetchall()
     metadata = {row[0]: row[1:] for row in rows}
+    tags = active_tag_details(access.connection, [decision.version_id for decision in decisions if decision.version_id])
     modules = set(effective_modules(access.connection, access.user_id)) if access.local_source_identity else None
     items = []
     for decision in decisions:
@@ -156,6 +176,7 @@ def item_metadata(access: ItemAccess, decisions: list[ItemRead]) -> list[dict]:
             "declaredSourcePlatform": declared_source,
             **({"originalFileName": original_name} if access.local_source_identity and access.can_write_space(item.space_id) else {}),
             "defaultVersionId": str(decision.version_id) if decision.version_id else None,
+            "tags": tags.get(decision.version_id, []),
             "createdAt": item.created_at.isoformat(), "updatedAt": item.updated_at.isoformat(),
         })
     return items
@@ -184,22 +205,38 @@ def version_metadata(access: ItemAccess, decisions: tuple[ItemRead, ...]) -> lis
     if access.local_source_identity:
         from app.tag_routes import classifications
         tag_info = classifications(access.connection, list(versions), access.user_id)
+    from app.version_processing import content_states
+    if access.local_source_identity:
+        preview_allowed = "preview" in set(effective_modules(access.connection, access.user_id))
+    else:
+        preview_allowed = True
+    content_info = {}
+    if preview_allowed:
+        content_ids = [
+            decision.version_id for decision in decisions
+            if decision.version_id is not None and "PREVIEW" in decision.actions
+        ]
+        if content_ids:
+            content_info = content_states(access.connection, content_ids)
     result = []
     for decision in decisions:
         number, created_at, released_at, content_at, declared_source, content_type, size_bytes = versions[decision.version_id]
-        result.append({
+        entry = {
             "id": str(decision.version_id), "versionNo": number, "contentType": content_type, "sizeBytes": size_bytes,
             "createdAt": created_at.isoformat(), "releasedAt": released_at.isoformat(),
             "declaredSourcePlatform": declared_source,
             "classification": tag_info.get(decision.version_id),
             "contentAt": content_at.isoformat() if content_at is not None else None, "actions": list(decision.actions),
-        })
+        }
+        if decision.version_id in content_info:
+            entry["contentIndex"] = content_info[decision.version_id]
+        result.append(entry)
     return result
 
 
 def list_directory(
     access: ItemAccess, secret: str, space_id: UUID | None, parent_id: UUID | None, cursor: str | None, limit: int,
-    kinds: list[CatalogKind],
+    kinds: list[CatalogKind], *, root_only: bool = False,
 ) -> dict[str, object]:
     filters = ["state = 'ACTIVE'"]
     parameters = []
@@ -213,6 +250,8 @@ def list_directory(
         locations = {space["id"]: space for space in spaces}
         filters.append("space_id = ANY(%s::uuid[])")
         parameters.append(list(locations))
+        if root_only:
+            filters.append("parent_id IS NULL")
     else:
         access.space_role(space_id)
         if parent_id is not None:
@@ -228,16 +267,21 @@ def list_directory(
     if kinds:
         filters.append("kind = ANY(%s)")
         parameters.append(kinds)
+    # PostgreSQL sorts false before true. Use the same key for ordering and resuming a page.
+    mixed = folders_first(kinds)
+    order = "(kind <> 'FOLDER'), name_key, id" if mixed else "name_key, id"
     if cursor is not None:
-        filters.append("(name_key, id) > (%s, %s)")
-        parameters.extend(cursor_position(access, secret, space_id, parent_id, cursor, kinds))
+        name, anchor = cursor_position(access, secret, space_id, parent_id, cursor, kinds, root_only=root_only)
+        position = (access.item(anchor).kind != "FOLDER", name, anchor) if mixed else (name, anchor)
+        filters.append(f"({order}) > ({', '.join(['%s'] * len(position))})")
+        parameters.extend(position)
     matches: list[tuple[tuple[str, UUID], ItemRead]] = []
     unavailable: dict[str, int] = {}
-    # Stream index-ordered candidates and fill the page with authorized entries only.
+    # Stream candidates and fill the page with authorized entries only.
     with access.connection.cursor(name="catalog_candidates") as candidates:
         candidates.itersize = 128
         candidates.execute(
-            f"SELECT name_key, id FROM kb_item WHERE {' AND '.join(filters)} ORDER BY name_key, id",
+            f"SELECT name_key, id FROM kb_item WHERE {' AND '.join(filters)} ORDER BY {order}",
             parameters,
         )
         for name_key, item_id in candidates:
@@ -255,7 +299,8 @@ def list_directory(
                 break
     next_cursor = None
     if len(matches) > limit:
-        next_cursor = signed_cursor(secret, access.user_id, space_id, parent_id, matches[limit - 1][0], kinds)
+        next_cursor = signed_cursor(secret, access.user_id, space_id, parent_id, matches[limit - 1][0], kinds,
+                                    root_only=root_only)
     items = item_metadata(access, [decision for _, decision in matches[:limit]])
     if space_id is None:
         add_catalog_locations(access, items, locations)
@@ -266,7 +311,62 @@ def list_directory(
     return response
 
 
-def add_catalog_locations(access: ItemAccess, items: list[dict], spaces: dict[str, dict]) -> None:
+def list_tagged_items(
+    access: ItemAccess, secret: str, space_id: UUID, tag_ids: list[UUID], tag_match: str,
+    cursor: str | None, limit: int, kinds: list[CatalogKind],
+) -> dict[str, object]:
+    access.space_role(space_id)
+    selected_tags = sorted(set(tag_ids))
+    tag_scope = ([str(tag) for tag in selected_tags], tag_match)
+    cursor_anchor = (
+        cursor_position(access, secret, space_id, None, cursor, kinds, tag_scope) if cursor is not None else None
+    )
+    matching_versions = tag_matching_versions(access.connection, [space_id], selected_tags, tag_match)
+    if not matching_versions:
+        return page([])
+    filters = ["i.state = 'ACTIVE'", "i.kind <> 'FOLDER'", "i.space_id = %s"]
+    parameters: list[object] = [list(matching_versions), space_id]
+    if kinds:
+        filters.append("i.kind = ANY(%s)")
+        parameters.append(kinds)
+    if cursor_anchor is not None:
+        filters.append("(i.name_key, i.id) > (%s, %s)")
+        parameters.extend(cursor_anchor)
+    matches: list[tuple[tuple[str, UUID], ItemRead]] = []
+    with access.connection.cursor(name="tag_catalog_candidates") as candidates:
+        candidates.itersize = 128
+        candidates.execute(
+            f"""
+            SELECT DISTINCT i.name_key, i.id
+            FROM unnest(%s::uuid[]) AS matched(version_id)
+            JOIN kb_version v ON v.id = matched.version_id
+            JOIN kb_item i ON i.id = v.item_id
+            WHERE {' AND '.join(filters)}
+            ORDER BY i.name_key, i.id
+            """,
+            parameters,
+        )
+        for name_key, item_id in candidates:
+            try:
+                decision = access.read(item_id)
+            except AuthError as error:
+                if error.status not in {403, 404, 503}:
+                    raise
+                continue
+            if decision.version_id not in matching_versions:
+                continue
+            matches.append(((name_key, item_id), decision))
+            if len(matches) > limit:
+                break
+    next_cursor = None
+    if len(matches) > limit:
+        next_cursor = signed_cursor(secret, access.user_id, space_id, None, matches[limit - 1][0], kinds, tag_scope)
+    items = item_metadata(access, [decision for _, decision in matches[:limit]])
+    add_folder_paths(access, items)
+    return page(items, next_cursor)
+
+
+def add_folder_paths(access: ItemAccess, items: list[dict]) -> None:
     # The item read checks have already validated and cached the complete ancestor chains.
     paths = {}
     parent_ids = set()
@@ -281,8 +381,13 @@ def add_catalog_locations(access: ItemAccess, items: list[dict], spaces: dict[st
     names = dict(access.connection.execute("SELECT id,title FROM kb_item WHERE id=ANY(%s::uuid[])",
                                            (list(parent_ids),)).fetchall()) if parent_ids else {}
     for item in items:
-        item["space"] = spaces[item["spaceId"]]
         item["folderPath"] = [names[id_] for id_ in paths[item["id"]]]
+
+
+def add_catalog_locations(access: ItemAccess, items: list[dict], spaces: dict[str, dict]) -> None:
+    add_folder_paths(access, items)
+    for item in items:
+        item["space"] = spaces[item["spaceId"]]
 
 
 def require_folder_creation(access: ItemAccess, space_id: UUID, parent_id: UUID | None) -> None:
@@ -391,6 +496,8 @@ def register_catalog(app: FastAPI, database_url: str, oauth: DingTalkClient | No
         request: Request, space_id: UUID, parent: str | None = Query(default=None, alias="parentId", max_length=36),
         cursor: str | None = Query(default=None, max_length=97), limit: int = Query(default=50, ge=1, le=100),
         kinds: list[CatalogKind] | None = Query(default=None, max_length=8),
+        tag_ids: list[UUID] | None = Query(default=None, alias="tagIds", max_length=50),
+        tag_match: Literal["ANY", "ALL"] = Query(default="ANY", alias="tagMatch"),
     ) -> JSONResponse:
         trace_id = uuid4().hex
         try:
@@ -398,17 +505,24 @@ def register_catalog(app: FastAPI, database_url: str, oauth: DingTalkClient | No
         except ValueError:
             raise invalid_request("CATALOG_PARENT_INVALID", trace_id) from None
         with browse(request, trace_id) as (access, cursor_key):
-            directory = list_directory(access, cursor_key, space_id, parent_id, cursor, limit, sorted(set(kinds or [])))
+            if tag_ids:
+                directory = list_tagged_items(
+                    access, cursor_key, space_id, tag_ids, tag_match, cursor, limit, sorted(set(kinds or [])),
+                )
+            else:
+                directory = list_directory(access, cursor_key, space_id, parent_id, cursor, limit, sorted(set(kinds or [])))
             return result(trace_id, directory)
 
     @router.get("/api/v1/items")
     def all_items(
         request: Request, cursor: str | None = Query(default=None, max_length=97), limit: int = Query(default=50, ge=1, le=100),
         kinds: list[CatalogKind] | None = Query(default=None, max_length=8),
+        root_only: bool = Query(default=False, alias="rootOnly"),
     ) -> JSONResponse:
         trace_id = uuid4().hex
         with browse(request, trace_id) as (access, cursor_key):
-            directory = list_directory(access, cursor_key, None, None, cursor, limit, sorted(set(kinds or [])))
+            directory = list_directory(access, cursor_key, None, None, cursor, limit, sorted(set(kinds or [])),
+                                       root_only=root_only)
             return result(trace_id, directory)
 
     @router.get("/api/v1/items/{item_id}")

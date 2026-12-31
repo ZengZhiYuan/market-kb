@@ -7,5 +7,12 @@
 !db/
 !db/migrations/
 !db/migrations/*.sql
+!deploy/
+!deploy/worker-events.json
+!deploy/install_dws.py
+!deploy/build/
+!deploy/build/apt.py
+!deploy/build/sync.sh
+!deploy/build/uv.txt
 **/__pycache__/
 **/*.pyc

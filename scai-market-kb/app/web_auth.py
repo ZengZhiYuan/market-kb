@@ -38,6 +38,8 @@ PUBLIC_MESSAGES = {
     "ACTION_FORBIDDEN": "当前操作未获授权。",
     "DINGTALK_UPSTREAM_ERROR": "钉钉授权服务暂不可用。",
     "AUTHORIZATION_UNAVAILABLE": "身份校验暂不可用。",
+    "STORAGE_NOT_CONFIGURED": "尚未配置文件存储，请联系管理员配置后重试。",
+    "STORAGE_UNAVAILABLE": "文件存储暂不可用，请稍后重试或联系管理员检查存储配置。",
     "RESOURCE_NOT_FOUND": "资源不存在或不可用。",
     "IDEMPOTENCY_CONFLICT": "同一个幂等键已用于其他请求。",
     "REVISION_CONFLICT": "资料已更新，请刷新后重试。",

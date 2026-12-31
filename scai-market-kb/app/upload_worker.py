@@ -9,7 +9,7 @@ from app.authorized_imports import reconstructed_export
 from app.ingest import advance_run_if_done, run_record
 from app.ingest_archive import CaptureItem, StagedBlob, store_version, validate_entry
 from app.item_access import ItemAccess
-from app.object_storage import OSSStorage, ObjectStore, StorageError, matches_upload_staging_key, object_key
+from app.object_storage import configured_storage, ObjectStore, StorageError, matches_upload_staging_key, object_key
 from app.outbox import OutboxTask, PermanentTaskError, RetryableTaskError, enqueue
 from app.source_scopes import load_scope
 from app.upload_validation import INDEXABLE_BLOBS, MAX_INDEX_BYTES, InvalidUpload, validate_bytes
@@ -225,7 +225,7 @@ def finish_export_upload(connection: Connection, task: OutboxTask, upload: Uploa
 
 
 def handle_upload(connection: Connection, task: OutboxTask) -> None:
-    store = OSSStorage.from_env()
+    store = configured_storage()
     if store is None:
         raise RetryableTaskError("UPLOAD_OSS_NOT_CONFIGURED")
     verify_upload(connection, task, store)

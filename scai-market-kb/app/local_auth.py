@@ -129,6 +129,14 @@ class LocalAuthRoute(APIRoute):
                     verify_local_origin(request, trace)
                 return await handle(request)
             except RequestValidationError:
+                if request.method == "POST" and request.url.path.rstrip("/").endswith("/admin/spaces"):
+                    return auth_error_response(request, AuthError(
+                        400, "INVALID_ARGUMENT", "SPACE_INPUT_INVALID", trace,
+                        public_message="请检查空间信息。编码限 1 至 64 位小写字母、数字、下划线或短横线，首位须为字母或数字。"))
+                if "/admin/spaces/" in request.url.path:
+                    return auth_error_response(request, AuthError(
+                        400, "INVALID_ARGUMENT", "SPACE_INPUT_INVALID", trace,
+                        public_message="请检查空间名称、成员或角色信息。"))
                 error = AuthError(400, "INVALID_ARGUMENT", "LOCAL_AUTH_INPUT_INVALID", trace,
                                   public_message="请核对账号、密码或激活信息。")
                 return auth_error_response(request, error)

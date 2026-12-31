@@ -174,6 +174,9 @@ def main() -> None:
         parser.error(str(error))
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    if "DWS_EMPLOYEE_ARCHIVE" in handlers:
+        from app.dingtalk.employee.preflight import startup_check
+        startup_check(LOGGER)
     try:
         with connect_database(require_database_url(), autocommit=True, connect_timeout=5) as connection:
             verify_schema(connection, load_migrations())

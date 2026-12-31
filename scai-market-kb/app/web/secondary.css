@@ -299,6 +299,14 @@
 .kb-app .heading .btn { gap: 8px; }
 .settings-scope { display: flex; align-items: center; gap: 12px; margin: 16px 0 20px; }
 .settings-scope .form-select { width: min(16rem, 65%); }
+.kb-app #space-admin-link { margin-top: 4px; padding: 8px 12px; color: var(--accent); text-decoration: none; }
+.kb-app #space-admin-link:hover { text-decoration: underline; }
+.kb-app #settings-description { max-width: 68ch; line-height: 1.7; }
+.kb-app #admin-tabs .nav-link[aria-pressed="true"] { box-shadow: inset 0 -2px var(--accent); }
+.kb-app #space-hint { margin-top: 8px; line-height: 1.6; }
+@media (max-width: 900px) {
+  .kb-app .sidebar #space-admin-link, .kb-app .sidebar #space-hint { grid-column: 2; justify-self: start; margin-top: 0; }
+}
 #settings-section { font-size: 1.05rem; margin-bottom: 12px; }
 .workspace-title { min-width: 0; display: grid; gap: 4px; }
 .kb-app .nav-tabs { overflow: visible; padding-bottom: 0; gap: 4px; }
@@ -315,6 +323,22 @@
   margin: 0;
 }
 .kb-app .table-scroll:not(.browsing) .table { min-width: 640px; }
+@media (max-width: 700px) {
+  .kb-app #list-container.space-admin .table { min-width: 0; }
+  .space-admin thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .space-admin :is(table, tbody) { display: block; }
+  .space-admin tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 4px 12px;
+    padding: 14px 4px;
+    border-bottom: 1px solid var(--line);
+  }
+  .kb-app .space-admin tbody td { min-height: 0; padding: 0; border: 0; overflow-wrap: anywhere; white-space: normal; }
+  .space-admin td:first-child { font-weight: 600; }
+  .kb-app .space-admin td:nth-child(2) { grid-row: 2; grid-column: 1 / -1; font-size: 13px; color: var(--muted); }
+  .space-admin td:last-child { grid-column: 1 / -1; margin-top: 6px; }
+}
 .kb-app .table th { color: var(--muted); font-size: 13px; }
 .kb-app .table td { color: var(--ink); }
 .kb-app .table time { font-variant-numeric: tabular-nums; }
@@ -410,8 +434,18 @@
 .kb-app #editor-error { margin: 0 0 12px; }
 .kb-app #editor-fields > .field:first-child { margin-top: 0; }
 .kb-app #editor-fields > .field:last-child { margin-bottom: 0; }
-.publication-location > legend { float: none; width: auto; margin: 0; padding-inline: 4px; font-size: 14px; font-weight: 600; }
-.publication-location .move-picker { margin-top: 4px; }
+.publication-location > legend, .upload-location > legend { float: none; width: auto; margin: 0; padding-inline: 4px; font-size: 14px; font-weight: 600; }
+.publication-location .move-picker, .upload-location .move-picker { margin-top: 4px; }
+/* 固定目录选择器的路径、列表和状态区域高度，切换目录时不改变弹窗与控件尺寸。 */
+.upload-location .move-picker > .actions { flex-wrap: nowrap; align-items: center; min-height: 36px; overflow-x: auto; scrollbar-width: none; }
+.upload-location .move-picker > .actions::-webkit-scrollbar { display: none; }
+.upload-location .move-picker > .actions > .btn,
+.upload-location .move-segment button { flex: none; white-space: nowrap; }
+.upload-location .move-segment { flex: none; }
+.upload-location .move-folders { height: min(30vh, 200px); max-height: none; overflow-y: auto; }
+.upload-location .move-folders[aria-busy="true"] { opacity: .6; }
+.upload-location .move-more { display: flex; align-items: center; min-height: 36px; }
+.upload-location .move-picker > p { min-height: 20px; margin: 4px 0 0; line-height: 20px; }
 
 .identity-surface { width: min(100% - 32px, 480px); margin: clamp(24px, 8vh, 64px) auto; padding: 24px; border-radius: 16px; background: var(--wash); overflow-wrap: anywhere; }
 .identity-surface h1 { font-size: 24px; line-height: 32px; }

@@ -16,7 +16,8 @@ from app.audit import append_audit
 from app.dingtalk import DingTalkClient
 from app.idempotency import RequestSlot, complete_request, request_key_digest, reserve_request
 from app.item_access import Item, ItemAccess, ReadAction
-from app.item_web_access import lock_item_web_actor, read_item_web_actor
+from app.item_web_access import item_web_access, lock_item_web_actor, read_item_web_actor
+from app.module_access import effective_modules
 from app.outbox import enqueue
 from app.web_auth import (
     PRIVATE_HEADERS, SESSION_COOKIE, AuthError, auth_connection, digest_token, lock_web_actor,
@@ -282,8 +283,76 @@ class PolicyRoute(APIRoute):
         return validate
 
 
+POLICY_ACTION_ORDER = {"VIEW": 0, "PREVIEW": 1, "DOWNLOAD": 2, "AGENT_READ": 3}
+
+
+def read_item_policy(access: ItemAccess, item_id: UUID) -> dict:
+    item = access.item(item_id)
+    space = access.space_entry(item.space_id)
+    if space["kind"] == "PERSONAL":
+        raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_POLICY_PERSONAL_ITEM_FORBIDDEN", access.trace_id,
+                        public_message="个人资料请使用专用发布流程。")
+    if space["role"] != "SPACE_ADMIN":
+        access.read(item_id)
+        raise AuthError(403, "ACTION_FORBIDDEN", "ITEM_SPACE_ADMIN_REQUIRED", access.trace_id)
+    if item.mode == "SOURCE" or item.has_source:
+        raise AuthError(422, "SOURCE_AUTHORIZATION_REQUIRED", "ITEM_POLICY_SOURCE_CAPTURE_REQUIRED",
+                        access.trace_id, public_message="来源资料请通过来源授权审核维护授权。")
+    rows = access.connection.execute(
+        """SELECT g.user_id, g.unit_id, g.action, g.version_id,
+                  CASE WHEN g.user_id IS NOT NULL THEN 'USER'
+                       WHEN g.unit_id IS NOT NULL THEN COALESCE(
+                           (SELECT kind FROM org_unit WHERE id = g.unit_id), 'USER')
+                       ELSE 'USER' END
+           FROM kb_item_grant g WHERE g.item_id = %s""",
+        (item.id,),
+    ).fetchall()
+    grants = []
+    for user_id, unit_id, action, version_id, subject_type in rows:
+        subject_id = user_id if user_id is not None else unit_id
+        if subject_id is None:
+            continue
+        grants.append({
+            "subjectType": subject_type, "subjectId": str(subject_id), "action": action,
+            "versionId": str(version_id) if version_id is not None else None,
+        })
+    grants.sort(key=lambda entry: (
+        entry["subjectType"], entry["subjectId"], POLICY_ACTION_ORDER.get(entry["action"], 99),
+        entry["versionId"] or "",
+    ))
+    versions = [
+        {"versionId": str(version_id), "versionNo": version_no}
+        for version_id, version_no in access.connection.execute(
+            """SELECT id, version_no FROM kb_version
+               WHERE item_id = %s AND released_at IS NOT NULL ORDER BY version_no""",
+            (item.id,),
+        ).fetchall()
+    ]
+    if access.local_source_identity:
+        can_view_evidence = "source_acl" in set(effective_modules(access.connection, access.user_id))
+    else:
+        can_view_evidence = True
+    data = {
+        "itemId": str(item.id), "revision": item.revision, "mode": item.mode,
+        "agentAllowed": item.agent_allowed, "grants": grants, "versions": versions,
+    }
+    if can_view_evidence:
+        data["authorizationRef"] = item.evidence_ref
+    return data
+
+
 def register_policy_routes(app: FastAPI, database_url: str, oauth: DingTalkClient | None) -> None:
     router = APIRouter(route_class=PolicyRoute)
+
+    @router.get("/api/v1/items/{item_id}/policy")
+    def get_policy(request: Request, item_id: UUID) -> JSONResponse:
+        trace_id = uuid4().hex
+        with item_web_access(
+            request, database_url, oauth, trace_id, failure_reason="ITEM_POLICY_DATABASE_ERROR",
+            module="publishing", read_only=True,
+        ) as (access, _):
+            data = read_item_policy(access, item_id)
+        return JSONResponse({"traceId": trace_id, "data": data}, headers=PRIVATE_HEADERS)
 
     @router.put("/api/v1/items/{item_id}/policy")
     def put_policy(request: Request, item_id: UUID, policy: PolicyUpdate) -> JSONResponse:

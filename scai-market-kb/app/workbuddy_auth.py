@@ -35,7 +35,17 @@ MCP_PATH = "/mcp"
 RESOURCE_METADATA = "/.well-known/oauth-protected-resource/mcp"
 SCOPE = "knowledge.read"
 UPLOAD_SCOPE = "knowledge.upload"
+MANAGE_SCOPE = "knowledge.manage"
 UPLOAD_GRANT = SCOPE + " " + UPLOAD_SCOPE
+MANAGE_GRANT = SCOPE + " " + MANAGE_SCOPE
+ALL_GRANT = SCOPE + " " + UPLOAD_SCOPE + " " + MANAGE_SCOPE
+MANAGE_PILOT_ENV = "KB_AGENT_KNOWLEDGE_MANAGE_PILOT"
+GRANT_SCOPES = {
+    frozenset({SCOPE}): SCOPE,
+    frozenset({SCOPE, UPLOAD_SCOPE}): UPLOAD_GRANT,
+    frozenset({SCOPE, MANAGE_SCOPE}): MANAGE_GRANT,
+    frozenset({SCOPE, UPLOAD_SCOPE, MANAGE_SCOPE}): ALL_GRANT,
+}
 FLOW_COOKIE = "kb_mcp_flow"
 FLOW_TTL = 900
 CODE_TTL = 120
@@ -43,6 +53,10 @@ ACCESS_TTL = 900
 REFRESH_TTL = 7 * 24 * 60 * 60
 VERIFIER = re.compile(r"[a-zA-Z0-9._~-]{43,128}")
 ORIGIN_AUTHORITY = re.compile(r"(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::[0-9]+)?", re.IGNORECASE)
+
+
+def manage_pilot_enabled() -> bool:
+    return os.environ.get(MANAGE_PILOT_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def is_redirect(url: str) -> bool:
@@ -225,12 +239,13 @@ def authenticate_client(request: Request, form: Form, config: WorkBuddyConfig) -
 
 
 def normalized_scope(value: str, trace: str) -> str:
-    scopes = set(value.split(" "))
-    if scopes == {SCOPE}:
-        return SCOPE
-    if scopes == {SCOPE, UPLOAD_SCOPE}:
-        return UPLOAD_GRANT
-    raise OAuthFailure(trace, "invalid_scope", "WORKBUDDY_SCOPE_INVALID")
+    scopes = frozenset(value.split(" "))
+    if MANAGE_SCOPE in scopes and not manage_pilot_enabled():
+        raise OAuthFailure(trace, "invalid_scope", "WORKBUDDY_SCOPE_INVALID")
+    canonical = GRANT_SCOPES.get(scopes)
+    if canonical is None:
+        raise OAuthFailure(trace, "invalid_scope", "WORKBUDDY_SCOPE_INVALID")
+    return canonical
 
 
 def validate_authorization(values: dict[str, str], config: WorkBuddyConfig, trace: str) -> tuple[str | None, str]:
@@ -269,8 +284,10 @@ def load_intent(connection: Connection, config: WorkBuddyConfig, resume: str, br
 
 def consent_page(resume: str, csrf: str, employee: str, config: WorkBuddyConfig, scope: str = SCOPE) -> HTMLResponse:
     title = f"授权 {config.display_name}"
-    uploads = "也可按你的指示向可写企业空间上传文件、追加版本，并在你确认后添加标签。" if scope == UPLOAD_GRANT else ""
-    form = f"""<p>当前员工 {escape(employee)}。授权后，{escape(config.display_name)} 可查找和引用你有权通过 Agent 使用的知识。{uploads}</p>
+    granted = set(scope.split(" "))
+    uploads = "也可按你的指示向可写企业空间上传文件、追加版本，并在你确认后添加标签。" if UPLOAD_SCOPE in granted else ""
+    manage = "也可在你每次于独立确认页面确认后创建目录、重命名或同空间移动你有权手工管理的资料。" if MANAGE_SCOPE in granted else ""
+    form = f"""<p>当前员工 {escape(employee)}。授权后，{escape(config.display_name)} 可查找和引用你有权通过 Agent 使用的知识。{uploads}{manage}</p>
     <form class="actions" method="post" action="{escape(config.mount_path + config.path_prefix)}/oauth/continue">
       <input type="hidden" name="resume" value="{escape(resume)}">
       <input type="hidden" name="csrf" value="{escape(csrf)}">
@@ -336,10 +353,13 @@ def read_agent_actor(connection: Connection, request: Request, config: WorkBuddy
     if employee is None:
         raise OAuthFailure(trace, "invalid_token", "WORKBUDDY_TOKEN_INACTIVE", status=401, bearer=bearer_challenge(config, "invalid_token"))
     if required_scope not in row[1]:
+        requested = (UPLOAD_GRANT if required_scope == UPLOAD_SCOPE
+                     else MANAGE_GRANT if required_scope == MANAGE_SCOPE else SCOPE)
         raise OAuthFailure(trace, "insufficient_scope", "WORKBUDDY_TOKEN_SCOPE_DENIED", status=403,
-                           bearer=bearer_challenge(config, "insufficient_scope", scope=UPLOAD_GRANT if required_scope == UPLOAD_SCOPE else SCOPE))
+                           bearer=bearer_challenge(config, "insufficient_scope", scope=requested))
     require_agent_module(connection, row[0], config, corp, trace)
     request.state.agent_upload_authorized = UPLOAD_SCOPE in row[1]
+    request.state.agent_manage_authorized = MANAGE_SCOPE in row[1]
     return row[0], employee
 
 
@@ -364,7 +384,9 @@ def exchange_code(connection: Connection, form: Form, config: WorkBuddyConfig, c
         + (" AND identity_source='LOCAL'" if corp is None else ""),
         (digest_token(request["code"]), config.client_id, config.redirect_uri),
     ).fetchone()
-    if (row is None or row[3].get("audience") != config.audience or row[3].get("scope") not in (SCOPE, UPLOAD_GRANT)
+    if (row is None or row[3].get("audience") != config.audience
+            or row[3].get("scope") not in set(GRANT_SCOPES.values())
+            or (MANAGE_SCOPE in row[3].get("scope", "").split(" ") and not manage_pilot_enabled())
             or not verify_pkce(row[2], request.get("code_verifier", ""), config)):
         raise grant
     request_id, user, _, _ = row
@@ -432,13 +454,19 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
     continue_path = oauth_path + "/continue"
     metadata_path = configured.resource_metadata if configured is not None else RESOURCE_METADATA
 
+    def supported_scopes():
+        scopes = [SCOPE, UPLOAD_SCOPE] if local_identity else [SCOPE]
+        if local_identity and manage_pilot_enabled():
+            scopes.append(MANAGE_SCOPE)
+        return scopes
+
     @router.get("/.well-known/oauth-authorization-server" + prefix)
     def authorization_metadata():
         config = required(configured, uuid4().hex)
         return JSONResponse({"issuer": config.authorization_issuer, "authorization_endpoint": config.public_base + oauth_path + "/authorize",
                              "token_endpoint": config.public_base + oauth_path + "/token",
                              "revocation_endpoint": config.public_base + oauth_path + "/revoke",
-                             "userinfo_endpoint": config.public_base + oauth_path + "/userinfo", "scopes_supported": [SCOPE, UPLOAD_SCOPE] if local_identity else [SCOPE],
+                             "userinfo_endpoint": config.public_base + oauth_path + "/userinfo", "scopes_supported": supported_scopes(),
                              "response_types_supported": ["code"], "grant_types_supported": ["authorization_code", "refresh_token"],
                              "token_endpoint_auth_methods_supported": list(config.client_auth_methods),
                              "revocation_endpoint_auth_methods_supported": list(config.client_auth_methods),
@@ -448,7 +476,7 @@ def register_workbuddy_auth(app: FastAPI, database_url: str, oauth: DingTalkClie
     def protected_metadata():
         config = required(configured, uuid4().hex)
         return JSONResponse({"resource": config.audience, "authorization_servers": [config.authorization_issuer],
-                             "bearer_methods_supported": ["header"], "scopes_supported": [SCOPE, UPLOAD_SCOPE] if local_identity else [SCOPE]})
+                             "bearer_methods_supported": ["header"], "scopes_supported": supported_scopes()})
 
     if not prefix:
         router.add_api_route("/.well-known/oauth-protected-resource", protected_metadata, methods=["GET"])

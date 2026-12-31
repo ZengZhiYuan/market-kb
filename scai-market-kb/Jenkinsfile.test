@@ -1,0 +1,122 @@
+// 测试机独立任务。配置、权限和恢复步骤见 JENKINS-TEST.md。
+// 从 test 分支加载本文件。所有远程标签均可选，发布前请确认对应提交已审核。
+pipeline {
+    agent { label 'linux-docker' }
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+    }
+    parameters {
+        gitParameter(name: 'TAG', type: 'PT_TAG', tagFilter: '*',
+                     sortMode: 'DESCENDING_SMART', selectedValue: 'NONE',
+                     quickFilterEnabled: true, listSize: '0', defaultValue: '',
+                     description: '从 Gitee 全部标签中选择已审核的版本。留空只刷新参数。')
+        booleanParam(name: 'REFRESH_ONLY', defaultValue: false, description: '只刷新参数')
+        string(name: 'KB_PYTHON_IMAGE', defaultValue: '', trim: true, description: '可信 Python 3.12 Debian 基础镜像，留空使用 python:3.12-slim')
+        string(name: 'KB_DEBIAN_MIRROR', defaultValue: 'https://mirrors.tuna.tsinghua.edu.cn/debian', trim: true, description: 'Debian 主仓库完整地址，含 /debian，留空沿用基础镜像')
+        string(name: 'KB_DEBIAN_SECURITY_MIRROR', defaultValue: 'https://mirrors.tuna.tsinghua.edu.cn/debian-security', trim: true, description: 'Debian 安全更新仓库完整地址，含 /debian-security，留空沿用基础镜像')
+        string(name: 'KB_PYPI_INDEX', defaultValue: 'https://pypi.tuna.tsinghua.edu.cn/simple', trim: true, description: 'uv 和项目依赖共用的 HTTPS 镜像地址，含 /simple，留空使用 PyPI。禁止填写凭据')
+        string(name: 'KB_DEPENDENCY_INDEX', defaultValue: '', trim: true, description: '仅覆盖项目依赖下载地址，留空跟随 KB_PYPI_INDEX')
+        string(name: 'KB_DWS_BASE_URL', defaultValue: '', trim: true, description: 'DWS 发布根地址，自动追加 /v版本号/文件名，留空使用 GitHub')
+        string(name: 'KB_DOWNLOAD_RETRIES', defaultValue: '5', trim: true, description: '下载失败后重试次数，0 至 10')
+        string(name: 'KB_DOWNLOAD_TIMEOUT', defaultValue: '90', trim: true, description: '软件包和 DWS 下载超时秒数，1 至 600')
+        choice(name: 'MODE', choices: ['CHECK', 'DEPLOY', 'MIGRATE_AND_DEPLOY'],
+               description: '默认只构建、测试和预检。DEPLOY 要求数据库已就绪。最后一项会停服、备份并执行待应用的迁移。')
+    }
+    stages {
+        stage('刷新参数') {
+            when { expression { params.REFRESH_ONLY || !params.TAG?.trim() } }
+            steps { echo '未发布。请在参数化构建中选择测试标签。' }
+        }
+        stage('测试机发布') {
+            when { expression { !params.REFRESH_ONLY && params.TAG?.trim() } }
+            stages {
+                stage('同步全部远程标签并检出所选版本') {
+                    steps {
+                        script {
+                            sh 'git check-ref-format "refs/tags/$TAG"'
+                            // 复用任务的 Gitee 凭据，强制同步全部标签，包括已移动的标签。
+                            def remote = scm.userRemoteConfigs[0]
+                            checkout([$class: 'GitSCM',
+                                      branches: [[name: "refs/tags/${params.TAG}"]],
+                                      userRemoteConfigs: [[url: remote.url, credentialsId: remote.credentialsId,
+                                                           refspec: '+refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*']],
+                                      extensions: [[$class: 'PruneStaleTag', pruneTags: true],
+                                                   [$class: 'CleanCheckout']]])
+                            env.REVISION = sh(returnStdout: true, script: 'git rev-parse HEAD').trim()
+                            sh '''
+                                set -eu
+                                selected=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+                                test "$selected" = "$REVISION"
+                                echo "已核对远程标签 $TAG，提交 $REVISION"
+                            '''
+                            env.KB_CANDIDATE = "scai-market-kb:test-${env.REVISION.take(12)}-j${env.BUILD_NUMBER}"
+                            currentBuild.description = "${params.MODE} / ${params.TAG} / ${env.REVISION.take(12)}"
+                        }
+                    }
+                }
+                stage('构建本机镜像') {
+                    steps {
+                        dir('scai-market-kb') {
+                            sh '''
+                                set -eu
+                                test -f tests/run_kb_checks.py
+                                test -f .dockerignore
+                                if docker image inspect "$KB_CANDIDATE" >/dev/null 2>&1; then
+                                    echo "镜像标签已存在，拒绝覆盖 $KB_CANDIDATE" >&2
+                                    exit 1
+                                fi
+                                if [ -f deploy/build/jenkins.sh ]; then
+                                    bash deploy/build/jenkins.sh image "$KB_CANDIDATE" "$REVISION"
+                                else
+                                    echo '旧标签不含下载配置脚本，沿用原构建方式'
+                                    docker build --label "org.opencontainers.image.revision=$REVISION" -t "$KB_CANDIDATE" .
+                                fi
+                            '''
+                            script {
+                                env.IMAGE_ID = sh(returnStdout: true, script:
+                                    'docker image inspect -f "{{.Id}}" "$KB_CANDIDATE"').trim()
+                            }
+                        }
+                    }
+                }
+                stage('隔离数据库回归和网页测试') {
+                    steps {
+                        dir('scai-market-kb') {
+                            sh '''
+                                set -eu
+                                node --test tests/test_*.mjs
+                                # 只共享临时数据库容器的回环网络，无宿主机端口、无外网。
+                                set +x
+                                POSTGRES_PASSWORD=$(openssl rand -hex 24)
+                                export POSTGRES_PASSWORD
+                                db=$(docker run -d --rm --pull never --network none -e POSTGRES_PASSWORD postgres:18)
+                                trap 'docker rm -f "$db" >/dev/null 2>&1 || true' EXIT
+                                for i in $(seq 1 60); do
+                                    if docker exec "$db" pg_isready -q -h 127.0.0.1 -U postgres; then break; fi
+                                    sleep 1
+                                done
+                                docker exec "$db" pg_isready -h 127.0.0.1 -U postgres
+                                export TEST_IDENTITY_ADMIN_DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1/postgres"
+                                docker run --rm --pull never --network "container:$db" -e TEST_IDENTITY_ADMIN_DATABASE_URL \
+                                    -v "$PWD:/src:ro" -w /src "$IMAGE_ID" python -m tests.run_kb_checks
+                            '''
+                        }
+                    }
+                }
+                stage('核对环境并按模式执行') {
+                    steps {
+                        dir('scai-market-kb') {
+                            sh '''
+                                set -eu
+                                manifest=$(sha256sum deploy/compose.pilot.yaml | cut -d " " -f1)
+                                sudo -n /usr/local/sbin/scai-kb-test-deploy "$MODE" "$REVISION" "$BUILD_NUMBER" "$IMAGE_ID" "$manifest"
+                            '''
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
